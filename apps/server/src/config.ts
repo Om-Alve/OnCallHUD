@@ -32,6 +32,15 @@ const EnvSchema = z.object({
     .optional(),
   GITHUB_TOKEN: z.string().optional(),
   ACCEPT_MODE: z.enum(["merge", "ready"]).default("merge"),
+  SENTRY_AUTH_TOKEN: z.string().optional(),
+  SENTRY_ORG: z.string().optional(),
+  SENTRY_PROJECT: z.string().optional(),
+  DEMO_APP_URL: z.preprocess(
+    (value) => (value === "" ? undefined : value),
+    z.url("DEMO_APP_URL must be a URL such as http://localhost:8781.").optional(),
+  ),
+  DEMO_CRASH_COUNT: z.coerce.number().int().positive().default(12),
+  DEMO_CRASH_SPREAD_MS: z.coerce.number().int().nonnegative().default(2000),
 });
 
 /** Returns the group when all of it is set, undefined when none is, and throws on a partial group. */
@@ -68,6 +77,14 @@ export interface Config {
   };
   github?: { repo: string; token: string; acceptMode: "merge" | "ready" };
   slack?: SlackConfig;
+  sentry?: SentryConfig;
+  demoApp?: { url: string; crashes: number; spreadMs: number };
+}
+
+export interface SentryConfig {
+  token: string;
+  org: string;
+  project: string;
 }
 
 export function loadConfig(env: Record<string, string | undefined>): Config {
@@ -78,6 +95,7 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
   const data = result.data;
   const anthropic = credentialGroup(data, ["ANTHROPIC_API_KEY", "ANTHROPIC_MODEL"] as const);
   const github = credentialGroup(data, ["GITHUB_REPO", "GITHUB_TOKEN"] as const);
+  const sentry = loadSentryConfig(data);
   return {
     port: result.data.PORT,
     sentryWebhookSecret: result.data.SENTRY_WEBHOOK_SECRET,
@@ -103,7 +121,28 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
       },
     }),
     slack: loadSlackConfig(env),
+    ...(sentry && { sentry }),
+    ...(data.DEMO_APP_URL && {
+      demoApp: {
+        url: data.DEMO_APP_URL,
+        crashes: data.DEMO_CRASH_COUNT,
+        spreadMs: data.DEMO_CRASH_SPREAD_MS,
+      },
+    }),
   };
+}
+
+/** The Sentry API group: all three variables or none. demo:reset calls this too. */
+export function loadSentryConfig(
+  env: Partial<Record<"SENTRY_AUTH_TOKEN" | "SENTRY_ORG" | "SENTRY_PROJECT", string>>,
+): SentryConfig | undefined {
+  const group = credentialGroup(env, [
+    "SENTRY_AUTH_TOKEN",
+    "SENTRY_ORG",
+    "SENTRY_PROJECT",
+  ] as const);
+  if (!group) return undefined;
+  return { token: group.SENTRY_AUTH_TOKEN, org: group.SENTRY_ORG, project: group.SENTRY_PROJECT };
 }
 
 // An empty value counts as unset, so a copied .env.example with blank keys stays fake.

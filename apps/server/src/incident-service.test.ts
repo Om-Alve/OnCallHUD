@@ -271,6 +271,50 @@ describe("IncidentService", () => {
     ).toEqual([["INC-204", "rejected"]]);
   });
 
+  it("refreshes the error series every 20 s until the incident closes", async () => {
+    const { service, ports, clock, messages } = setup();
+    const answers = [
+      [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+      [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 12],
+      [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 12],
+    ];
+    let calls = 0;
+    ports.metrics.errorRateSeries = async () =>
+      answers[Math.min(calls++, answers.length - 1)] ?? [];
+    const seriesSeen = () =>
+      messages.flatMap((message) =>
+        message.type === "INCIDENT_UPDATE" ? [message.incident.errorRateSeries.at(-1)] : [],
+      );
+    service.openFromAlert(alert);
+    await flush();
+    expect(phase(service)).toBe("ready");
+    expect(calls).toBe(1);
+
+    clock.advance(19_999);
+    await flush();
+    expect(calls).toBe(1);
+    clock.advance(1);
+    await flush();
+    expect(calls).toBe(2);
+    const snapshot = service.snapshot();
+    expect(snapshot.type === "INCIDENT_UPDATE" && snapshot.incident.errorRateSeries).toEqual(
+      answers[1],
+    );
+
+    const updatesBefore = messages.length;
+    clock.advance(20_000);
+    await flush();
+    expect(calls).toBe(3);
+    expect(messages).toHaveLength(updatesBefore);
+
+    service.command({ type: "REJECT_FIX", incidentId: "INC-204" });
+    await flush();
+    clock.advance(60_000);
+    await flush();
+    expect(calls).toBe(3);
+    expect(seriesSeen().at(-1)).toBe(12);
+  });
+
   it("rejects commands for an incident that is not active", async () => {
     const { service } = await openReady();
     expect(service.command({ type: "REJECT_FIX", incidentId: "INC-999" })).toEqual({

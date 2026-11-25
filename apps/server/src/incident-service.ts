@@ -40,12 +40,15 @@ interface Active {
   // One thread reference per chat channel, undefined where the first post failed.
   threads: Promise<(string | undefined)[]>;
   cancelUndoTimer?: () => void;
+  cancelSeriesTimer?: () => void;
 }
 
 type Effect<P extends Phase> = (incident: IncidentIn<P>, active: Active) => void;
 
 const FIRST_INCIDENT_NUMBER = 204;
 const RECENT_LIMIT = 10;
+// Sentry ingests with a delay, so the newest minute fills in after the alert arrives.
+export const SERIES_REFRESH_MS = 20_000;
 
 function oneLine(error: unknown): string {
   const text = error instanceof Error ? error.message : String(error);
@@ -175,6 +178,8 @@ export class IncidentService {
       incident.phase === "failed"
     ) {
       this.active = null;
+      active.cancelSeriesTimer?.();
+      active.cancelSeriesTimer = undefined;
       this.recent = [
         {
           incidentId: incident.incidentId,
@@ -192,7 +197,7 @@ export class IncidentService {
 
   private readonly effects: { [P in Phase]?: Effect<P> } = {
     triaging: (incident, active) => {
-      const { chat, incidentLog, metrics, fixer } = this.options.ports;
+      const { chat, incidentLog, fixer } = this.options.ports;
       const text = triageText(incident, active.alert);
       active.threads = Promise.all(
         chat.map((channel) =>
@@ -209,10 +214,7 @@ export class IncidentService {
         ({ pageId }) => this.dispatch(active, { type: "annotated", notionIncidentPageId: pageId }),
         (error) => this.options.log(`Incident log row failed for ${incident.incidentId}`, error),
       );
-      metrics.errorRateSeries(active.alert).then(
-        (errorRateSeries) => this.dispatch(active, { type: "annotated", errorRateSeries }),
-        (error) => this.options.log(`Error series failed for ${incident.incidentId}`, error),
-      );
+      this.refreshSeries(active);
       fixer
         .diagnose(active.alert, (step) => this.dispatch(active, { type: "progress", step }))
         .then(
@@ -280,6 +282,27 @@ export class IncidentService {
       this.markNeedsHuman(incident, "agent_failed");
     },
   };
+
+  private refreshSeries(active: Active): void {
+    const incidentId = active.incident.incidentId;
+    this.options.ports.metrics
+      .errorRateSeries(active.alert)
+      .then(
+        (errorRateSeries) => {
+          if (errorRateSeries.join() !== active.incident.errorRateSeries.join()) {
+            this.dispatch(active, { type: "annotated", errorRateSeries });
+          }
+        },
+        (error) => this.options.log(`Error series failed for ${incidentId}`, error),
+      )
+      .finally(() => {
+        if (this.active !== active) return;
+        active.cancelSeriesTimer = this.options.setTimer(
+          () => this.refreshSeries(active),
+          SERIES_REFRESH_MS,
+        );
+      });
+  }
 
   private markNeedsHuman(incident: Incident, reason: NeedsHumanReason): void {
     this.options.ports.incidentLog

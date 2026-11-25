@@ -23,6 +23,7 @@ import type {
   Runbooks,
   SourceControl,
 } from "./ports";
+import { SentryApi, SentryMetrics } from "./sentry-api";
 import { SlackChannel } from "./slack";
 
 interface Chosen<T> {
@@ -67,8 +68,9 @@ function runbooks(config: Config, log: Logger): Chosen<Runbooks> {
   return { adapter: "notion", port: notionAdapters(config.notion, log).runbooks };
 }
 
-function metrics(_config: Config, _log: Logger): Chosen<Metrics> {
-  return { adapter: "fake", port: new FakeMetrics() };
+function metrics(config: Config, _log: Logger): Chosen<Metrics> {
+  if (!config.sentry) return { adapter: "fake", port: new FakeMetrics() };
+  return { adapter: "sentry", port: new SentryMetrics(new SentryApi(config.sentry)) };
 }
 
 /** Builds every port and logs one line naming the adapter each one uses. */

@@ -9,6 +9,7 @@ import {
   FakeRunbooks,
   FakeSourceControl,
 } from "./fakes";
+import { SentryMetrics } from "./sentry-api";
 
 describe("buildPorts", () => {
   it("uses every fake and says so in one line when no credentials are set", () => {
@@ -26,6 +27,31 @@ describe("buildPorts", () => {
     expect(logged).toEqual([
       "adapters: fixer=fake sourceControl=fake chat=fake incidentLog=fake runbooks=fake metrics=fake",
     ]);
+  });
+});
+
+describe("Sentry config", () => {
+  it("uses Sentry metrics when the whole group is set", () => {
+    const logged: string[] = [];
+    const ports = buildPorts(
+      loadConfig({
+        SENTRY_WEBHOOK_SECRET: "x",
+        SENTRY_AUTH_TOKEN: "t",
+        SENTRY_ORG: "none-w04",
+        SENTRY_PROJECT: "checkout-api",
+      }),
+      (message) => logged.push(message),
+    );
+    expect(ports.metrics).toBeInstanceOf(SentryMetrics);
+    expect(logged[0]).toContain(" metrics=sentry");
+  });
+
+  it("refuses a partial group and names the missing variable", () => {
+    expect(() =>
+      loadConfig({ SENTRY_WEBHOOK_SECRET: "x", SENTRY_ORG: "none-w04", SENTRY_PROJECT: "p" }),
+    ).toThrow(
+      "Invalid server config: SENTRY_AUTH_TOKEN must be set together with SENTRY_ORG, SENTRY_PROJECT.",
+    );
   });
 });
 
