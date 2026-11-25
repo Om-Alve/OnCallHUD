@@ -1,25 +1,25 @@
 // Creates, or finds by name, the "OnCall HUD" internal integration and the issue alert that
-// pages it, then stores the integration's secret and token in oncall-hud/.env. Safe to rerun.
+// pages it, then stores what the server needs to verify webhooks and mint its own API tokens
+// in oncall-hud/.env. Safe to rerun: a second run creates nothing and rewrites no value.
+import { ALERT_NAME, alertDifferences, alertWorkflow } from "../src/sentry-alert";
 import { ENV_FILE, readEnvValue, writeEnvValues } from "./env-file";
 import {
   findIntegration,
   INTEGRATION_NAME,
   PLACEHOLDER_WEBHOOK,
-  SENTRY_API,
   SentryAdmin,
   SentryApiError,
   type SentryApp,
 } from "./sentry-admin";
 
-// event:read covers events, issue lists and event stats; event:write resolves issues;
-// event:admin deletes them. Sentry requires each scope's lower levels to be listed too.
-const SCOPES = ["event:read", "event:write", "event:admin"];
-const ALERT_NAME = "OnCall HUD: page the agent";
+// event:read covers events and issue lists, event:write resolves issues, event:admin deletes
+// them, and org:read is what events-stats asks for. Sentry wants each scope's lower levels too.
+const SCOPES = ["event:read", "event:write", "event:admin", "org:read"];
 
 const org = process.env.SENTRY_ORG || "none-w04";
 const project = process.env.SENTRY_PROJECT || "checkout-api";
 const admin = new SentryAdmin();
-const created: string[] = [];
+const changes: string[] = [];
 const stored: string[] = [];
 
 function sameScopes(app: SentryApp): boolean {
@@ -42,7 +42,7 @@ async function ensureIntegration(): Promise<SentryApp> {
       webhookUrl: PLACEHOLDER_WEBHOOK,
       schema: {},
     });
-    created.push(`internal integration "${INTEGRATION_NAME}" (${app.slug})`);
+    changes.push(`created internal integration "${INTEGRATION_NAME}" (${app.slug})`);
     return app;
   }
   if (existing.isAlertable && sameScopes(existing)) return existing;
@@ -50,52 +50,46 @@ async function ensureIntegration(): Promise<SentryApp> {
     name: INTEGRATION_NAME,
     isAlertable: true,
     scopes: SCOPES,
-    events: [],
+    events: existing.events,
     webhookUrl: existing.webhookUrl ?? PLACEHOLDER_WEBHOOK,
   });
-  console.log(`updated ${existing.slug}: alert actions on, scopes ${SCOPES.join(" ")}`);
+  changes.push(`updated ${existing.slug}: alert action on, scopes ${SCOPES.join(" ")}`);
   return updated;
 }
 
-async function storeSecret(app: SentryApp): Promise<void> {
+interface Installation {
+  uuid: string;
+  app: { slug: string };
+}
+
+async function storeCredentials(app: SentryApp): Promise<void> {
   const details = await admin.request<SentryApp>("GET", `sentry-apps/${app.slug}/`);
-  const secret = details.clientSecret;
-  if (!secret || /^\*+$/.test(secret)) {
+  if (!details.clientId) throw new Error(`Sentry shows no client id for ${app.slug}.`);
+  // Sentry shows the client secret only for a while after the integration is created.
+  const shown = details.clientSecret && !/^\*+$/.test(details.clientSecret);
+  const secret = shown ? details.clientSecret : readEnvValue(ENV_FILE, "SENTRY_WEBHOOK_SECRET");
+  if (!secret) {
     throw new Error(
-      `Sentry no longer shows the client secret of ${app.slug}. Copy it from Settings > Developer Settings > ${INTEGRATION_NAME} into SENTRY_WEBHOOK_SECRET.`,
+      `Sentry no longer shows the client secret of ${app.slug} and SENTRY_WEBHOOK_SECRET is empty. Rotate the secret under Settings > Developer Settings > ${INTEGRATION_NAME} and paste it into SENTRY_WEBHOOK_SECRET.`,
     );
   }
-  if (readEnvValue(ENV_FILE, "SENTRY_WEBHOOK_SECRET") === secret) return;
-  writeEnvValues(ENV_FILE, { SENTRY_WEBHOOK_SECRET: secret });
-  stored.push("SENTRY_WEBHOOK_SECRET");
-}
-
-interface ApiToken {
-  id: string;
-  token: string;
-}
-
-async function tokenWorks(token: string): Promise<boolean> {
-  const response = await fetch(
-    `${SENTRY_API}/api/0/projects/${org}/${project}/issues/?limit=1&query=is:unresolved`,
-    { headers: { Authorization: `Bearer ${token}` } },
+  const installations = await admin.request<Installation[]>(
+    "GET",
+    `organizations/${org}/sentry-app-installations/`,
   );
-  return response.ok;
-}
-
-async function storeToken(app: SentryApp): Promise<void> {
-  const current = readEnvValue(ENV_FILE, "SENTRY_AUTH_TOKEN");
-  const tokens = await admin.request<ApiToken[]>("GET", `sentry-apps/${app.slug}/api-tokens/`);
-  if (current && tokens.some((entry) => entry.token === current)) return;
-  // Sentry shows a token in full only while it is new, so a stored one is checked by using it.
-  if (current && (await tokenWorks(current))) return;
-  let token = tokens.map((entry) => entry.token).find((value) => !value.includes("*"));
-  if (!token) {
-    token = (await admin.request<ApiToken>("POST", `sentry-apps/${app.slug}/api-tokens/`)).token;
-    created.push(`an API token for ${app.slug}`);
+  const installation = installations.find((entry) => entry.app.slug === app.slug);
+  if (!installation) throw new Error(`${app.slug} is not installed in ${org}.`);
+  const values: Record<string, string> = {
+    SENTRY_WEBHOOK_SECRET: secret,
+    SENTRY_CLIENT_ID: details.clientId,
+    SENTRY_INSTALLATION_ID: installation.uuid,
+  };
+  for (const [key, value] of Object.entries(values)) {
+    if (readEnvValue(ENV_FILE, key) === value) delete values[key];
   }
-  writeEnvValues(ENV_FILE, { SENTRY_AUTH_TOKEN: token });
-  stored.push("SENTRY_AUTH_TOKEN");
+  if (Object.keys(values).length === 0) return;
+  writeEnvValues(ENV_FILE, values);
+  stored.push(...Object.keys(values));
 }
 
 interface Workflow {
@@ -108,16 +102,10 @@ interface Detector {
 }
 interface AvailableAction {
   type: string;
-  sentryApp?: { id: string; name: string; installationUuid?: string };
+  services?: { slug: string; name: string }[];
 }
 
-async function ensureAlert(app: SentryApp): Promise<void> {
-  const workflows = await admin.request<Workflow[]>(
-    "GET",
-    `organizations/${org}/workflows/?query=${encodeURIComponent(`"${ALERT_NAME}"`)}`,
-  );
-  const existing = workflows.find((workflow) => workflow.name === ALERT_NAME);
-  if (existing) return;
+async function ensureAlert(app: SentryApp): Promise<string> {
   const { id: projectId } = await admin.request<{ id: string }>(
     "GET",
     `projects/${org}/${project}/`,
@@ -126,62 +114,57 @@ async function ensureAlert(app: SentryApp): Promise<void> {
     "GET",
     `organizations/${org}/detectors/?project=${projectId}`,
   );
-  const errorDetector = detectors.find((detector) => detector.type === "error");
-  if (!errorDetector) throw new Error(`${project} has no error detector to attach the alert to.`);
+  // Issue alerts hang off the project's issue stream detector, as Sentry's default alert does.
+  const detector = detectors.find((entry) => entry.type === "issue_stream");
+  if (!detector) throw new Error(`${project} has no issue stream detector to attach the alert to.`);
+  const wanted = alertWorkflow(detector.id, app.slug);
+
+  const workflows = await admin.request<Workflow[]>(
+    "GET",
+    `organizations/${org}/workflows/?query=${encodeURIComponent(`"${ALERT_NAME}"`)}`,
+  );
+  const existing = workflows.find((workflow) => workflow.name === ALERT_NAME);
+  if (existing) {
+    const full = await admin.request<unknown>(
+      "GET",
+      `organizations/${org}/workflows/${existing.id}/`,
+    );
+    const differences = alertDifferences(full, wanted);
+    if (differences.length === 0) return existing.id;
+    await admin.request("PUT", `organizations/${org}/workflows/${existing.id}/`, wanted);
+    changes.push(
+      `updated alert "${ALERT_NAME}" (workflow ${existing.id}): ${differences.join(", ")}`,
+    );
+    return existing.id;
+  }
+
   const actions = await admin.request<AvailableAction[]>(
     "GET",
     `organizations/${org}/available-actions/`,
   );
-  const action = actions.find(
-    (entry) => entry.type === "sentry_app" && entry.sentryApp?.name === INTEGRATION_NAME,
+  const offered = actions.some(
+    (entry) =>
+      entry.type === "webhook" && entry.services?.some((service) => service.slug === app.slug),
   );
-  if (!action?.sentryApp) {
+  if (!offered) {
     throw new Error(
-      `Sentry offers no "${INTEGRATION_NAME}" alert action yet; available: ${actions
-        .map((entry) => entry.sentryApp?.name ?? entry.type)
+      `Sentry offers no "${INTEGRATION_NAME}" alert action; is the integration alertable? Available: ${actions
+        .flatMap((entry) => entry.services?.map((service) => service.slug) ?? [entry.type])
         .join(", ")}`,
     );
   }
-  const workflow = await admin.request<Workflow>("POST", `organizations/${org}/workflows/`, {
-    name: ALERT_NAME,
-    enabled: true,
-    environment: null,
-    detectorIds: [errorDetector.id],
-    // 0 minutes is the shortest interval: act every time a trigger matches.
-    config: { frequency: 0 },
-    triggers: {
-      logicType: "any-short",
-      conditions: [
-        { type: "first_seen_event", comparison: true, conditionResult: true },
-        { type: "regression_event", comparison: true, conditionResult: true },
-      ],
-    },
-    actionFilters: [
-      {
-        logicType: "all",
-        conditions: [],
-        actions: [
-          {
-            type: "sentry_app",
-            data: {},
-            config: {
-              targetType: "sentry_app",
-              targetIdentifier: action.sentryApp.id,
-              sentryAppIdentifier: "sentry_app_id",
-            },
-          },
-        ],
-      },
-    ],
-  });
-  created.push(`alert "${ALERT_NAME}" (workflow ${workflow.id}) on ${project}`);
+  const workflow = await admin.request<Workflow>("POST", `organizations/${org}/workflows/`, wanted);
+  changes.push(`created alert "${ALERT_NAME}" (workflow ${workflow.id}) on ${project}`);
+  return workflow.id;
 }
 
 try {
   const app = await ensureIntegration();
-  await storeSecret(app);
-  await storeToken(app);
-  await ensureAlert(app);
+  await storeCredentials(app);
+  const workflowId = await ensureAlert(app);
+  if (changes.length === 0) console.log("Nothing changed: Sentry is already set up.");
+  for (const change of changes) console.log(change);
+  console.log(`Integration ${app.slug}, alert workflow ${workflowId}, project ${org}/${project}.`);
 } catch (error) {
   if (error instanceof SentryApiError) {
     console.error(`Sentry refused: ${error.message}`);
@@ -196,8 +179,11 @@ try {
   process.exit(1);
 }
 
-if (created.length === 0) console.log("Nothing created: Sentry is already set up.");
-for (const item of created) console.log(`created ${item}`);
-if (stored.length > 0) console.log(`wrote ${stored.join(" and ")} to ${ENV_FILE}`);
-console.log("Server needs: SENTRY_WEBHOOK_SECRET, SENTRY_AUTH_TOKEN, SENTRY_ORG, SENTRY_PROJECT");
+if (stored.length > 0) console.log(`wrote ${stored.join(", ")} to ${ENV_FILE}`);
+console.log(
+  "The server mints its own 8-hour integration tokens from SENTRY_CLIENT_ID, SENTRY_INSTALLATION_ID and SENTRY_WEBHOOK_SECRET; leave SENTRY_AUTH_TOKEN unset.",
+);
+console.log(
+  "Server needs: SENTRY_WEBHOOK_SECRET, SENTRY_CLIENT_ID, SENTRY_INSTALLATION_ID, SENTRY_ORG, SENTRY_PROJECT",
+);
 console.log("Next: `pnpm demo:tunnel` points the integration's webhook at this machine.");

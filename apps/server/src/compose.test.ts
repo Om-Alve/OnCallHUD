@@ -46,11 +46,31 @@ describe("Sentry config", () => {
     expect(logged[0]).toContain(" metrics=sentry");
   });
 
+  it("mints tokens from the installation when no static token is set", () => {
+    const config = loadConfig({
+      SENTRY_WEBHOOK_SECRET: "client-secret",
+      SENTRY_CLIENT_ID: "client-1",
+      SENTRY_INSTALLATION_ID: "inst-1",
+      SENTRY_ORG: "none-w04",
+      SENTRY_PROJECT: "checkout-api",
+    });
+    expect(config.sentry).toEqual({
+      auth: { clientId: "client-1", clientSecret: "client-secret", installationId: "inst-1" },
+      org: "none-w04",
+      project: "checkout-api",
+    });
+  });
+
   it("refuses a partial group and names the missing variable", () => {
     expect(() =>
       loadConfig({ SENTRY_WEBHOOK_SECRET: "x", SENTRY_ORG: "none-w04", SENTRY_PROJECT: "p" }),
     ).toThrow(
-      "Invalid server config: SENTRY_AUTH_TOKEN must be set together with SENTRY_ORG, SENTRY_PROJECT.",
+      "Invalid server config: SENTRY_CLIENT_ID, SENTRY_INSTALLATION_ID must be set together with SENTRY_ORG, SENTRY_PROJECT.",
+    );
+    expect(() =>
+      loadConfig({ SENTRY_WEBHOOK_SECRET: "x", SENTRY_AUTH_TOKEN: "t", SENTRY_ORG: "none-w04" }),
+    ).toThrow(
+      "Invalid server config: SENTRY_PROJECT must be set together with SENTRY_AUTH_TOKEN, SENTRY_ORG.",
     );
   });
 });

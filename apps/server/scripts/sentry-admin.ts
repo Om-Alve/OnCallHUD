@@ -65,7 +65,9 @@ export interface SentryApp {
   name: string;
   webhookUrl: string | null;
   scopes: string[];
+  events: string[];
   isAlertable: boolean;
+  clientId?: string;
   clientSecret?: string | null;
 }
 

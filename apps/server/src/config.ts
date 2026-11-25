@@ -33,6 +33,8 @@ const EnvSchema = z.object({
   GITHUB_TOKEN: z.string().optional(),
   ACCEPT_MODE: z.enum(["merge", "ready"]).default("merge"),
   SENTRY_AUTH_TOKEN: z.string().optional(),
+  SENTRY_CLIENT_ID: z.string().optional(),
+  SENTRY_INSTALLATION_ID: z.string().optional(),
   SENTRY_ORG: z.string().optional(),
   SENTRY_PROJECT: z.string().optional(),
   DEMO_APP_URL: z.preprocess(
@@ -81,8 +83,16 @@ export interface Config {
   demoApp?: { url: string; crashes: number; spreadMs: number };
 }
 
+/** The integration's installation; the server mints its own 8-hour tokens with the client secret. */
+export interface SentryInstallationAuth {
+  clientId: string;
+  clientSecret: string;
+  installationId: string;
+}
+export type SentryAuth = { token: string } | SentryInstallationAuth;
+
 export interface SentryConfig {
-  token: string;
+  auth: SentryAuth;
   org: string;
   project: string;
 }
@@ -132,17 +142,56 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
   };
 }
 
-/** The Sentry API group: all three variables or none. demo:reset calls this too. */
+type SentryEnvKey =
+  | "SENTRY_AUTH_TOKEN"
+  | "SENTRY_CLIENT_ID"
+  | "SENTRY_INSTALLATION_ID"
+  | "SENTRY_WEBHOOK_SECRET"
+  | "SENTRY_ORG"
+  | "SENTRY_PROJECT";
+
+/**
+ * The Sentry API group: SENTRY_ORG and SENTRY_PROJECT with either SENTRY_AUTH_TOKEN or the
+ * installation (SENTRY_CLIENT_ID, SENTRY_INSTALLATION_ID and the client secret in
+ * SENTRY_WEBHOOK_SECRET), or none of it. demo:reset calls this too.
+ */
 export function loadSentryConfig(
-  env: Partial<Record<"SENTRY_AUTH_TOKEN" | "SENTRY_ORG" | "SENTRY_PROJECT", string>>,
+  env: Partial<Record<SentryEnvKey, string>>,
 ): SentryConfig | undefined {
+  if (env.SENTRY_AUTH_TOKEN) {
+    const group = credentialGroup(env, [
+      "SENTRY_AUTH_TOKEN",
+      "SENTRY_ORG",
+      "SENTRY_PROJECT",
+    ] as const);
+    if (!group) return undefined;
+    return {
+      auth: { token: group.SENTRY_AUTH_TOKEN },
+      org: group.SENTRY_ORG,
+      project: group.SENTRY_PROJECT,
+    };
+  }
   const group = credentialGroup(env, [
-    "SENTRY_AUTH_TOKEN",
+    "SENTRY_CLIENT_ID",
+    "SENTRY_INSTALLATION_ID",
     "SENTRY_ORG",
     "SENTRY_PROJECT",
   ] as const);
   if (!group) return undefined;
-  return { token: group.SENTRY_AUTH_TOKEN, org: group.SENTRY_ORG, project: group.SENTRY_PROJECT };
+  if (!env.SENTRY_WEBHOOK_SECRET) {
+    throw new Error(
+      "Invalid server config: SENTRY_WEBHOOK_SECRET, the integration's client secret, must be set together with SENTRY_CLIENT_ID.",
+    );
+  }
+  return {
+    auth: {
+      clientId: group.SENTRY_CLIENT_ID,
+      clientSecret: env.SENTRY_WEBHOOK_SECRET,
+      installationId: group.SENTRY_INSTALLATION_ID,
+    },
+    org: group.SENTRY_ORG,
+    project: group.SENTRY_PROJECT,
+  };
 }
 
 // An empty value counts as unset, so a copied .env.example with blank keys stays fake.

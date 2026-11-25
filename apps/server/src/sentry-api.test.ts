@@ -1,6 +1,13 @@
+import { createHmac } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import type { HttpFetch } from "./github";
-import { resetIssues, SentryApi, SentryMetrics, toPerMinuteSeries } from "./sentry-api";
+import {
+  clientSecretJwt,
+  resetIssues,
+  SentryApi,
+  SentryMetrics,
+  toPerMinuteSeries,
+} from "./sentry-api";
 
 // 2026-11-25T17:05:30Z: the window is 16:51:00 to 17:06:00, ending with the current minute.
 const NOW = Date.parse("2026-11-25T17:05:30Z");
@@ -25,15 +32,18 @@ interface Call {
   method: string;
   url: string;
   body?: string;
+  authorization?: string;
 }
 
 function fakeFetch(answer: (call: Call) => { status: number; body?: unknown }) {
   const calls: Call[] = [];
   const fetch: HttpFetch = async (url, init) => {
+    const authorization = new Headers(init.headers).get("authorization") ?? undefined;
     const call: Call = {
       method: init.method ?? "GET",
       url,
       ...(typeof init.body === "string" ? { body: init.body } : {}),
+      ...(authorization && !authorization.startsWith("Bearer t") ? { authorization } : {}),
     };
     calls.push(call);
     const { status, body } = answer(call);
@@ -43,7 +53,7 @@ function fakeFetch(answer: (call: Call) => { status: number; body?: unknown }) {
 }
 
 function api(fetch: HttpFetch): SentryApi {
-  return new SentryApi({ token: "t", org: "none-w04", project: "checkout-api", fetch });
+  return new SentryApi({ auth: { token: "t" }, org: "none-w04", project: "checkout-api", fetch });
 }
 
 describe("toPerMinuteSeries", () => {
@@ -117,5 +127,115 @@ describe("resetIssues", () => {
     const { calls, fetch } = fakeFetch(() => ({ status: 200, body: [] }));
     expect(await resetIssues(api(fetch))).toEqual({ action: "none" });
     expect(calls).toHaveLength(1);
+  });
+});
+
+describe("clientSecretJwt", () => {
+  it("signs the client id with the client secret, valid for one minute", () => {
+    const jwt = clientSecretJwt("client-1", "secret-1", NOW);
+    const [header = "", claims = "", signature] = jwt.split(".");
+    const decode = (part: string) => JSON.parse(Buffer.from(part, "base64url").toString("utf8"));
+    expect(decode(header)).toEqual({ alg: "HS256", typ: "JWT" });
+    expect(decode(claims)).toMatchObject({
+      iss: "client-1",
+      sub: "client-1",
+      iat: 1795626330,
+      exp: 1795626390,
+    });
+    expect(signature).toBe(
+      createHmac("sha256", "secret-1").update(`${header}.${claims}`).digest("base64url"),
+    );
+  });
+});
+
+describe("SentryApi with an installation", () => {
+  const MINT_URL = "https://sentry.io/api/0/sentry-app-installations/inst-1/authorizations/";
+
+  function mintingApi(answer: (call: Call, mints: number) => { status: number; body?: unknown }) {
+    let mints = 0;
+    let clock = NOW;
+    const { calls, fetch } = fakeFetch((call) => {
+      if (call.url === MINT_URL) {
+        mints += 1;
+        return {
+          status: 201,
+          body: {
+            token: `minted-${mints}`,
+            expiresAt: new Date(clock + 8 * 3600_000).toISOString(),
+          },
+        };
+      }
+      return answer(call, mints);
+    });
+    const sentry = new SentryApi({
+      auth: { clientId: "client-1", clientSecret: "secret-1", installationId: "inst-1" },
+      org: "none-w04",
+      project: "checkout-api",
+      fetch,
+      now: () => clock,
+    });
+    const used = () =>
+      calls.map((call) =>
+        call.url === MINT_URL
+          ? `mint ${JSON.parse(call.body ?? "{}").grant_type}`
+          : `${call.method} ${call.authorization}`,
+      );
+    return { sentry, used, advance: (ms: number) => (clock += ms) };
+  }
+
+  it("mints one token for concurrent calls and reuses it", async () => {
+    const { sentry, used } = mintingApi(() => ({ status: 200, body: [] }));
+    await Promise.all([sentry.unresolvedIssueIds(), sentry.unresolvedIssueIds()]);
+    await sentry.unresolvedIssueIds();
+    expect(used()).toEqual([
+      "mint urn:sentry:params:oauth:grant-type:jwt-bearer",
+      "GET Bearer minted-1",
+      "GET Bearer minted-1",
+      "GET Bearer minted-1",
+    ]);
+  });
+
+  it("mints again and retries once when Sentry revoked the token", async () => {
+    const { sentry, used } = mintingApi((call) =>
+      call.authorization === "Bearer minted-1"
+        ? { status: 401, body: { detail: "Invalid token" } }
+        : { status: 200, body: [{ id: "11" }] },
+    );
+    expect(await sentry.unresolvedIssueIds()).toEqual(["11"]);
+    expect(used()).toEqual([
+      "mint urn:sentry:params:oauth:grant-type:jwt-bearer",
+      "GET Bearer minted-1",
+      "mint urn:sentry:params:oauth:grant-type:jwt-bearer",
+      "GET Bearer minted-2",
+    ]);
+  });
+
+  it("mints again a minute before the token expires", async () => {
+    const { sentry, used, advance } = mintingApi(() => ({ status: 200, body: [] }));
+    await sentry.unresolvedIssueIds();
+    advance(8 * 3600_000 - 61_000);
+    await sentry.unresolvedIssueIds();
+    advance(2_000);
+    await sentry.unresolvedIssueIds();
+    expect(used()).toEqual([
+      "mint urn:sentry:params:oauth:grant-type:jwt-bearer",
+      "GET Bearer minted-1",
+      "GET Bearer minted-1",
+      "mint urn:sentry:params:oauth:grant-type:jwt-bearer",
+      "GET Bearer minted-2",
+    ]);
+  });
+
+  it("names the mint call when Sentry refuses it", async () => {
+    const { fetch } = fakeFetch(() => ({ status: 401, body: { detail: "Invalid client" } }));
+    const sentry = new SentryApi({
+      auth: { clientId: "c", clientSecret: "s", installationId: "inst-1" },
+      org: "none-w04",
+      project: "checkout-api",
+      fetch,
+    });
+    await expect(sentry.unresolvedIssueIds()).rejects.toThrow(
+      'Sentry POST sentry-app-installations/inst-1/authorizations/ answered 401: {"detail":"Invalid client"}',
+    );
   });
 });
