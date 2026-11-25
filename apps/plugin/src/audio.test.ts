@@ -17,14 +17,15 @@ describe("pcmLevel", () => {
     expect(pcmLevel(new Uint8Array(0))).toBe(0);
   });
 
-  it("is 0.95 for a full-scale sine (-3 dBFS) and 0.85 for a half-scale one (-9 dBFS)", () => {
-    expect(pcmLevel(sine(32767))).toBe(0.95);
-    expect(pcmLevel(sine(16384))).toBe(0.85);
+  it("is 0.96 for a full-scale sine (-3 dBFS) and 0.87 for a half-scale one (-9 dBFS)", () => {
+    expect(pcmLevel(sine(32767))).toBe(0.96);
+    expect(pcmLevel(sine(16384))).toBe(0.87);
   });
 
-  it("is 0.5 for speech-like -30 dBFS and 0 at -60 dBFS and below", () => {
-    expect(pcmLevel(sine(32767 * Math.SQRT2 * 10 ** (-30 / 20)))).toBe(0.5);
-    expect(pcmLevel(sine(20))).toBe(0);
+  it("is 0.57 for speech-like -30 dBFS, 0.09 for a quiet room and 0 below -70 dBFS", () => {
+    expect(pcmLevel(sine(32767 * Math.SQRT2 * 10 ** (-30 / 20)))).toBe(0.57);
+    expect(pcmLevel(sine(32767 * Math.SQRT2 * 10 ** (-64 / 20)))).toBe(0.09);
+    expect(pcmLevel(sine(7))).toBe(0);
   });
 });
 

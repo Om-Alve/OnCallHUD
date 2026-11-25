@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { GLASS_HEIGHT, HOLD_TO_ACCEPT_MS } from "@oncall-hud/protocol";
+import { pcmLevel } from "../src/audio";
 import { CONNECTION_MARK, FULL_WIDTH, HINT_Y, LEFT } from "../src/screens/chrome";
 import { menuLine, SPARK } from "../src/screens/cockpit";
 import {
@@ -11,6 +12,7 @@ import {
   LONGEST_CAUSE,
   LONGEST_FIX,
   ready,
+  readyTweaked,
   resolved,
   STANDBY,
   triaging,
@@ -20,12 +22,12 @@ import {
   withoutRunbook,
   withRunbookChecked,
 } from "./fixtures";
-import type { Snapshot } from "./hub";
+import { type Snapshot, voiceMs } from "./hub";
 import { decodePng, firstInkRow, litPixels } from "./png";
 import { type PageLine, type Rig, runScenario } from "./rig";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-const FULL_MENU = ["accept", "reject", "runbook"] as const;
+const FULL_MENU = ["accept", "voice", "reject", "runbook"] as const;
 const SERIES_AFTER_RESTART = [2, 1, 2, 3, 2, 1, 2, 2, 3, 2, 4, 9, 18, 31, 42, 57];
 
 function fail(message: string): never {
@@ -135,13 +137,14 @@ await runScenario("sim:screens", { snapshot: STANDBY }, async (rig) => {
   sparklineVisible(await shot(rig, "2-cockpit", "cockpit with sparkline, cursor on ACCEPT"));
 
   const moves = await rig.mark();
+  await input(rig, "down", "cockpit", "cursor on VOICE", menuIs("voice"));
   await input(rig, "down", "cockpit", "cursor on REJECT", menuIs("reject"));
   await input(rig, "down", "cockpit", "cursor on RUNBOOK", menuIs("runbook"));
   await input(rig, "up", "cockpit", "cursor back on REJECT", menuIs("reject"));
   const vias = (await rig.pages(moves)).map((p) => p.via);
   if (vias.some((v) => v !== "patch")) fail(`cursor moves applied via ${vias.join(", ")}`);
   rig.pass(
-    `down, down, up moved the cursor ACCEPT → REJECT → RUNBOOK → REJECT, all via patch (${vias.length} pages)`,
+    `down ×3, up moved the cursor ACCEPT → VOICE → REJECT → RUNBOOK → REJECT, all via patch (${vias.length} pages)`,
   );
   const lit = sparklineVisible(
     await shot(rig, "2-cockpit-cursor-reject", "cockpit after the cursor moves, cursor on REJECT"),
@@ -149,6 +152,7 @@ await runScenario("sim:screens", { snapshot: STANDBY }, async (rig) => {
   rig.pass(`the sparkline is still on the lens after the moves (${lit} lit pixels)`);
 
   // 3. Accept: open the confirm, release early, then hold through the threshold.
+  await input(rig, "up", "cockpit", "cursor on VOICE", menuIs("voice"));
   await input(rig, "up", "cockpit", "cursor on ACCEPT", menuIs("accept"));
   await input(rig, "click", "accept_confirm", "the accept confirm");
   await shot(rig, "3-accept-confirm", "accept confirm before the hold");
@@ -240,6 +244,7 @@ await runScenario("sim:screens", { snapshot: STANDBY }, async (rig) => {
   // 6. Reject: open, back out, open again, confirm once.
   await show(rig, update(ready()), "cockpit", "a fresh cockpit", menuIs("accept"));
   const beforeReject = rig.hub.log.length;
+  await input(rig, "down", "cockpit", "cursor on VOICE", menuIs("voice"));
   await input(rig, "down", "cockpit", "cursor on REJECT", menuIs("reject"));
   await input(rig, "click", "reject_confirm", "the reject confirm");
   await shot(rig, "6-reject-confirm", "reject confirm");
@@ -257,6 +262,7 @@ await runScenario("sim:screens", { snapshot: STANDBY }, async (rig) => {
 
   // 7. Runbook: check step 2, see it checked with the cursor in place, return to the cockpit cursor.
   await show(rig, update(ready()), "cockpit", "a fresh cockpit for the runbook", menuIs("accept"));
+  await input(rig, "down", "cockpit", "cursor on VOICE", menuIs("voice"));
   await input(rig, "down", "cockpit", "cursor on REJECT", menuIs("reject"));
   await input(rig, "double_click", "runbook", "the runbook");
   await shot(rig, "7-runbook", "runbook, cursor on step 1");
@@ -303,9 +309,9 @@ await runScenario("sim:screens", { snapshot: STANDBY }, async (rig) => {
     update(withoutRunbook()),
     "cockpit",
     "the cockpit without a runbook",
-    menuIs("reject", ["accept", "reject"]),
+    menuIs("reject", ["accept", "voice", "reject"]),
   );
-  rig.pass("without a runbook the menu is ACCEPT, REJECT, and the cursor stayed on REJECT");
+  rig.pass("without a runbook the menu is ACCEPT, VOICE, REJECT, and the cursor stayed on REJECT");
   await shot(rig, "8-cockpit-no-runbook", "cockpit with a two-item menu");
   const longest = await show(
     rig,
@@ -384,4 +390,107 @@ await runScenario("sim:screens", { snapshot: STANDBY }, async (rig) => {
   );
   sparklineVisible(await shot(rig, "10-cockpit-reconnected", "cockpit after the hub restart"));
   rig.pass("after the restart the cockpit came back with the hub's snapshot and its sparkline");
+
+  // 11. Voice: the menu item opens the idle screen; a hold on the cockpit records, a release sends.
+  await show(rig, update(ready()), "cockpit", "a fresh cockpit for voice", menuIs("accept"));
+  sparklineVisible(await shot(rig, "11-cockpit-menu", "cockpit with the four-item menu"));
+  await input(rig, "down", "cockpit", "cursor on VOICE", menuIs("voice"));
+  await input(rig, "click", "voice", "the idle voice screen", (p) => has(p, "Hold the ring"));
+  await shot(rig, "11-voice-idle", "voice screen opened from the menu");
+  await input(rig, "double_click", "cockpit", "back to the cockpit on VOICE", menuIs("voice"));
+  await input(rig, "up", "cockpit", "cursor on ACCEPT", menuIs("accept"));
+
+  const beforeVoice = rig.hub.log.length;
+  const voiceMark = await rig.mark();
+  const holdAt = Date.now();
+  await rig.input("long_press");
+  await rig.waitForPage(
+    "the recording screen",
+    voiceMark,
+    (p) => p.screen === "voice" && has(p, "Listening"),
+  );
+  await sleep(900 - (Date.now() - holdAt));
+  await shot(rig, "11-voice-recording", "voice screen while recording");
+  await sleep(1500 - (Date.now() - holdAt));
+  await rig.input("long_press_release");
+  const heldMs = Date.now() - holdAt;
+  await rig.waitForPage(
+    "the sending screen",
+    voiceMark,
+    (p) => p.screen === "voice" && has(p, "Sending"),
+  );
+  await shot(rig, "11-voice-sending", "voice screen after the release");
+  const elapsed = (await rig.pages(voiceMark))
+    .filter((p) => p.screen === "voice")
+    .map((p) => /Listening… (\d+\.\d) s/.exec(p.texts.join("\n"))?.[1])
+    .filter((v): v is string => v !== undefined)
+    .map(Number);
+  const distinct = [...new Set(elapsed)];
+  if (distinct.length < 5 || distinct.some((v, i) => i > 0 && v <= (distinct[i - 1] as number)))
+    fail(`the elapsed time did not advance: ${distinct.join(", ")}`);
+  rig.pass(`the voice screen counted ${distinct[0]} → ${distinct.at(-1)} s while recording`);
+
+  const voices = await rig.waitFor(
+    "VOICE_TWEAK at the hub",
+    () => {
+      const sent = sentSince(rig, beforeVoice, "VOICE_TWEAK");
+      return sent.length > 0 ? sent : null;
+    },
+    { timeoutMs: 5000 },
+  );
+  await sleep(500);
+  const allVoices = sentSince(rig, beforeVoice, "VOICE_TWEAK");
+  if (allVoices.length !== 1) fail(`expected one VOICE_TWEAK, the hub got ${allVoices.length}`);
+  const audioMs = voiceMs(voices[0]?.message ?? { type: "SYNC" });
+  if (audioMs === 0)
+    fail(
+      "the VOICE_TWEAK carried no audio: the simulator sent no audio events. Check that macOS lets the simulator use the microphone (System Settings → Privacy & Security → Microphone), or set SIM_AUDIO_DEVICE.",
+    );
+  const voiceMessage = voices[0]?.message;
+  const pcm =
+    voiceMessage?.type === "VOICE_TWEAK" ? Buffer.from(voiceMessage.pcmBase64, "base64") : null;
+  if (pcm === null) fail("the hub's VOICE_TWEAK vanished");
+  // Audio events arrived, so the recording path works; silence only means the input is muted.
+  if (pcm.every((b) => b === 0))
+    console.log(
+      "  warn the audio is all zeros: the input device delivers silence (a MacBook with its lid closed does, and so does a denied microphone permission). The level meter cannot move.",
+    );
+  if (Math.abs(audioMs - heldMs) > 300)
+    fail(`the VOICE_TWEAK holds ${audioMs} ms of audio for a ${heldMs} ms hold`);
+  rig.pass(
+    `a ${heldMs} ms hold sent exactly one VOICE_TWEAK with ${audioMs} ms of 16 kHz PCM, input level ${pcmLevel(pcm)}`,
+  );
+
+  await show(rig, update(tweaking()), "revising", "the revising screen with the instruction", (p) =>
+    has(p, "Also log a warning to Sentry before returning 400"),
+  );
+  await shot(rig, "11-voice-revising", "revising after the voice tweak");
+  const tweaked = await show(
+    rig,
+    update(readyTweaked()),
+    "cockpit",
+    "the cockpit with the new fix line",
+    (p) => has(p, "Log a warning to Sentry"),
+  );
+  rig.pass(
+    `the cockpit shows the tweaked fix: ${JSON.stringify(tweaked.texts.find((t) => t.includes("Log a warning")))}`,
+  );
+  sparklineVisible(await shot(rig, "11-cockpit-tweaked", "cockpit after the tweak"));
+
+  const beforeSlip = rig.hub.log.length;
+  const slipMark = await rig.mark();
+  const slipAt = Date.now();
+  await rig.input("long_press");
+  await sleep(200 - (Date.now() - slipAt));
+  await rig.input("long_press_release");
+  await rig.waitForPage(
+    "the slip hint",
+    slipMark,
+    (p) => p.screen === "cockpit" && hint(p).startsWith("Too short"),
+  );
+  await sleep(1000);
+  if (sentSince(rig, beforeSlip, "VOICE_TWEAK").length > 0)
+    fail("a 0.2 s press sent a VOICE_TWEAK");
+  rig.pass("a 0.2 s press sent nothing and the cockpit says it was too short");
+  await shot(rig, "11-cockpit-slip", "cockpit after a 0.2 s press");
 });

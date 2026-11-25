@@ -548,7 +548,6 @@ describe("voice screen", () => {
       " ",
       "",
       "○ Hold the ring and say the change",
-      "Mic",
       "▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁",
       'e.g. "Also log a warning before returning 400"\nFix now: Guard empty cart → return 400',
       "HOLD speak · RELEASE send · 2×TAP back            19:20   WS √",
@@ -567,7 +566,6 @@ describe("voice screen", () => {
       " ",
       "",
       "● Listening… 1.4 s of 10.0 s",
-      "Mic",
       "████████████▁▁▁▁▁▁▁▁",
       "Release the ring to send it to Claude\nFix now: Guard empty cart → return 400",
       "RELEASE send · 2×TAP cancel                                19:20   WS √",
@@ -587,9 +585,8 @@ describe("voice screen", () => {
       " ",
       "",
       "▶ Sending 1.5 s of audio…",
-      "",
-      "",
-      "Claude revises PR #412 once the words come back\nFix now: Guard empty cart → return 400",
+      "Transcribing…",
+      "Then Claude revises PR #412 and re-runs the tests\nFix now: Guard empty cart → return 400",
       "Waiting for the transcript · 2×TAP back                 19:20   WS √",
     ]);
   });

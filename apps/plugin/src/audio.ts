@@ -1,5 +1,8 @@
-/** Input level of signed 16-bit little-endian PCM, 0 for silence to 1 at full scale, on a 60 dB
- * scale so ordinary speech (about -30 dBFS) fills half the meter. Rounded to hundredths. */
+/** Input level of signed 16-bit little-endian PCM, 0 at -70 dBFS and below to 1 at full scale.
+ * A quiet room on the simulator's microphone measured about -64 dBFS, so the meter flickers just
+ * above empty while the wearer is silent and speech (about -30 dBFS) fills more than half of it. */
+const FLOOR_DB = 70;
+
 export function pcmLevel(pcm: Uint8Array): number {
   const samples = Math.floor(pcm.length / 2);
   if (samples === 0) return 0;
@@ -11,7 +14,7 @@ export function pcmLevel(pcm: Uint8Array): number {
   }
   const rms = Math.sqrt(sum / samples);
   if (rms === 0) return 0;
-  const level = (20 * Math.log10(rms) + 60) / 60;
+  const level = (20 * Math.log10(rms) + FLOOR_DB) / FLOOR_DB;
   return Math.round(Math.max(0, Math.min(1, level)) * 100) / 100;
 }
 

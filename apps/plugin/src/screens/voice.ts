@@ -1,5 +1,5 @@
 import { type IncidentIn, VOICE_MAX_RECORDING_MS } from "@oncall-hud/protocol";
-import type { Page } from "../page";
+import type { Brightness, Page } from "../page";
 import type { AppState } from "../state";
 import { fitWidth, glassText } from "../text";
 import type { Voice } from "../view";
@@ -16,15 +16,16 @@ import {
 } from "./chrome";
 
 export const LEVEL_CELLS = 20;
-const KEY_WIDTH = 72;
+// The width of "● " and "▶ ", so the meter starts under the headline's words.
+const LAMP_WIDTH = 26;
 const TEXT_PX = FULL_WIDTH - 12;
 
 const seconds = (ms: number) => `${(Math.max(0, ms) / 1000).toFixed(1)} s`;
 
 interface VoiceLines {
   headline: string;
-  key: string;
   meter: string;
+  meterBrightness: Brightness;
   closing: string;
   hint: Hint;
 }
@@ -34,25 +35,25 @@ function lines(voice: Voice, now: number, prNumber: number): VoiceLines {
     case "idle":
       return {
         headline: "○ Hold the ring and say the change",
-        key: "Mic",
         meter: bar(0, LEVEL_CELLS),
+        meterBrightness: 2,
         closing: 'e.g. "Also log a warning before returning 400"',
         hint: quietHint("HOLD speak · RELEASE send · 2×TAP back"),
       };
     case "recording":
       return {
         headline: `● Listening… ${seconds(now - voice.since)} of ${seconds(VOICE_MAX_RECORDING_MS)}`,
-        key: "Mic",
         meter: bar(voice.level * LEVEL_CELLS, LEVEL_CELLS),
+        meterBrightness: 4,
         closing: "Release the ring to send it to Claude",
         hint: loudHint("RELEASE send · 2×TAP cancel"),
       };
     case "sending":
       return {
         headline: `▶ Sending ${seconds(voice.heldMs)} of audio…`,
-        key: "",
-        meter: "",
-        closing: `Claude revises PR #${prNumber} once the words come back`,
+        meter: "Transcribing…",
+        meterBrightness: 2,
+        closing: `Then Claude revises PR #${prNumber} and re-runs the tests`,
         hint: quietHint("Waiting for the transcript · 2×TAP back"),
       };
   }
@@ -81,26 +82,16 @@ export function renderVoice(state: AppState, incident: IncidentIn<"ready">, voic
       }),
       text({
         id: 6,
-        name: "key",
-        x: LEFT,
-        y: BODY_TOP + 52,
-        width: KEY_WIDTH,
+        name: "meter",
+        x: LEFT + LAMP_WIDTH,
+        y: BODY_TOP + 48,
+        width: FULL_WIDTH - LAMP_WIDTH,
         lines: 1,
-        content: shown.key,
-        brightness: 2,
+        content: shown.meter,
+        brightness: shown.meterBrightness,
       }),
       text({
         id: 7,
-        name: "meter",
-        x: LEFT + KEY_WIDTH,
-        y: BODY_TOP + 52,
-        width: FULL_WIDTH - KEY_WIDTH,
-        lines: 1,
-        content: shown.meter,
-        brightness: 4,
-      }),
-      text({
-        id: 8,
         name: "detail",
         x: LEFT,
         y: BODY_TOP + 104,

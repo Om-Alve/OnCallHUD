@@ -42,6 +42,35 @@ await runServerScenario("sim:e2e", { port: SERVER_PORT, env }, async (rig) => {
   await sleep(300);
   rig.pass(`saved ${await rig.screenshot("e2e-3-cockpit")}`);
 
+  // Voice: hold on the cockpit, the server's fake transcriber hears its sentence, the fake fixer
+  // rewrites the fix line from it.
+  const voiceMark = await rig.mark();
+  const holdAt = Date.now();
+  await rig.input("long_press");
+  await rig.waitForPage("the recording screen", voiceMark, (p) => p.screen === "voice");
+  await sleep(1500 - (Date.now() - holdAt));
+  await rig.input("long_press_release");
+  const revising = await rig.waitForPage(
+    "the revising screen with the fake transcript",
+    voiceMark,
+    (p) => p.screen === "revising" && has(p, '"Also log a warning before returning 400"'),
+  );
+  rig.pass(`a 1.5 s hold on the cockpit led to revising: ${JSON.stringify(revising.texts[3])}`);
+  rig.pass(`saved ${await rig.screenshot("e2e-3b-revising")}`);
+  const tweaked = await rig.waitForPage(
+    "the cockpit with the tweaked fix line",
+    voiceMark,
+    (p) =>
+      p.screen === "cockpit" &&
+      has(p, "Tests 19/19") &&
+      p.texts.some((t) => t.replace(/\n/g, " ").includes("Log a warning before returning 400")),
+  );
+  rig.pass(`the cockpit shows the changed fix: ${JSON.stringify(tweaked.texts[5])}`);
+  const voiceSends = (await rig.effects(voiceMark)).filter((e) => e.effect.type === "send_voice");
+  if (voiceSends.length !== 1) throw new Error(`expected one send_voice, got ${voiceSends.length}`);
+  await sleep(300);
+  rig.pass(`saved ${await rig.screenshot("e2e-3c-cockpit-tweaked")}`);
+
   const confirmMark = await rig.mark();
   await rig.input("click");
   await rig.waitForPage("the accept confirm", confirmMark, (p) => p.screen === "accept_confirm");

@@ -1,4 +1,4 @@
-import { type ChildProcess, spawn } from "node:child_process";
+import { type ChildProcess, execFileSync, spawn } from "node:child_process";
 import { createWriteStream, mkdirSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { join, resolve } from "node:path";
@@ -196,6 +196,24 @@ async function stopGroup(child: ChildProcess): Promise<void> {
   }
 }
 
+const SIMULATOR_BIN = join(PLUGIN_DIR, "node_modules/.bin/evenhub-simulator");
+const BUILT_IN_MIC = "coreaudio:BuiltInMicrophoneDevice";
+
+/**
+ * The microphone the simulator records from: SIM_AUDIO_DEVICE if set, else the Mac's built-in
+ * microphone when it is listed. A Bluetooth headset as the system default delivered all-zero PCM
+ * on one run and room noise on the next, which makes the voice scenarios flaky.
+ */
+function audioDeviceArgs(): string[] {
+  const chosen = process.env.SIM_AUDIO_DEVICE;
+  if (chosen) return ["--aid", chosen];
+  try {
+    const list = execFileSync(SIMULATOR_BIN, ["--list-audio-input-devices"], { encoding: "utf8" });
+    if (list.includes(BUILT_IN_MIC)) return ["--aid", BUILT_IN_MIC];
+  } catch {}
+  return ["--no-aid"];
+}
+
 async function automation(path: string, init?: RequestInit): Promise<Response> {
   const response = await fetch(`${AUTOMATION}${path}`, init);
   if (!response.ok) throw new Error(`${init?.method ?? "GET"} ${path} -> ${response.status}`);
@@ -343,8 +361,8 @@ async function run<R>(
 
     processes.start(
       "simulator",
-      join(PLUGIN_DIR, "node_modules/.bin/evenhub-simulator"),
-      ["--automation-port", String(AUTOMATION_PORT), "--no-glow", appUrl],
+      SIMULATOR_BIN,
+      ["--automation-port", String(AUTOMATION_PORT), "--no-glow", ...audioDeviceArgs(), appUrl],
       {},
     );
     await poll(

@@ -1,5 +1,10 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import { type ClientMessage, parseClientMessage, type ServerMessage } from "@oncall-hud/protocol";
+import {
+  base64DecodedLength,
+  type ClientMessage,
+  parseClientMessage,
+  type ServerMessage,
+} from "@oncall-hud/protocol";
 import { type WebSocket, WebSocketServer } from "ws";
 
 export type Snapshot = Extract<ServerMessage, { type: "STANDBY" | "INCIDENT_UPDATE" }>;
@@ -124,4 +129,10 @@ export class ScriptedHub {
     res.statusCode = 404;
     res.end("not found");
   }
+}
+
+/** Milliseconds of 16 kHz 16-bit mono audio in a VOICE_TWEAK. */
+export function voiceMs(message: ClientMessage): number {
+  if (message.type !== "VOICE_TWEAK") return 0;
+  return base64DecodedLength(message.pcmBase64) / 32;
 }

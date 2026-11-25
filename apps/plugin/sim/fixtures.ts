@@ -150,3 +150,13 @@ export const STANDBY: Snapshot = {
     },
   ],
 };
+
+export function readyTweaked(): IncidentIn<"ready"> {
+  return ready({
+    diagnosis: {
+      ...DIAGNOSIS,
+      proposedFixOneLiner: "Log a warning to Sentry, then return 400",
+      pullRequest: { ...DIAGNOSIS.pullRequest, testsPassed: 19, testsTotal: 19 },
+    },
+  });
+}
