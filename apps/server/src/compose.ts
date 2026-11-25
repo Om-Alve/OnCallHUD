@@ -23,6 +23,7 @@ import type {
   Runbooks,
   SourceControl,
 } from "./ports";
+import { SlackChannel } from "./slack";
 
 interface Chosen<T> {
   adapter: string;
@@ -44,8 +45,16 @@ function sourceControl(config: Config, _log: Logger): Chosen<SourceControl> {
   return { adapter: "github", port: new GitHubSourceControl(config.github) };
 }
 
-function chat(_config: Config, _log: Logger): Chosen<ChatChannel[]> {
-  return { adapter: "fake", port: [new FakeChatChannel({ name: "fake-chat" })] };
+function chat(config: Config, log: Logger): Chosen<ChatChannel[]> {
+  if (!config.slack) return { adapter: "fake", port: [new FakeChatChannel({ name: "fake-chat" })] };
+  const slack = new SlackChannel({
+    config: config.slack,
+    onPosted: ({ channel, ts, threadTs, broadcast }) =>
+      log(
+        `slack: posted ${ts} in ${channel}${threadTs ? ` thread ${threadTs}` : ""}${broadcast ? " broadcast" : ""}`,
+      ),
+  });
+  return { adapter: "slack", port: [slack] };
 }
 
 function incidentLog(config: Config, log: Logger): Chosen<IncidentLog> {

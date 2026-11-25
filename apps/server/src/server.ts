@@ -89,9 +89,13 @@ export interface RunningServer {
 
 export function startServer(
   config: Config,
-  options: Omit<IncidentServiceOptions, "services">,
+  options: Omit<IncidentServiceOptions, "services" | "handles">,
 ): Promise<RunningServer> {
-  const service = new IncidentService({ ...options, services: config.services });
+  const service = new IncidentService({
+    ...options,
+    services: config.services,
+    handles: config.handles,
+  });
   const app = createApp(service, config);
   const server = createServer(getRequestListener(app.fetch));
   const wss = new WebSocketServer({ noServer: true });

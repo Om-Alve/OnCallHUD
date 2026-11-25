@@ -11,6 +11,7 @@
     "notion:smoke": "tsx --env-file-if-exists=../../.env scripts/notion-smoke.ts",
     "demo:reset": "tsx --env-file-if-exists=../../.env scripts/demo-reset.ts",
     "live-fix": "tsx --env-file-if-exists=../../.env scripts/live-fix.ts",
+    "slack:smoke": "tsx --env-file-if-exists=../../.env scripts/slack-smoke.ts",
     "typecheck": "tsc --noEmit -p ."
   },
   "dependencies": {

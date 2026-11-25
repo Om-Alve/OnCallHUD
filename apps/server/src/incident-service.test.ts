@@ -48,6 +48,7 @@ function setup(failures: Parameters<typeof createFakePorts>[0] = { stepMs: 0 }) 
   const service = new IncidentService({
     ports,
     services: ["checkout-api"],
+    handles: { onCall: "@om", backup: "@maya" },
     now: clock.now,
     setTimer: clock.setTimer,
     log: (message) => logged.push(message),
@@ -86,8 +87,8 @@ describe("IncidentService", () => {
       diagnosis: { pullRequest: { number: 412, status: "DRAFT" } },
     });
     expect(chatTexts(ports)).toEqual([
-      "incidents: 🚨 P1 Detected — Claude agent triaging... INC-204 · checkout-api: TypeError: Cannot read properties of undefined (reading 'price') https://acme.sentry.io/issues/6012345678/",
-      "incidents: 🚨 P1 checkout-api: Claude root-caused + PR #412 ready (18/18 tests ✓) -> Open OnCall HUD",
+      "incidents: 🚨 P1 Detected — Claude agent triaging... INC-204 · checkout-api: TypeError: Cannot read properties of undefined (reading 'price')\nhttps://acme.sentry.io/issues/6012345678/",
+      "incidents: 🚨 P1 checkout-api: Claude root-caused + PR #412 ready (18/18 tests ✓) -> Open OnCall HUD\nOn call: @om\nhttps://github.com/acme/checkout-api/pull/412",
     ]);
     expect(ports.chat[0]?.posts[1]?.threadRef).toBe("fake-chat-1");
   });
@@ -158,8 +159,8 @@ describe("IncidentService", () => {
 
     expect(ports.sourceControl.mergeCalls.map((pr) => pr.number)).toEqual([412]);
     expect(chatTexts(ports).slice(2)).toEqual([
-      "incidents: ✅ @om approved Claude fix (PR #412) via Even G2 — deploying.",
-      "status: ✅ @om approved Claude fix (PR #412) via Even G2 — deploying.",
+      "incidents: ✅ @om approved Claude fix (PR #412) via Even G2 — deploying.\nhttps://github.com/acme/checkout-api/pull/412",
+      "status: ✅ @om approved Claude fix (PR #412) via Even G2 — deploying.\nhttps://github.com/acme/checkout-api/pull/412",
     ]);
     const final = messages.at(-1);
     expect(final?.type === "INCIDENT_UPDATE" && final.incident).toMatchObject({
@@ -247,7 +248,7 @@ describe("IncidentService", () => {
     service.openFromAlert(alert);
     await flush();
     expect(chatTexts(ports).slice(1)).toEqual([
-      "incidents: ❌ Claude agent could not produce a fix for INC-204 (Could not reproduce) — paging @maya for manual triage.",
+      "incidents: ❌ Claude agent could not produce a fix for INC-204 (Could not reproduce) — paging @maya for manual triage.\nhttps://acme.sentry.io/issues/6012345678/",
     ]);
     expect(ports.chat[0]?.posts[1]?.threadRef).toBe("fake-chat-1");
     expect(
@@ -263,7 +264,7 @@ describe("IncidentService", () => {
       412,
     ]);
     expect(chatTexts(ports).slice(2)).toEqual([
-      "incidents: ❌ @om rejected AI fix (PR #412) — paging @maya for manual triage.",
+      "incidents: ❌ @om rejected AI fix (PR #412) — paging @maya for manual triage.\nhttps://github.com/acme/checkout-api/pull/412",
     ]);
     expect(
       ports.incidentLog.needsHuman.map(({ incident, reason }) => [incident.incidentId, reason]),

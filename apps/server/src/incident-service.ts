@@ -10,6 +10,7 @@ import {
 import {
   escalatedText,
   failedText,
+  type Handles,
   readyText,
   rejectionNote,
   resolvedText,
@@ -26,6 +27,7 @@ type RecentIncident = Extract<ServerMessage, { type: "STANDBY" }>["recent"][numb
 export interface IncidentServiceOptions {
   ports: Ports;
   services: string[];
+  handles: Handles;
   now: () => number;
   setTimer: (fn: () => void, ms: number) => () => void;
   log: Logger;
@@ -221,7 +223,11 @@ export class IncidentService {
     ready: (incident, active) => {
       if (active.readyPinged) return;
       active.readyPinged = true;
-      this.postToChat(active, "incidents", readyText(incident, incident.diagnosis));
+      this.postToChat(
+        active,
+        "incidents",
+        readyText(incident, incident.diagnosis, this.options.handles),
+      );
     },
     tweaking: (incident, active) => {
       this.options.ports.fixer
@@ -253,7 +259,7 @@ export class IncidentService {
       );
     },
     resolved: (incident, active) => {
-      const text = resolvedText(incident.diagnosis);
+      const text = resolvedText(incident.diagnosis, this.options.handles);
       this.postToChat(active, "incidents", text);
       this.postToChat(active, "status", text);
       this.options.ports.incidentLog
@@ -266,11 +272,11 @@ export class IncidentService {
         .catch((error) =>
           this.options.log(`Closing the PR failed for ${incident.incidentId}`, error),
         );
-      this.postToChat(active, "incidents", escalatedText(incident.diagnosis));
+      this.postToChat(active, "incidents", escalatedText(incident.diagnosis, this.options.handles));
       this.markNeedsHuman(incident, "rejected");
     },
     failed: (incident, active) => {
-      this.postToChat(active, "incidents", failedText(incident));
+      this.postToChat(active, "incidents", failedText(incident, this.options.handles));
       this.markNeedsHuman(incident, "agent_failed");
     },
   };

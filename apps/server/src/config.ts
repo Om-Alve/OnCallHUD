@@ -1,5 +1,7 @@
 import { z } from "zod";
+import { DEFAULT_HANDLES, type Handles } from "./chat-text";
 import type { NotionConfig } from "./notion";
+import type { SlackConfig } from "./slack";
 
 const EnvSchema = z.object({
   PORT: z.coerce.number().int().nonnegative().default(8787),
@@ -54,6 +56,7 @@ export interface Config {
   sentryWebhookSecret: string;
   fakeAgentStepMs: number;
   services: string[];
+  handles: Handles;
   notion?: NotionConfig;
   anthropic?: {
     apiKey: string;
@@ -64,6 +67,7 @@ export interface Config {
     budgetMs: number;
   };
   github?: { repo: string; token: string; acceptMode: "merge" | "ready" };
+  slack?: SlackConfig;
 }
 
 export function loadConfig(env: Record<string, string | undefined>): Config {
@@ -79,6 +83,7 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
     sentryWebhookSecret: result.data.SENTRY_WEBHOOK_SECRET,
     fakeAgentStepMs: result.data.FAKE_AGENT_STEP_MS,
     services: result.data.SERVICES,
+    handles: loadHandles(env),
     notion: loadNotionConfig(env),
     ...(anthropic && {
       anthropic: {
@@ -97,6 +102,7 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
         acceptMode: data.ACCEPT_MODE,
       },
     }),
+    slack: loadSlackConfig(env),
   };
 }
 
@@ -127,4 +133,42 @@ export function loadNotionConfig(
     );
   }
   return { token, parentPageId };
+}
+
+const SlackEnvSchema = z.object({
+  SLACK_BOT_TOKEN: optionalVar,
+  SLACK_INCIDENTS_CHANNEL: optionalVar,
+  SLACK_STATUS_CHANNEL: optionalVar,
+});
+
+/** The Slack group: all three variables or none. Scripts that need only Slack call this. */
+export function loadSlackConfig(env: Record<string, string | undefined>): SlackConfig | undefined {
+  const parsed = SlackEnvSchema.parse(env);
+  const {
+    SLACK_BOT_TOKEN: botToken,
+    SLACK_INCIDENTS_CHANNEL: incidentsChannel,
+    SLACK_STATUS_CHANNEL: statusChannel,
+  } = parsed;
+  if (botToken && incidentsChannel && statusChannel) {
+    return { botToken, incidentsChannel, statusChannel };
+  }
+  const names = Object.keys(SlackEnvSchema.shape) as (keyof typeof parsed)[];
+  const set = names.filter((name) => parsed[name] !== undefined);
+  if (set.length === 0) return undefined;
+  const missing = names.filter((name) => parsed[name] === undefined);
+  const verb = (list: string[]) => (list.length === 1 ? "is" : "are");
+  throw new Error(
+    `Invalid server config:\n${missing.join(" and ")} ${verb(missing)} required when ${set.join(" and ")} ${verb(set)} set.`,
+  );
+}
+
+const HandlesEnvSchema = z.object({ ONCALL_HANDLE: optionalVar, BACKUP_HANDLE: optionalVar });
+
+/** The names chat messages use; each falls back to the spec's demo handle when unset. */
+export function loadHandles(env: Record<string, string | undefined>): Handles {
+  const { ONCALL_HANDLE, BACKUP_HANDLE } = HandlesEnvSchema.parse(env);
+  return {
+    onCall: ONCALL_HANDLE ?? DEFAULT_HANDLES.onCall,
+    backup: BACKUP_HANDLE ?? DEFAULT_HANDLES.backup,
+  };
 }
