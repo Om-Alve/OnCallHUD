@@ -1,0 +1,113 @@
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { type ClientMessage, parseClientMessage, type ServerMessage } from "@oncall-hud/protocol";
+import { type WebSocket, WebSocketServer } from "ws";
+
+export type Snapshot = Extract<ServerMessage, { type: "STANDBY" | "INCIDENT_UPDATE" }>;
+
+/** Handles a request the hub itself does not know, or returns false to let it 404. */
+export type ExtraRoute = (req: IncomingMessage, res: ServerResponse) => boolean;
+
+/**
+ * Stands in for apps/server on the wire: /ws/hud sends the current snapshot on connect and on SYNC,
+ * and GET /api/incidents/active returns it, the same way the real server answers.
+ */
+export class ScriptedHub {
+  readonly port: number;
+  readonly received: ClientMessage[] = [];
+  readonly rejected: string[] = [];
+  private snapshot: Snapshot;
+  private readonly extraRoute: ExtraRoute | undefined;
+  private server: Server | null = null;
+  private wss: WebSocketServer | null = null;
+
+  constructor(port: number, snapshot: Snapshot, extraRoute?: ExtraRoute) {
+    this.port = port;
+    this.snapshot = snapshot;
+    this.extraRoute = extraRoute;
+  }
+
+  get running(): boolean {
+    return this.server !== null;
+  }
+
+  get clients(): number {
+    return this.wss?.clients.size ?? 0;
+  }
+
+  setSnapshot(snapshot: Snapshot): void {
+    this.snapshot = snapshot;
+  }
+
+  push(message: ServerMessage): void {
+    for (const socket of this.wss?.clients ?? []) this.send(socket, message);
+  }
+
+  async start(): Promise<void> {
+    if (this.server !== null) return;
+    const server = createServer((req, res) => this.handle(req, res));
+    const wss = new WebSocketServer({ noServer: true });
+    server.on("upgrade", (req, socket, head) => {
+      if (new URL(req.url ?? "/", "http://hub").pathname !== "/ws/hud") {
+        socket.destroy();
+        return;
+      }
+      wss.handleUpgrade(req, socket, head, (ws) => this.accept(ws));
+    });
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(this.port, "127.0.0.1", () => resolve());
+    });
+    this.server = server;
+    this.wss = wss;
+  }
+
+  async stop(): Promise<void> {
+    const server = this.server;
+    const wss = this.wss;
+    this.server = null;
+    this.wss = null;
+    if (server === null || wss === null) return;
+    for (const socket of wss.clients) socket.terminate();
+    wss.close();
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+
+  private accept(ws: WebSocket): void {
+    this.send(ws, this.snapshot);
+    ws.on("message", (data) => {
+      const text = String(data);
+      let json: unknown;
+      try {
+        json = JSON.parse(text);
+      } catch {
+        this.rejected.push(text);
+        return;
+      }
+      const parsed = parseClientMessage(json);
+      if (!parsed.ok) {
+        this.rejected.push(text);
+        return;
+      }
+      this.received.push(parsed.message);
+      if (parsed.message.type === "SYNC") this.send(ws, this.snapshot);
+    });
+  }
+
+  private send(ws: WebSocket, message: ServerMessage): void {
+    if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(message));
+  }
+
+  private handle(req: IncomingMessage, res: ServerResponse): void {
+    res.setHeader("access-control-allow-origin", "*");
+    const path = new URL(req.url ?? "/", "http://hub").pathname;
+    if (req.method === "GET" && path === "/api/incidents/active") {
+      res.setHeader("content-type", "application/json");
+      res.end(JSON.stringify(this.snapshot));
+      return;
+    }
+    if (this.extraRoute?.(req, res)) return;
+    res.statusCode = 404;
+    res.end("not found");
+  }
+}

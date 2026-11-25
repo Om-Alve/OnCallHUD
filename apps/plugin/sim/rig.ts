@@ -1,0 +1,344 @@
+import { type ChildProcess, spawn } from "node:child_process";
+import { createWriteStream, mkdirSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
+import { join, resolve } from "node:path";
+import { type ExtraRoute, ScriptedHub, type Snapshot } from "./hub";
+
+const PLUGIN_DIR = resolve(import.meta.dirname, "..");
+export const ARTIFACTS_DIR = resolve(PLUGIN_DIR, "../../artifacts/sim");
+
+export const VITE_PORT = 5183;
+export const AUTOMATION_PORT = 9911;
+const DEFAULT_HUB_PORT = 8791;
+
+const AUTOMATION = `http://127.0.0.1:${AUTOMATION_PORT}`;
+
+export type InputAction =
+  | "up"
+  | "down"
+  | "click"
+  | "double_click"
+  | "long_press"
+  | "long_press_release"
+  | "context_menu";
+
+export interface ConsoleEntry {
+  id: number;
+  level: string;
+  message: string;
+  ts: number;
+}
+
+export interface PageLine {
+  id: number;
+  screen: string;
+  texts: string[];
+}
+
+export interface EffectLine {
+  id: number;
+  effect: { type: string; [key: string]: unknown };
+}
+
+export interface WaitOptions {
+  timeoutMs?: number;
+  intervalMs?: number;
+}
+
+export interface RigOptions {
+  /** Path the simulator opens on the Vite server. */
+  path?: string;
+  snapshot: Snapshot;
+  extraRoute?: ExtraRoute;
+}
+
+export interface Rig {
+  hub: ScriptedHub;
+  hubUrl: string;
+  input(action: InputAction): Promise<void>;
+  screenshot(name: string): Promise<string>;
+  /** The id of the newest console entry, to pass as `since` later. */
+  mark(): Promise<number>;
+  console(since?: number): Promise<ConsoleEntry[]>;
+  pages(since?: number): Promise<PageLine[]>;
+  effects(since?: number): Promise<EffectLine[]>;
+  waitFor<T>(
+    what: string,
+    probe: () => Promise<T | null | undefined | false> | T | null | undefined | false,
+    options?: WaitOptions,
+  ): Promise<T>;
+  /** Waits for a "[page]" line after `since` that satisfies `match`. */
+  waitForPage(what: string, since: number, match: (page: PageLine) => boolean): Promise<PageLine>;
+  pass(what: string): void;
+}
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+function hubPort(): number {
+  const raw = process.env.SIM_HUB_PORT;
+  if (raw === undefined || raw === "") return DEFAULT_HUB_PORT;
+  const port = Number(raw);
+  if (!Number.isInteger(port) || port <= 0 || port > 65535) {
+    throw new Error(`SIM_HUB_PORT must be a port number, got "${raw}"`);
+  }
+  return port;
+}
+
+async function assertPortFree(port: number, owner: string): Promise<void> {
+  const server = createServer();
+  await new Promise<void>((resolvePort, reject) => {
+    server.once("error", (error: NodeJS.ErrnoException) => {
+      reject(
+        error.code === "EADDRINUSE"
+          ? new Error(
+              `port ${port} (${owner}) is already in use; see \`lsof -nP -iTCP:${port} -sTCP:LISTEN\`` +
+                (owner === "scripted hub" ? " or set SIM_HUB_PORT" : ""),
+            )
+          : error,
+      );
+    });
+    server.listen(port, "127.0.0.1", () => server.close(() => resolvePort()));
+  });
+}
+
+async function poll<T>(
+  what: string,
+  probe: () => Promise<T | null | undefined | false> | T | null | undefined | false,
+  options: WaitOptions,
+  explain?: () => Promise<string>,
+): Promise<T> {
+  const timeoutMs = options.timeoutMs ?? 15000;
+  const intervalMs = options.intervalMs ?? 200;
+  const deadline = Date.now() + timeoutMs;
+  let lastError: unknown = null;
+  while (Date.now() < deadline) {
+    try {
+      const value = await probe();
+      if (value !== null && value !== undefined && value !== false) return value;
+      lastError = null;
+    } catch (error) {
+      lastError = error;
+    }
+    await sleep(intervalMs);
+  }
+  let detail = lastError === null ? "" : `\n  last error: ${String(lastError)}`;
+  if (explain !== undefined) {
+    try {
+      detail += `\n${await explain()}`;
+    } catch {}
+  }
+  throw new Error(`timed out after ${timeoutMs} ms waiting for ${what}${detail}`);
+}
+
+class Processes {
+  private readonly children: { name: string; child: ChildProcess }[] = [];
+
+  start(name: string, command: string, args: string[], env: Record<string, string>): ChildProcess {
+    mkdirSync(ARTIFACTS_DIR, { recursive: true });
+    const log = createWriteStream(join(ARTIFACTS_DIR, `${name}.log`));
+    // Its own process group, so stopping it also stops whatever it spawned (the simulator's
+    // npm launcher runs the native binary as a child).
+    const child = spawn(command, args, {
+      cwd: PLUGIN_DIR,
+      env: { ...process.env, ...env },
+      detached: true,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    child.stdout?.pipe(log);
+    child.stderr?.pipe(log);
+    this.children.push({ name, child });
+    return child;
+  }
+
+  async stopAll(): Promise<void> {
+    await Promise.all(this.children.splice(0).map(({ child }) => stopGroup(child)));
+  }
+}
+
+async function stopGroup(child: ChildProcess): Promise<void> {
+  if (child.pid === undefined || child.exitCode !== null || child.signalCode !== null) return;
+  const exited = new Promise<void>((r) => child.once("exit", () => r()));
+  const signal = (sig: NodeJS.Signals) => {
+    try {
+      process.kill(-(child.pid as number), sig);
+    } catch {}
+  };
+  signal("SIGTERM");
+  const timedOut = await Promise.race([exited.then(() => false), sleep(3000).then(() => true)]);
+  if (timedOut) {
+    signal("SIGKILL");
+    await exited;
+  }
+}
+
+async function automation(path: string, init?: RequestInit): Promise<Response> {
+  const response = await fetch(`${AUTOMATION}${path}`, init);
+  if (!response.ok) throw new Error(`${init?.method ?? "GET"} ${path} -> ${response.status}`);
+  return response;
+}
+
+function parseLine<T>(entry: ConsoleEntry, prefix: string): T | null {
+  if (!entry.message.startsWith(prefix)) return null;
+  try {
+    return JSON.parse(entry.message.slice(prefix.length)) as T;
+  } catch {
+    return null;
+  }
+}
+
+function makeRig(hub: ScriptedHub, hubUrl: string): Rig {
+  const consoleSince = async (since = -1): Promise<ConsoleEntry[]> => {
+    const query = since >= 0 ? `?since_id=${since}` : "";
+    const body = (await (await automation(`/api/console${query}`)).json()) as {
+      entries: ConsoleEntry[];
+    };
+    return body.entries.filter((e) => e.id > since);
+  };
+
+  const pages = async (since = -1): Promise<PageLine[]> =>
+    (await consoleSince(since)).flatMap((entry) => {
+      const page = parseLine<{ screen: string; texts: string[] }>(entry, "[page] ");
+      return page === null ? [] : [{ id: entry.id, ...page }];
+    });
+
+  const lastPages = async (since: number): Promise<string> => {
+    const seen = (await pages(since)).slice(-3);
+    if (seen.length === 0) return "  no [page] lines since the marker";
+    return seen
+      .map((p) => `  [page] ${JSON.stringify({ screen: p.screen, texts: p.texts })}`)
+      .join("\n");
+  };
+
+  const rig: Rig = {
+    hub,
+    hubUrl,
+    async input(action) {
+      await automation("/api/input", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ action }),
+      });
+    },
+    async screenshot(name) {
+      const bytes = new Uint8Array(
+        await (await automation("/api/screenshot/glasses")).arrayBuffer(),
+      );
+      mkdirSync(ARTIFACTS_DIR, { recursive: true });
+      const file = join(ARTIFACTS_DIR, `${name}.png`);
+      writeFileSync(file, bytes);
+      return file;
+    },
+    async mark() {
+      const entries = await consoleSince();
+      return entries.reduce((max, e) => Math.max(max, e.id), -1);
+    },
+    console: consoleSince,
+    pages,
+    async effects(since = -1) {
+      return (await consoleSince(since)).flatMap((entry) => {
+        const effect = parseLine<EffectLine["effect"]>(entry, "[effect] ");
+        return effect === null ? [] : [{ id: entry.id, effect }];
+      });
+    },
+    waitFor(what, probe, options = {}) {
+      return poll(what, probe, options);
+    },
+    waitForPage(what, since, match) {
+      return poll(
+        what,
+        async () => (await pages(since)).filter(match).at(-1),
+        { timeoutMs: 20000 },
+        () => lastPages(since),
+      );
+    },
+    pass(what) {
+      console.log(`  ok  ${what}`);
+    },
+  };
+  return rig;
+}
+
+/** Keeps the webview console after the simulator is gone, for reading a failed run. */
+async function saveConsole(name: string): Promise<void> {
+  try {
+    const body = (await (await fetch(`${AUTOMATION}/api/console`)).json()) as {
+      entries: ConsoleEntry[];
+    };
+    const lines = body.entries.map((e) => `${e.id}\t${e.level}\t${e.message}`);
+    mkdirSync(ARTIFACTS_DIR, { recursive: true });
+    writeFileSync(join(ARTIFACTS_DIR, `${name}-console.log`), `${lines.join("\n")}\n`);
+  } catch {}
+}
+
+/**
+ * Boots the scripted hub, the Vite dev server and the simulator, runs `body`, and tears all three
+ * down whatever happens, including Ctrl-C. Exits the process non-zero if `body` throws.
+ */
+export async function runScenario(
+  name: string,
+  options: RigOptions,
+  body: (rig: Rig) => Promise<void>,
+): Promise<void> {
+  const processes = new Processes();
+  const port = hubPort();
+  const hub = new ScriptedHub(port, options.snapshot, options.extraRoute);
+  const hubUrl = `http://127.0.0.1:${port}`;
+
+  let tornDown = false;
+  const teardown = async () => {
+    if (tornDown) return;
+    tornDown = true;
+    await saveConsole(name.replace(/[^a-z0-9-]/gi, "-"));
+    await processes.stopAll();
+    await hub.stop();
+  };
+  const onSignal = (signal: NodeJS.Signals) => {
+    console.error(`\n${name}: ${signal}, shutting down`);
+    void teardown().finally(() => process.exit(130));
+  };
+  process.once("SIGINT", onSignal);
+  process.once("SIGTERM", onSignal);
+
+  console.log(
+    `${name}: hub ${hubUrl}, vite :${VITE_PORT}, simulator automation :${AUTOMATION_PORT}`,
+  );
+  let failed = false;
+  try {
+    await assertPortFree(VITE_PORT, "vite");
+    await assertPortFree(AUTOMATION_PORT, "simulator automation");
+    await assertPortFree(port, "scripted hub");
+    await hub.start();
+
+    processes.start(
+      "vite",
+      join(PLUGIN_DIR, "node_modules/.bin/vite"),
+      ["--port", String(VITE_PORT), "--strictPort", "--host", "127.0.0.1"],
+      { VITE_SERVER_URL: hubUrl },
+    );
+    const appUrl = `http://127.0.0.1:${VITE_PORT}${options.path ?? "/"}`;
+    await poll("the Vite dev server", async () => (await fetch(appUrl)).ok, { timeoutMs: 20000 });
+
+    processes.start(
+      "simulator",
+      join(PLUGIN_DIR, "node_modules/.bin/evenhub-simulator"),
+      ["--automation-port", String(AUTOMATION_PORT), "--no-glow", appUrl],
+      {},
+    );
+    await poll(
+      "the simulator automation API",
+      async () => (await (await fetch(`${AUTOMATION}/api/ping`)).text()).includes("pong"),
+      { timeoutMs: 30000 },
+    );
+
+    await body(makeRig(hub, hubUrl));
+    console.log(`${name}: PASS`);
+  } catch (error) {
+    failed = true;
+    console.error(`${name}: FAIL\n  ${error instanceof Error ? error.message : String(error)}`);
+  } finally {
+    await teardown();
+    process.off("SIGINT", onSignal);
+    process.off("SIGTERM", onSignal);
+  }
+  process.exitCode = failed ? 1 : 0;
+}
