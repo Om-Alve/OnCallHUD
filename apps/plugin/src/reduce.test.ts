@@ -4,6 +4,7 @@ import { nextTickIn, reduce } from "./reduce";
 import { type AppEvent, type AppState, type Effect, initialState } from "./state";
 import {
   at,
+  DIAGNOSIS,
   escalated,
   executing,
   failed,
@@ -195,7 +196,14 @@ describe("accept confirm", () => {
       [{ type: "hold_end" }, T0 + 2500],
     ]);
     expect(step.effects).toEqual([]);
-    expect(step.state.view).toEqual({ phase: "tweaking", incident: tweaking, nav: null });
+    expect(step.state.view).toEqual({
+      phase: "tweaking",
+      incident: {
+        ...tweaking,
+        diagnosis: { ...DIAGNOSIS, proposedFixOneLiner: "Guard empty cart → return 400" },
+      },
+      nav: null,
+    });
   });
 
   it("keeps holding through a newer snapshot of the same ready incident", () => {

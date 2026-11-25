@@ -42,6 +42,7 @@ describe("parseServerMessage", () => {
     },
     {
       type: "INCIDENT_UPDATE",
+      serverTime: 1_764_000_000_000,
       incident: readyIncident,
     },
     { type: "ERROR", code: "illegal_transition", message: "ready does not accept undo" },
@@ -59,6 +60,7 @@ describe("parseServerMessage", () => {
     const rootCauseOneLiner = "x".repeat(39);
     const result = parseServerMessage({
       type: "INCIDENT_UPDATE",
+      serverTime: 1_764_000_000_000,
       incident: { ...readyIncident, diagnosis: { ...readyIncident.diagnosis, rootCauseOneLiner } },
     });
     expect(result.ok).toBe(false);
@@ -69,6 +71,7 @@ describe("parseServerMessage", () => {
     const rootCauseOneLiner = "x".repeat(38);
     const result = parseServerMessage({
       type: "INCIDENT_UPDATE",
+      serverTime: 1_764_000_000_000,
       incident: { ...readyIncident, diagnosis: { ...readyIncident.diagnosis, rootCauseOneLiner } },
     });
     expect(result.ok).toBe(true);
@@ -77,6 +80,7 @@ describe("parseServerMessage", () => {
   it("rejects a triaging incident that carries a diagnosis", () => {
     const result = parseServerMessage({
       type: "INCIDENT_UPDATE",
+      serverTime: 1_764_000_000_000,
       incident: { ...readyIncident, phase: "triaging", steps: [] },
     });
     expect(result.ok).toBe(false);

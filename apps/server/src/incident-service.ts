@@ -86,7 +86,7 @@ export class IncidentService {
   constructor(private readonly options: IncidentServiceOptions) {}
 
   snapshot(): ServerMessage {
-    if (this.active) return { type: "INCIDENT_UPDATE", incident: this.active.incident };
+    if (this.active) return this.update(this.active.incident);
     return {
       type: "STANDBY",
       serverTime: this.options.now(),
@@ -155,7 +155,7 @@ export class IncidentService {
     const previous = active.incident.phase;
     active.incident = result.incident;
     if (result.incident.phase === previous) {
-      this.broadcast({ type: "INCIDENT_UPDATE", incident: result.incident });
+      this.broadcast(this.update(result.incident));
       return true;
     }
     if (previous === "undo_window") {
@@ -168,7 +168,7 @@ export class IncidentService {
 
   private enter(active: Active): void {
     const incident = active.incident;
-    this.broadcast({ type: "INCIDENT_UPDATE", incident });
+    this.broadcast(this.update(incident));
     if (
       incident.phase === "resolved" ||
       incident.phase === "escalated" ||
@@ -301,6 +301,10 @@ export class IncidentService {
         }),
       ),
     );
+  }
+
+  private update(incident: Incident): ServerMessage {
+    return { type: "INCIDENT_UPDATE", serverTime: this.options.now(), incident };
   }
 
   private broadcast(message: ServerMessage): void {

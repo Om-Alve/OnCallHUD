@@ -17,7 +17,12 @@ export const ServerMessageSchema = z.discriminatedUnion("type", [
       }),
     ),
   }),
-  z.object({ type: z.literal("INCIDENT_UPDATE"), incident: IncidentSchema }),
+  z.object({
+    type: z.literal("INCIDENT_UPDATE"),
+    /** The server's clock when it built the message, so a client can compare server timestamps. */
+    serverTime: z.number(),
+    incident: IncidentSchema,
+  }),
   z.object({ type: z.literal("ERROR"), code: z.string(), message: z.string() }),
 ]);
 export type ServerMessage = z.infer<typeof ServerMessageSchema>;

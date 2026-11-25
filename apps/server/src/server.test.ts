@@ -125,6 +125,11 @@ async function getActive(url: string): Promise<unknown> {
   return (await fetch(`${url}/api/incidents/active`)).json();
 }
 
+/** The active snapshot with its serverTime left open, since each response stamps its own. */
+async function activeAnyTime(url: string): Promise<unknown> {
+  return { ...((await getActive(url)) as object), serverTime: expect.any(Number) };
+}
+
 async function openToReady(url: string): Promise<HudClient> {
   const client = await HudClient.connect(url);
   const response = await postWebhook(url, fixture, signSentryBody(fixture, SECRET));
@@ -163,8 +168,13 @@ describe("server", () => {
     const client = await openToReady(url);
 
     const triaging = client.frames.filter(
-      (frame): frame is { type: "INCIDENT_UPDATE"; incident: IncidentIn<"triaging"> } =>
-        frame.type === "INCIDENT_UPDATE" && frame.incident.phase === "triaging",
+      (
+        frame,
+      ): frame is {
+        type: "INCIDENT_UPDATE";
+        serverTime: number;
+        incident: IncidentIn<"triaging">;
+      } => frame.type === "INCIDENT_UPDATE" && frame.incident.phase === "triaging",
     );
     expect([...new Set(triaging.map((frame) => frame.incident.steps.length))]).toEqual([
       0, 1, 2, 3,
@@ -177,7 +187,7 @@ describe("server", () => {
       phase: "ready",
       diagnosis: { pullRequest: { number: 412, status: "DRAFT" } },
     });
-    expect(await getActive(url)).toEqual(ready);
+    expect(await getActive(url)).toEqual({ ...ready, serverTime: expect.any(Number) });
   });
 
   it("answers a duplicate webhook without opening a second incident", async () => {
@@ -221,7 +231,7 @@ describe("server", () => {
       message: "INC-999 is not the active incident",
     });
     client.send({ type: "SYNC" });
-    expect(await client.nextFrame()).toEqual(await getActive(url));
+    expect(await client.nextFrame()).toEqual(await activeAnyTime(url));
     expect(other.frames).toHaveLength(1);
   });
 
@@ -278,7 +288,7 @@ describe("server", () => {
     const { url } = await start();
     await openToReady(url);
     const late = await HudClient.connect(url);
-    expect(late.frames).toEqual([await getActive(url)]);
+    expect(late.frames).toEqual([await activeAnyTime(url)]);
     expect(late.frames[0]).toMatchObject({ type: "INCIDENT_UPDATE", incident: { phase: "ready" } });
   });
 

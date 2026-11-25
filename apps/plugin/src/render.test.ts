@@ -1,7 +1,7 @@
 import { GLASS_HEIGHT, GLASS_WIDTH, TEXT_CONTAINER_MAX_BYTES } from "@oncall-hud/protocol";
 import { describe, expect, it } from "vitest";
 import { type Container, textContents } from "./page";
-import { render } from "./reduce";
+import { nextTickIn, reduce, render } from "./reduce";
 import { type AppState, initialState } from "./state";
 import {
   at,
@@ -17,8 +17,9 @@ import {
   triaging,
   tweaking,
   undoWindow,
+  update,
 } from "./test-fixtures";
-import type { View } from "./view";
+import { initialView, type View } from "./view";
 
 const NOW = at(19, 20);
 const utf8Bytes = (s: string) => new TextEncoder().encode(s).length;
@@ -486,5 +487,37 @@ describe("every page", () => {
         expect(c.y + c.height).toBeLessThanOrEqual(GLASS_HEIGHT);
       }
     }
+  });
+});
+
+describe("server text", () => {
+  it("draws a ✓ in a step label as √", () => {
+    const incident = {
+      ...triaging,
+      steps: [{ id: "pr", label: "Draft PR #17 · tests 17/17 ✓", status: "done" as const }],
+    };
+    const state = reduce(
+      stateWith(initialView, NOW),
+      {
+        type: "socket_message",
+        message: update(incident),
+      },
+      NOW,
+    ).state;
+    expect(textOf(state, "steps")).toBe("Draft PR #17 · tests 17/17 √");
+  });
+});
+
+describe("undo countdown against the server clock", () => {
+  it("shows 3 at the start of the window while the phone clock runs 5 s ahead", () => {
+    const serverTime = undoWindow.undoDeadline - 3000;
+    const phoneNow = serverTime + 5000;
+    const state = reduce(
+      stateWith(initialView, phoneNow),
+      { type: "socket_message", message: update(undoWindow, serverTime) },
+      phoneNow,
+    ).state;
+    expect(textOf(state, "headline")).toBe("Merging PR #412 in 3…");
+    expect(nextTickIn(state)).toBe(100);
   });
 });

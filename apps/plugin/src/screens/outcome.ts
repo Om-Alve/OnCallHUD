@@ -1,7 +1,7 @@
 import { type IncidentIn, UNDO_WINDOW_MS } from "@oncall-hud/protocol";
 import { formatDuration } from "../format";
 import type { Brightness, Page } from "../page";
-import type { AppState } from "../state";
+import { type AppState, serverNow } from "../state";
 import { glassText, wrapBalanced } from "../text";
 import type { ScreenId } from "../view";
 import {
@@ -88,8 +88,9 @@ export function renderUndo(
   undoSent: boolean,
 ): Page {
   const pr = incident.diagnosis.pullRequest;
-  const left = Math.max(0, incident.undoDeadline - state.now);
-  const seconds = undoSecondsLeft(incident.undoDeadline, state.now);
+  const now = serverNow(state);
+  const left = Math.max(0, incident.undoDeadline - now);
+  const seconds = undoSecondsLeft(incident.undoDeadline, now);
   const headline =
     seconds > 0 ? `Merging PR #${pr.number} in ${seconds}…` : `Merging PR #${pr.number}…`;
   return chrome(

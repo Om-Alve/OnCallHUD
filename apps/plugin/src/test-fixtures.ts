@@ -127,7 +127,12 @@ export const standby: StandbySnapshot = {
 
 export const update = (
   incident: Extract<ServerMessage, { type: "INCIDENT_UPDATE" }>["incident"],
-): ServerMessage => ({ type: "INCIDENT_UPDATE", incident });
+  serverTime = at(19, 20),
+): Extract<ServerMessage, { type: "INCIDENT_UPDATE" }> => ({
+  type: "INCIDENT_UPDATE",
+  serverTime,
+  incident,
+});
 
 export function stateWith(view: View, now = at(19, 20)): AppState {
   return { ...initialState(now), connection: "online", view };

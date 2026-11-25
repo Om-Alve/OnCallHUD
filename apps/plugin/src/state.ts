@@ -9,6 +9,13 @@ export interface AppState {
   view: View;
   /** The last ERROR from the server, shown until the next snapshot or input. */
   error: string | null;
+  /** Server clock minus this device's clock, from the latest snapshot. */
+  clockOffset: number;
+}
+
+/** This device's `now` on the server's clock, for every comparison with a server timestamp. */
+export function serverNow(state: AppState): number {
+  return state.now + state.clockOffset;
 }
 
 export type InputEvent =
@@ -44,7 +51,7 @@ export interface Step {
 }
 
 export function initialState(now: number): AppState {
-  return { connection: "connecting", now, view: initialView, error: null };
+  return { connection: "connecting", now, view: initialView, error: null, clockOffset: 0 };
 }
 
 const INPUT_TYPES: ReadonlySet<AppEvent["type"]> = new Set([

@@ -37,7 +37,11 @@ const common = {
   openedAt: OPENED_AT,
 };
 
-export const update = (incident: Incident): Snapshot => ({ type: "INCIDENT_UPDATE", incident });
+export const update = (incident: Incident): Snapshot => ({
+  type: "INCIDENT_UPDATE",
+  serverTime: Date.now(),
+  incident,
+});
 
 const STEP_LABELS: Omit<ProgressStep, "status">[] = [
   { id: "trace", label: "Pulled stack trace (checkout.ts:84)" },
