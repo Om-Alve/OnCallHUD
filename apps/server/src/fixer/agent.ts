@@ -6,6 +6,7 @@ import { isTestFile, PathRejected, type TestRun, type Workspace } from "./worksp
 export interface ModelReply {
   content: Anthropic.ContentBlock[];
   stop_reason: Anthropic.StopReason | null;
+  usage?: { input: number; cacheRead: number; output: number };
 }
 
 /** The one thing the loop needs from Claude; tests script it turn by turn. */

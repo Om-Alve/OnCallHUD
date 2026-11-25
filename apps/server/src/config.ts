@@ -21,6 +21,7 @@ const EnvSchema = z.object({
   ANTHROPIC_API_KEY: z.string().optional(),
   ANTHROPIC_MODEL: z.string().optional(),
   ANTHROPIC_BASE_URL: z.string().optional(),
+  ANTHROPIC_EFFORT: z.enum(["low", "medium", "high"]).default("low"),
   FIXER_MAX_TURNS: z.coerce.number().int().positive().default(8),
   FIXER_BUDGET_MS: z.coerce.number().int().positive().default(90_000),
   GITHUB_REPO: z
@@ -58,6 +59,7 @@ export interface Config {
     apiKey: string;
     model: string;
     baseUrl?: string;
+    effort: "low" | "medium" | "high";
     maxTurns: number;
     budgetMs: number;
   };
@@ -83,6 +85,7 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
         apiKey: anthropic.ANTHROPIC_API_KEY,
         model: anthropic.ANTHROPIC_MODEL,
         ...(data.ANTHROPIC_BASE_URL ? { baseUrl: data.ANTHROPIC_BASE_URL } : {}),
+        effort: data.ANTHROPIC_EFFORT,
         maxTurns: data.FIXER_MAX_TURNS,
         budgetMs: data.FIXER_BUDGET_MS,
       },

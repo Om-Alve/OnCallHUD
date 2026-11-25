@@ -31,11 +31,19 @@ export class AnthropicModel implements Model {
         system: input.system,
         tools: input.tools,
         messages: input.messages,
-        output_config: { effort: this.options.effort ?? "medium" },
+        output_config: { effort: this.options.effort ?? "low" },
         cache_control: { type: "ephemeral" },
       },
       { signal: input.signal },
     );
-    return { content: response.content, stop_reason: response.stop_reason };
+    return {
+      content: response.content,
+      stop_reason: response.stop_reason,
+      usage: {
+        input: response.usage.input_tokens,
+        cacheRead: response.usage.cache_read_input_tokens ?? 0,
+        output: response.usage.output_tokens,
+      },
+    };
   }
 }

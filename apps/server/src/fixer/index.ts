@@ -15,6 +15,7 @@ export function createClaudeFixer(
     model: new AnthropicModel({
       apiKey: anthropic.apiKey,
       model: anthropic.model,
+      effort: anthropic.effort,
       ...(anthropic.baseUrl ? { baseUrl: anthropic.baseUrl } : {}),
     }),
     runbooks,

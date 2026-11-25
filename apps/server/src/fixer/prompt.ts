@@ -17,7 +17,9 @@ submit fields:
 - rootCauseOneLiner: at most ${ROOT_CAUSE_MAX_CHARS} characters. What is wrong and where, e.g. "Empty cart read in checkout.ts:70".
 - proposedFixOneLiner: at most ${FIX_MAX_CHARS} characters. What the patch does, e.g. "Guard empty cart -> return 400".
 - prTitle: a short imperative title, e.g. "Return 400 when checking out an empty cart".
-- prSummary: 2 to 4 short markdown bullets: the root cause, what changed, the test added.`;
+- prSummary: exactly 3 markdown bullets of one short line each: root cause, change, test added.
+
+Keep any text outside tool calls to a minimum.`;
 
 export const TWEAK_SYSTEM_PROMPT = `${SYSTEM_PROMPT}
 

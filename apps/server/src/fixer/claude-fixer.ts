@@ -161,8 +161,11 @@ export class ClaudeFixer implements Fixer {
       });
       // Install and count the suite while the runbook search and the first model turn run.
       const preparing = cloning.then(async (ws) => {
+        this.options.log?.("workspace cloned");
         await ws.install(limit.signal);
+        this.options.log?.("dependencies installed");
         const baseline = await ws.runTests(limit.signal);
+        this.options.log?.(`baseline suite: ${baseline.passed}/${baseline.total}`);
         return baseline.total;
       });
       const ready = preparing.then(() => undefined);
@@ -232,6 +235,7 @@ export class ClaudeFixer implements Fixer {
         author: BOT,
         signal: limit.signal,
       });
+      this.options.log?.(`pushed ${branch}`);
       const opened = await within(
         limit.signal,
         this.options.pullRequests.openDraftPullRequest({
@@ -367,7 +371,10 @@ export class ClaudeFixer implements Fixer {
 
   private logTurn(kind: string, turn: number, reply: ModelReply): void {
     const tools = reply.content.flatMap((block) => (block.type === "tool_use" ? [block.name] : []));
-    this.options.log?.(`${kind} turn ${turn}: ${reply.stop_reason} [${tools.join(", ")}]`);
+    const usage = reply.usage
+      ? ` tokens in=${reply.usage.input} cached=${reply.usage.cacheRead} out=${reply.usage.output}`
+      : "";
+    this.options.log?.(`${kind} turn ${turn}: ${reply.stop_reason} [${tools.join(", ")}]${usage}`);
   }
 
   private logTool(name: string, result: { ok: boolean; text: string }): void {
