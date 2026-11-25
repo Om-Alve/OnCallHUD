@@ -10,6 +10,9 @@
     "notion:setup": "tsx --env-file-if-exists=../../.env scripts/notion-setup.ts",
     "notion:smoke": "tsx --env-file-if-exists=../../.env scripts/notion-smoke.ts",
     "demo:reset": "tsx --env-file-if-exists=../../.env scripts/demo-reset.ts",
+    "sentry:setup": "tsx --env-file-if-exists=../../.env scripts/sentry-setup.ts",
+    "demo:app": "tsx --env-file-if-exists=../../.env scripts/demo-app.ts",
+    "demo:tunnel": "tsx --env-file-if-exists=../../.env scripts/demo-tunnel.ts",
     "live-fix": "tsx --env-file-if-exists=../../.env scripts/live-fix.ts",
     "slack:smoke": "tsx --env-file-if-exists=../../.env scripts/slack-smoke.ts",
     "typecheck": "tsc --noEmit -p ."

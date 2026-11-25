@@ -1,8 +1,32 @@
 // Puts GITHUB_REPO back to the buggy 2.14.3 commit: rebuilds main with build-history.sh,
 // closes every open PR and deletes every branch except main. Safe to run twice.
+// With the Sentry group set it first clears SENTRY_PROJECT's open issues, so the next crash
+// is a new issue and its alert fires at once.
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { loadSentryConfig } from "../src/config";
 import { GitHubSourceControl, gitAuthEnv, gitRemoteUrl } from "../src/github";
+import { resetIssues, SentryApi } from "../src/sentry-api";
+
+const DEMO_SENTRY_PROJECT = "checkout-api";
+const sentry = loadSentryConfig(process.env);
+if (sentry) {
+  if (sentry.project !== DEMO_SENTRY_PROJECT && process.env.SENTRY_RESET_ANY_PROJECT !== "1") {
+    console.error(
+      `demo:reset clears Sentry issues only in ${DEMO_SENTRY_PROJECT}, not ${sentry.project}. Set SENTRY_RESET_ANY_PROJECT=1 to allow it; nothing done.`,
+    );
+    process.exit(1);
+  }
+  const outcome = await resetIssues(new SentryApi(sentry));
+  if (outcome.action === "none") console.log(`Sentry ${sentry.project}: no unresolved issues`);
+  else {
+    console.log(
+      `Sentry ${sentry.project}: ${outcome.action} ${outcome.issueIds.length} issue(s) ${outcome.issueIds.join(", ")}`,
+    );
+  }
+} else {
+  console.log("Sentry group not set; Sentry issues left as they are.");
+}
 
 const repo = process.env.GITHUB_REPO;
 const token = process.env.GITHUB_TOKEN;

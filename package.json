@@ -16,7 +16,9 @@
     "dev:plugin": "pnpm --filter @oncall-hud/plugin dev",
     "sim:standby": "pnpm --filter @oncall-hud/plugin sim:standby",
     "sim:probe": "pnpm --filter @oncall-hud/plugin sim:probe",
-    "demo:reset": "pnpm --filter @oncall-hud/server demo:reset"
+    "demo:reset": "pnpm --filter @oncall-hud/server demo:reset",
+    "demo:tunnel": "pnpm --filter @oncall-hud/server demo:tunnel",
+    "demo:app": "pnpm --filter @oncall-hud/server demo:app"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.9",

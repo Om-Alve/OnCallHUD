@@ -1,0 +1,96 @@
+// Opens a cloudflared quick tunnel to the server, points the "OnCall HUD" integration's webhook
+// at it and keeps it open until interrupted. Each start gets a new random trycloudflare.com URL.
+import { spawn } from "node:child_process";
+import { findIntegration, INTEGRATION_NAME, SentryAdmin } from "./sentry-admin";
+
+const port = process.env.PORT ?? "8787";
+const org = process.env.SENTRY_ORG || "none-w04";
+const cloudflared = process.env.CLOUDFLARED ?? "cloudflared";
+const URL_PATTERN = /https:\/\/[a-z0-9-]+\.trycloudflare\.com/;
+const URL_TIMEOUT_MS = 30_000;
+
+const tunnel = spawn(
+  cloudflared,
+  ["tunnel", "--no-autoupdate", "--url", `http://localhost:${port}`],
+  { stdio: ["ignore", "pipe", "pipe"] },
+);
+let closing = false;
+function stop(code: number): void {
+  closing = true;
+  tunnel.kill("SIGTERM");
+  process.exitCode = code;
+}
+for (const signal of ["SIGINT", "SIGTERM"] as const) process.on(signal, () => stop(0));
+tunnel.on("exit", (code, signal) => {
+  if (!closing) console.error(`cloudflared exited (${code ?? signal}).`);
+  process.exit(process.exitCode ?? 1);
+});
+tunnel.on("error", (error) => {
+  console.error(`Could not start ${cloudflared}: ${error.message}`);
+  process.exit(1);
+});
+
+const publicUrl = await new Promise<string>((resolve, reject) => {
+  let output = "";
+  const timer = setTimeout(
+    () => reject(new Error(`cloudflared printed no URL within ${URL_TIMEOUT_MS / 1000} s`)),
+    URL_TIMEOUT_MS,
+  );
+  const onData = (chunk: Buffer) => {
+    output += chunk.toString();
+    const match = URL_PATTERN.exec(output);
+    if (match) {
+      clearTimeout(timer);
+      resolve(match[0]);
+    }
+  };
+  tunnel.stdout.on("data", onData);
+  tunnel.stderr.on("data", onData);
+}).catch((error: Error) => {
+  console.error(error.message);
+  stop(1);
+  return undefined;
+});
+
+async function reachable(url: string): Promise<boolean> {
+  try {
+    return (await fetch(url, { signal: AbortSignal.timeout(3000) })).ok;
+  } catch {
+    return false;
+  }
+}
+
+if (publicUrl) {
+  const webhookUrl = `${publicUrl}/webhooks/sentry`;
+  try {
+    const admin = new SentryAdmin();
+    const app = await findIntegration(admin, org);
+    if (!app) throw new Error(`No "${INTEGRATION_NAME}" integration: run sentry:setup first.`);
+    await admin.request("PUT", `sentry-apps/${app.slug}/`, { name: app.name, webhookUrl });
+    console.log(`Sentry integration ${app.slug} now sends to ${webhookUrl}`);
+  } catch (error) {
+    console.error(
+      `Could not update the integration webhook: ${error instanceof Error ? error.message : error}`,
+    );
+    stop(1);
+  }
+}
+
+if (publicUrl && !closing) {
+  console.log(`Tunnel: ${publicUrl} -> http://localhost:${port}`);
+  if (!(await reachable(`http://localhost:${port}/healthz`))) {
+    console.log(`The server is not up on port ${port} yet; the tunnel stays open for it.`);
+  } else {
+    // A fresh quick tunnel takes a few seconds before its hostname resolves.
+    const deadline = Date.now() + URL_TIMEOUT_MS;
+    while (!closing && Date.now() < deadline && !(await reachable(`${publicUrl}/healthz`))) {
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+    }
+    console.log(
+      (await reachable(`${publicUrl}/healthz`))
+        ? "The server answers through the tunnel."
+        : "The server does not answer through the tunnel yet.",
+    );
+  }
+  console.log("Press Ctrl-C to close the tunnel.");
+}
