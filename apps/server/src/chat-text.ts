@@ -38,3 +38,8 @@ export function rejectionNote(incident: Incident): string {
 export function failedText(incident: IncidentIn<"failed">, handles: Handles): string {
   return `❌ Claude agent could not produce a fix for ${incident.incidentId} (${incident.reason}) — paging ${handles.backup} for manual triage.\n${incident.sentryIssueUrl}`;
 }
+
+export function tweakedText(instruction: string, diagnosis: Diagnosis, handles: Handles): string {
+  const pr = diagnosis.pullRequest;
+  return `🎙️ ${handles.onCall} asked Claude via Even G2: "${instruction}" — PR #${pr.number} updated (${pr.testsPassed}/${pr.testsTotal} tests ✓).\n${pr.url}`;
+}

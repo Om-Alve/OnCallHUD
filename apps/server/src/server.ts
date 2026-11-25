@@ -1,7 +1,11 @@
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { getRequestListener } from "@hono/node-server";
-import { parseClientMessage, type ServerMessage } from "@oncall-hud/protocol";
+import {
+  CLIENT_FRAME_MAX_BYTES,
+  parseClientMessage,
+  type ServerMessage,
+} from "@oncall-hud/protocol";
 import { Hono } from "hono";
 import { cors } from "hono/cors";
 import { type WebSocket, WebSocketServer } from "ws";
@@ -75,6 +79,13 @@ function attachHud(wss: WebSocketServer, service: IncidentService): void {
         send(socket, service.snapshot());
         return;
       }
+      if (parsed.message.type === "VOICE_TWEAK") {
+        void service.voiceTweak(parsed.message).then((result) => {
+          if (!result.ok)
+            send(socket, { type: "ERROR", code: result.code, message: result.message });
+        });
+        return;
+      }
       const result = service.command(parsed.message);
       if (!result.ok) send(socket, { type: "ERROR", code: result.code, message: result.message });
     });
@@ -98,7 +109,8 @@ export function startServer(
   });
   const app = createApp(service, config);
   const server = createServer(getRequestListener(app.fetch));
-  const wss = new WebSocketServer({ noServer: true });
+  // ws defaults to 100 MiB; the largest legal frame is a VOICE_TWEAK at its cap.
+  const wss = new WebSocketServer({ noServer: true, maxPayload: CLIENT_FRAME_MAX_BYTES });
   attachHud(wss, service);
 
   server.on("upgrade", (request, socket, head) => {

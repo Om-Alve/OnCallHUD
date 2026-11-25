@@ -1,5 +1,7 @@
 import { z } from "zod";
 import { DEFAULT_HANDLES, type Handles } from "./chat-text";
+import type { DeepgramConfig } from "./deepgram";
+import { DEFAULT_FAKE_TRANSCRIPT } from "./fakes";
 import type { NotionConfig } from "./notion";
 import type { SlackConfig } from "./slack";
 
@@ -68,6 +70,7 @@ export interface Config {
   };
   github?: { repo: string; token: string; acceptMode: "merge" | "ready" };
   slack?: SlackConfig;
+  voice: VoiceConfig;
 }
 
 export function loadConfig(env: Record<string, string | undefined>): Config {
@@ -103,6 +106,7 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
       },
     }),
     slack: loadSlackConfig(env),
+    voice: loadVoiceConfig(env),
   };
 }
 
@@ -170,5 +174,29 @@ export function loadHandles(env: Record<string, string | undefined>): Handles {
   return {
     onCall: ONCALL_HANDLE ?? DEFAULT_HANDLES.onCall,
     backup: BACKUP_HANDLE ?? DEFAULT_HANDLES.backup,
+  };
+}
+
+export interface VoiceConfig {
+  deepgram?: DeepgramConfig;
+  /** What the fake transcriber hears; an empty string makes it fail. */
+  fakeTranscript: string;
+}
+
+const VoiceEnvSchema = z.object({ DEEPGRAM_API_KEY: optionalVar, DEEPGRAM_MODEL: optionalVar });
+
+/** The Deepgram group is DEEPGRAM_API_KEY alone; DEEPGRAM_MODEL only overrides the model. */
+export function loadVoiceConfig(env: Record<string, string | undefined>): VoiceConfig {
+  const { DEEPGRAM_API_KEY: apiKey, DEEPGRAM_MODEL: model } = VoiceEnvSchema.parse(env);
+  if (model && !apiKey) {
+    throw new Error(
+      "Invalid server config:\nDEEPGRAM_API_KEY is required when DEEPGRAM_MODEL is set.",
+    );
+  }
+  // FAKE_TRANSCRIPT is read raw: set to "" it is meaningful, not unset.
+  const fakeTranscript = env.FAKE_TRANSCRIPT ?? DEFAULT_FAKE_TRANSCRIPT;
+  return {
+    ...(apiKey ? { deepgram: { apiKey, model: model ?? "nova-3" } } : {}),
+    fakeTranscript,
   };
 }

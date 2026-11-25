@@ -1,9 +1,11 @@
-import type {
-  Diagnosis,
-  Incident,
-  ProgressStep,
-  PullRequest,
-  PullRequestStatus,
+import {
+  type Diagnosis,
+  FIX_MAX_CHARS,
+  fitToGlass,
+  type Incident,
+  type ProgressStep,
+  type PullRequest,
+  type PullRequestStatus,
 } from "@oncall-hud/protocol";
 import type {
   Alert,
@@ -18,6 +20,7 @@ import type {
   RunbookMatch,
   Runbooks,
   SourceControl,
+  Transcriber,
 } from "./ports";
 
 const FAKE_RUNBOOK: RunbookMatch = {
@@ -79,9 +82,34 @@ export class FakeFixer implements Fixer {
     if (this.options.failWith) throw this.options.failWith;
     return {
       ...FAKE_DIAGNOSIS,
-      proposedFixOneLiner: "Warn to Sentry, then return 400",
+      proposedFixOneLiner: tweakedFixLine(instruction),
       pullRequest: { ...FAKE_DIAGNOSIS.pullRequest, testsPassed: 19, testsTotal: 19 },
     };
+  }
+}
+
+/** A fix line that visibly follows the instruction, so fake runs show the tweak on the lens. */
+export function tweakedFixLine(instruction: string): string {
+  const words = instruction
+    .trim()
+    .replace(/[.!]+$/, "")
+    .replace(/^(?:also|please|and|then)\s+/i, "");
+  const line = words.charAt(0).toUpperCase() + words.slice(1);
+  return fitToGlass(line || "Guard empty cart -> return 400", FIX_MAX_CHARS);
+}
+
+export const DEFAULT_FAKE_TRANSCRIPT = "Also log a warning before returning 400";
+
+export class FakeTranscriber implements Transcriber {
+  readonly calls: { bytes: number; sampleRate: number }[] = [];
+
+  /** An empty transcript makes every call fail, as a transcription service that heard nothing. */
+  constructor(private readonly transcript: string = DEFAULT_FAKE_TRANSCRIPT) {}
+
+  async transcribe(pcm: Uint8Array, sampleRate: number): Promise<string> {
+    this.calls.push({ bytes: pcm.length, sampleRate });
+    if (this.transcript === "") throw new Error("fake transcriber: FAKE_TRANSCRIPT is empty");
+    return this.transcript;
   }
 }
 
@@ -161,6 +189,7 @@ export interface FakePorts extends Ports {
   incidentLog: FakeIncidentLog;
   runbooks: FakeRunbooks;
   metrics: FakeMetrics;
+  transcriber: FakeTranscriber;
 }
 
 export function createFakePorts(options: {
@@ -168,6 +197,7 @@ export function createFakePorts(options: {
   fixerFailsWith?: Error;
   mergeFailsWith?: Error;
   chatFailsWith?: Error;
+  transcript?: string;
 }): FakePorts {
   return {
     fixer: new FakeFixer({ stepMs: options.stepMs, failWith: options.fixerFailsWith }),
@@ -176,5 +206,6 @@ export function createFakePorts(options: {
     incidentLog: new FakeIncidentLog(),
     runbooks: new FakeRunbooks(),
     metrics: new FakeMetrics(),
+    transcriber: new FakeTranscriber(options.transcript),
   };
 }

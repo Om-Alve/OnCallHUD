@@ -103,8 +103,43 @@ describe("parseClientMessage", () => {
   });
 
   it("rejects an unknown type", () => {
-    expect(parseClientMessage({ type: "VOICE_TWEAK", incidentId: "INC-204" })).toMatchObject({
+    expect(parseClientMessage({ type: "VOICE_NOTE", incidentId: "INC-204" })).toMatchObject({
       ok: false,
+    });
+  });
+
+  describe("VOICE_TWEAK", () => {
+    // Zero bytes in base64: "AAAA" per three bytes, then the padded tail.
+    const pcm = (bytes: number) =>
+      "AAAA".repeat(Math.floor(bytes / 3)) + ["", "AA==", "AAA="][bytes % 3];
+    const voice = (pcmBase64: string, sampleRate = 16000) => ({
+      type: "VOICE_TWEAK",
+      incidentId: "INC-204",
+      sampleRate,
+      pcmBase64,
+    });
+
+    it("accepts 1.5 s of audio", () => {
+      const message = voice(pcm(48_000));
+      expect(parseClientMessage(message)).toEqual({ ok: true, message });
+    });
+
+    it("accepts exactly 10.5 s and rejects one sample more", () => {
+      expect(parseClientMessage(voice(pcm(336_000))).ok).toBe(true);
+      const over = parseClientMessage(voice(pcm(336_002)));
+      expect(over.ok).toBe(false);
+      expect(!over.ok && over.error).toContain("longer than 10.5 s of audio");
+    });
+
+    it("rejects any sample rate but 16000", () => {
+      const result = parseClientMessage(voice(pcm(3200), 44100));
+      expect(result.ok).toBe(false);
+      expect(!result.ok && result.error).toContain("sampleRate");
+    });
+
+    it("rejects a payload that is not base64 or not whole samples", () => {
+      expect(parseClientMessage(voice("not base64!")).ok).toBe(false);
+      expect(parseClientMessage(voice(pcm(3)))).toMatchObject({ ok: false });
     });
   });
 

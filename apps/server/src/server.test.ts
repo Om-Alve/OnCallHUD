@@ -19,14 +19,14 @@ afterEach(async () => {
   running = undefined;
 });
 
-async function start(stepMs = 0): Promise<{ url: string; ports: FakePorts }> {
+async function start(stepMs = 0, transcript?: string): Promise<{ url: string; ports: FakePorts }> {
   const config = loadConfig({
     SENTRY_WEBHOOK_SECRET: SECRET,
     PORT: "0",
     FAKE_AGENT_STEP_MS: String(stepMs),
     SERVICES: "checkout-api, auth-api",
   });
-  const ports = createFakePorts({ stepMs: config.fakeAgentStepMs });
+  const ports = createFakePorts({ stepMs: config.fakeAgentStepMs, transcript });
   running = await startServer(config, {
     ports,
     now: Date.now,
@@ -297,5 +297,61 @@ describe("server", () => {
     const response = await fetch(`${url}/api/demo/trigger-crash`, { method: "POST" });
     expect(response.status).toBe(202);
     expect(await response.json()).toEqual({ mode: "fake", incidentId: "INC-204" });
+  });
+
+  describe("VOICE_TWEAK", () => {
+    // 10.5 s of silence, the largest payload the schema allows.
+    const capped = "AAAA".repeat(112_000);
+    const voice = (pcmBase64: string) => ({
+      type: "VOICE_TWEAK",
+      incidentId: "INC-204",
+      sampleRate: 16000,
+      pcmBase64,
+    });
+
+    it("is an ERROR while triaging and never reaches the transcriber", async () => {
+      const { url, ports } = await start(100);
+      const client = await HudClient.connect(url);
+      await postWebhook(url, fixture, signSentryBody(fixture, SECRET));
+      await client.waitForPhase("triaging");
+      client.send(voice("AAAAAA=="));
+      expect(await client.waitFor((frame) => frame.type === "ERROR")).toEqual({
+        type: "ERROR",
+        code: "illegal_command",
+        message: "VOICE_TWEAK is not allowed while triaging",
+      });
+      expect(ports.transcriber.calls).toEqual([]);
+    });
+
+    it("takes 10.5 s of audio in one frame and revises the PR with the transcript", async () => {
+      const { url, ports } = await start();
+      const client = await openToReady(url);
+      client.send(voice(capped));
+      const tweaking = await client.waitForPhase("tweaking");
+      expect(tweaking).toMatchObject({
+        incident: { instruction: "Also log a warning before returning 400" },
+      });
+      expect(ports.transcriber.calls).toEqual([{ bytes: 336_000, sampleRate: 16000 }]);
+      expect(
+        await client.waitFor(
+          (frame) =>
+            frame.type === "INCIDENT_UPDATE" &&
+            frame.incident.phase === "ready" &&
+            frame.incident.diagnosis.proposedFixOneLiner === "Log a warning before returning 400",
+        ),
+      ).toBeDefined();
+    });
+
+    it("says it did not catch that when nothing was heard", async () => {
+      const { url } = await start(0, "");
+      const client = await openToReady(url);
+      client.send(voice("AAAAAA=="));
+      expect(await client.waitFor((frame) => frame.type === "ERROR")).toEqual({
+        type: "ERROR",
+        code: "not_understood",
+        message: "Didn't catch that. Hold and speak again.",
+      });
+      expect(await getActive(url)).toMatchObject({ incident: { phase: "ready" } });
+    });
   });
 });
