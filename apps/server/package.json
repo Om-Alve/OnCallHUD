@@ -1,0 +1,24 @@
+{
+  "name": "@oncall-hud/server",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "tsx watch --env-file-if-exists=../../.env src/main.ts",
+    "start": "tsx --env-file-if-exists=../../.env src/main.ts",
+    "send-fake-sentry": "tsx --env-file-if-exists=../../.env scripts/send-fake-sentry.ts",
+    "typecheck": "tsc --noEmit -p ."
+  },
+  "dependencies": {
+    "@hono/node-server": "2.1.11",
+    "@oncall-hud/protocol": "workspace:*",
+    "hono": "4.13.20",
+    "ws": "8.23.0",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.5",
+    "@types/ws": "8.18.2",
+    "tsx": "4.23.15"
+  }
+}

@@ -1,0 +1,228 @@
+import type { ServerMessage } from "@oncall-hud/protocol";
+import { describe, expect, it } from "vitest";
+import { createFakePorts, type FakePorts } from "./fakes";
+import { IncidentService } from "./incident-service";
+import type { Alert } from "./ports";
+
+const OPENED_AT = 1_764_000_000_000;
+
+const alert: Alert = {
+  issueId: "6012345678",
+  service: "checkout-api",
+  title: "TypeError: Cannot read properties of undefined (reading 'price')",
+  culprit: "checkout(src/checkout.ts)",
+  issueUrl: "https://acme.sentry.io/issues/6012345678/",
+  level: "error",
+};
+
+function fakeClock(start: number) {
+  let now = start;
+  const timers: { at: number; fn: () => void; done: boolean }[] = [];
+  return {
+    now: () => now,
+    setTimer(fn: () => void, ms: number) {
+      const timer = { at: now + ms, fn, done: false };
+      timers.push(timer);
+      return () => {
+        timer.done = true;
+      };
+    },
+    advance(ms: number) {
+      now += ms;
+      for (const timer of timers) {
+        if (!timer.done && timer.at <= now) {
+          timer.done = true;
+          timer.fn();
+        }
+      }
+    },
+  };
+}
+
+const flush = () => new Promise<void>((resolve) => setImmediate(resolve));
+
+function setup(failures: Parameters<typeof createFakePorts>[0] = { stepMs: 0 }) {
+  const ports: FakePorts = createFakePorts(failures);
+  const clock = fakeClock(OPENED_AT);
+  const logged: string[] = [];
+  const service = new IncidentService({
+    ports,
+    services: ["checkout-api"],
+    now: clock.now,
+    setTimer: clock.setTimer,
+    log: (message) => logged.push(message),
+  });
+  const messages: ServerMessage[] = [];
+  service.subscribe((message) => messages.push(message));
+  return { service, ports, clock, logged, messages };
+}
+
+function phase(service: IncidentService): string {
+  const snapshot = service.snapshot();
+  return snapshot.type === "INCIDENT_UPDATE" ? snapshot.incident.phase : snapshot.type;
+}
+
+function chatTexts(ports: FakePorts): string[] {
+  return ports.chat.flatMap((chat) => chat.posts.map((post) => `${post.channel}: ${post.text}`));
+}
+
+async function openReady() {
+  const context = setup();
+  context.service.openFromAlert(alert);
+  await flush();
+  expect(phase(context.service)).toBe("ready");
+  return context;
+}
+
+describe("IncidentService", () => {
+  it("reaches ready with the diagnosis, error series and log page", async () => {
+    const { service, ports } = await openReady();
+    const snapshot = service.snapshot();
+    expect(snapshot.type === "INCIDENT_UPDATE" && snapshot.incident).toMatchObject({
+      incidentId: "INC-204",
+      severity: "P1",
+      errorRateSeries: [2, 1, 2, 3, 2, 1, 2, 2, 3, 2, 4, 9, 18, 31, 42],
+      notionIncidentPageId: "fake-notion-INC-204",
+      diagnosis: { pullRequest: { number: 412, status: "DRAFT" } },
+    });
+    expect(chatTexts(ports)).toEqual([
+      "incidents: 🚨 P1 Detected — Claude agent triaging... INC-204 · checkout-api: TypeError: Cannot read properties of undefined (reading 'price') https://acme.sentry.io/issues/6012345678/",
+      "incidents: 🚨 P1 checkout-api: Claude root-caused + PR #412 ready (18/18 tests ✓) -> Open OnCall HUD",
+    ]);
+    expect(ports.chat[0]?.posts[1]?.threadRef).toBe("fake-chat-1");
+  });
+
+  it("does not merge when the accept is undone inside the window", async () => {
+    const { service, ports, clock } = await openReady();
+    expect(service.command({ type: "ACCEPT_FIX", incidentId: "INC-204" })).toEqual({ ok: true });
+    clock.advance(2999);
+    expect(service.command({ type: "UNDO_ACCEPT", incidentId: "INC-204" })).toEqual({ ok: true });
+    clock.advance(10_000);
+    await flush();
+    expect(phase(service)).toBe("ready");
+    expect(ports.sourceControl.mergeCalls).toEqual([]);
+    expect(chatTexts(ports)).toHaveLength(2);
+  });
+
+  it("starts a fresh window when accepted again after an undo", async () => {
+    const { service, ports, clock } = await openReady();
+    service.command({ type: "ACCEPT_FIX", incidentId: "INC-204" });
+    clock.advance(1000);
+    service.command({ type: "UNDO_ACCEPT", incidentId: "INC-204" });
+    service.command({ type: "ACCEPT_FIX", incidentId: "INC-204" });
+    clock.advance(2500);
+    await flush();
+    expect(phase(service)).toBe("undo_window");
+    expect(ports.sourceControl.mergeCalls).toEqual([]);
+    clock.advance(500);
+    await flush();
+    expect(ports.sourceControl.mergeCalls).toHaveLength(1);
+  });
+
+  it("merges once and posts the resolution when the window elapses", async () => {
+    const { service, ports, clock, messages } = await openReady();
+    service.command({ type: "ACCEPT_FIX", incidentId: "INC-204" });
+    expect(service.command({ type: "ACCEPT_FIX", incidentId: "INC-204" })).toEqual({
+      ok: false,
+      code: "illegal_command",
+      message: "ACCEPT_FIX is not allowed while undo_window",
+    });
+    clock.advance(3000);
+    expect(service.command({ type: "ACCEPT_FIX", incidentId: "INC-204" })).toMatchObject({
+      ok: false,
+    });
+    await flush();
+
+    expect(ports.sourceControl.mergeCalls.map((pr) => pr.number)).toEqual([412]);
+    expect(chatTexts(ports).slice(2)).toEqual([
+      "incidents: ✅ @om approved Claude fix (PR #412) via Even G2 — deploying.",
+      "status: ✅ @om approved Claude fix (PR #412) via Even G2 — deploying.",
+    ]);
+    const final = messages.at(-1);
+    expect(final?.type === "INCIDENT_UPDATE" && final.incident).toMatchObject({
+      phase: "resolved",
+      resolvedAt: OPENED_AT + 3000,
+      diagnosis: { pullRequest: { status: "MERGED" } },
+    });
+    expect(ports.incidentLog.postMortems.map((p) => p.mttrMs)).toEqual([3000]);
+    expect(service.snapshot()).toEqual({
+      type: "STANDBY",
+      serverTime: OPENED_AT + 3000,
+      services: ["checkout-api"],
+      recent: [
+        {
+          incidentId: "INC-204",
+          service: "checkout-api",
+          outcome: "resolved",
+          closedAt: OPENED_AT + 3000,
+        },
+      ],
+    });
+  });
+
+  it("returns to ready with a notice and posts nothing when the merge fails", async () => {
+    const { service, ports, clock } = setup({
+      stepMs: 0,
+      mergeFailsWith: new Error("Base branch was modified\nretry later"),
+    });
+    service.openFromAlert(alert);
+    await flush();
+    service.command({ type: "ACCEPT_FIX", incidentId: "INC-204" });
+    clock.advance(3000);
+    await flush();
+
+    const snapshot = service.snapshot();
+    expect(snapshot.type === "INCIDENT_UPDATE" && snapshot.incident).toMatchObject({
+      phase: "ready",
+      notice: "Merge failed: Base branch was modified",
+    });
+    expect(chatTexts(ports)).toHaveLength(2);
+    expect(ports.incidentLog.postMortems).toEqual([]);
+  });
+
+  it("finishes the diagnosis when chat posts fail", async () => {
+    const { service, logged } = setup({ stepMs: 0, chatFailsWith: new Error("slack down") });
+    service.openFromAlert(alert);
+    await flush();
+    expect(phase(service)).toBe("ready");
+    expect(logged).toEqual(["Chat triage post failed for INC-204", "Chat post failed for INC-204"]);
+  });
+
+  it("ignores a second alert while one is active", async () => {
+    const { service, ports } = setup();
+    expect(service.openFromAlert(alert)).toEqual({ incidentId: "INC-204" });
+    expect(service.openFromAlert(alert)).toEqual({ duplicate: true });
+    await flush();
+    expect(ports.fixer.diagnoseCalls).toHaveLength(1);
+    expect(ports.incidentLog.created.map((incident) => incident.incidentId)).toEqual(["INC-204"]);
+  });
+
+  it("fails the incident and moves it to recent when the fixer gives up", async () => {
+    const { service, messages } = setup({
+      stepMs: 0,
+      fixerFailsWith: new Error("Could not reproduce"),
+    });
+    service.openFromAlert(alert);
+    await flush();
+    const final = messages.at(-1);
+    expect(final?.type === "INCIDENT_UPDATE" && final.incident).toMatchObject({
+      phase: "failed",
+      reason: "Could not reproduce",
+    });
+    expect(service.snapshot()).toMatchObject({
+      type: "STANDBY",
+      recent: [{ incidentId: "INC-204", outcome: "failed", closedAt: OPENED_AT }],
+    });
+    expect(service.openFromAlert(alert)).toEqual({ incidentId: "INC-205" });
+  });
+
+  it("rejects commands for an incident that is not active", async () => {
+    const { service } = await openReady();
+    expect(service.command({ type: "REJECT_FIX", incidentId: "INC-999" })).toEqual({
+      ok: false,
+      code: "unknown_incident",
+      message: "INC-999 is not the active incident",
+    });
+    expect(phase(service)).toBe("ready");
+  });
+});

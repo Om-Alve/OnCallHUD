@@ -1,0 +1,296 @@
+import {
+  type ClientMessage,
+  type Incident,
+  type IncidentEvent,
+  type IncidentIn,
+  type Phase,
+  type ServerMessage,
+  transition,
+} from "@oncall-hud/protocol";
+import { escalatedText, readyText, rejectionNote, resolvedText, triageText } from "./chat-text";
+import type { Alert, ChatTarget, Ports } from "./ports";
+
+export type Command = Exclude<ClientMessage, { type: "SYNC" }>;
+export type CommandResult = { ok: true } | { ok: false; code: string; message: string };
+export type OpenResult = { incidentId: string } | { duplicate: true };
+export type Logger = (message: string, error?: unknown) => void;
+type RecentIncident = Extract<ServerMessage, { type: "STANDBY" }>["recent"][number];
+type Annotation = Partial<Pick<Incident, "errorRateSeries" | "notionIncidentPageId">>;
+
+export interface IncidentServiceOptions {
+  ports: Ports;
+  services: string[];
+  now: () => number;
+  setTimer: (fn: () => void, ms: number) => () => void;
+  log: Logger;
+}
+
+interface Active {
+  incident: Incident;
+  alert: Alert;
+  readyPinged: boolean;
+  // One thread reference per chat channel, undefined where the first post failed.
+  threads: Promise<(string | undefined)[]>;
+  cancelUndoTimer?: () => void;
+}
+
+type Effect<P extends Phase> = (incident: IncidentIn<P>, active: Active) => void;
+
+const FIRST_INCIDENT_NUMBER = 204;
+const RECENT_LIMIT = 10;
+
+function oneLine(error: unknown): string {
+  const text = error instanceof Error ? error.message : String(error);
+  return text.split("\n")[0]?.trim() || "unknown error";
+}
+
+function toEvent(command: Command, at: number): IncidentEvent {
+  switch (command.type) {
+    case "ACCEPT_FIX":
+      return { type: "accept", at };
+    case "UNDO_ACCEPT":
+      return { type: "undo" };
+    case "REJECT_FIX":
+      return { type: "reject", at };
+    case "TWEAK_TEXT":
+      return { type: "tweak_requested", instruction: command.instruction };
+    case "RUNBOOK_STEP_CHECK":
+      return {
+        type: "runbook_step_checked",
+        stepIndex: command.stepIndex,
+        checked: command.checked,
+      };
+  }
+}
+
+function closedAt(incident: Incident, now: number): number {
+  if (incident.phase === "resolved") return incident.resolvedAt;
+  if (incident.phase === "escalated") return incident.escalatedAt;
+  return now;
+}
+
+export class IncidentService {
+  private active: Active | null = null;
+  private recent: RecentIncident[] = [];
+  private nextNumber = FIRST_INCIDENT_NUMBER;
+  private readonly subscribers = new Set<(message: ServerMessage) => void>();
+
+  constructor(private readonly options: IncidentServiceOptions) {}
+
+  snapshot(): ServerMessage {
+    if (this.active) return { type: "INCIDENT_UPDATE", incident: this.active.incident };
+    return {
+      type: "STANDBY",
+      serverTime: this.options.now(),
+      services: this.options.services,
+      recent: this.recent,
+    };
+  }
+
+  subscribe(listener: (message: ServerMessage) => void): () => void {
+    this.subscribers.add(listener);
+    return () => this.subscribers.delete(listener);
+  }
+
+  openFromAlert(alert: Alert): OpenResult {
+    if (this.active) {
+      this.options.log(
+        `Duplicate alert ${alert.issueId} ignored while ${this.active.incident.incidentId} is active`,
+      );
+      return { duplicate: true };
+    }
+    const incident: Incident = {
+      incidentId: `INC-${this.nextNumber++}`,
+      service: alert.service,
+      severity: alert.level === "fatal" || alert.level === "error" ? "P1" : "P2",
+      sentryIssueUrl: alert.issueUrl,
+      errorRateSeries: [],
+      openedAt: this.options.now(),
+      phase: "triaging",
+      steps: [],
+    };
+    const active: Active = {
+      incident,
+      alert,
+      readyPinged: false,
+      threads: Promise.resolve([]),
+    };
+    this.active = active;
+    this.enter(active);
+    return { incidentId: incident.incidentId };
+  }
+
+  command(command: Command): CommandResult {
+    const active = this.active;
+    if (!active || active.incident.incidentId !== command.incidentId) {
+      return {
+        ok: false,
+        code: "unknown_incident",
+        message: `${command.incidentId} is not the active incident`,
+      };
+    }
+    const phase = active.incident.phase;
+    if (!this.dispatch(active, toEvent(command, this.options.now()))) {
+      return {
+        ok: false,
+        code: "illegal_command",
+        message: `${command.type} is not allowed while ${phase}`,
+      };
+    }
+    return { ok: true };
+  }
+
+  private dispatch(active: Active, event: IncidentEvent): boolean {
+    if (this.active !== active) return false;
+    const result = transition(active.incident, event);
+    if (!result.ok) return false;
+    const previous = active.incident.phase;
+    active.incident = result.incident;
+    if (previous === "undo_window") {
+      active.cancelUndoTimer?.();
+      active.cancelUndoTimer = undefined;
+    }
+    if (result.incident.phase === previous) {
+      this.broadcast({ type: "INCIDENT_UPDATE", incident: result.incident });
+    } else {
+      this.enter(active);
+    }
+    return true;
+  }
+
+  private annotate(active: Active, annotation: Annotation): void {
+    if (this.active !== active) return;
+    active.incident = { ...active.incident, ...annotation };
+    this.broadcast({ type: "INCIDENT_UPDATE", incident: active.incident });
+  }
+
+  private enter(active: Active): void {
+    const incident = active.incident;
+    this.broadcast({ type: "INCIDENT_UPDATE", incident });
+    if (
+      incident.phase === "resolved" ||
+      incident.phase === "escalated" ||
+      incident.phase === "failed"
+    ) {
+      this.active = null;
+      this.recent = [
+        {
+          incidentId: incident.incidentId,
+          service: incident.service,
+          outcome: incident.phase,
+          closedAt: closedAt(incident, this.options.now()),
+        },
+        ...this.recent,
+      ].slice(0, RECENT_LIMIT);
+    }
+    // TypeScript cannot correlate the phase with its effect through the index, so the lookup is widened.
+    const effect = this.effects[incident.phase] as Effect<Phase> | undefined;
+    effect?.(incident, active);
+  }
+
+  private readonly effects: { [P in Phase]?: Effect<P> } = {
+    triaging: (incident, active) => {
+      const { chat, incidentLog, metrics, fixer } = this.options.ports;
+      const text = triageText(incident, active.alert);
+      active.threads = Promise.all(
+        chat.map((channel) =>
+          channel.post({ channel: "incidents", text }).then(
+            ({ threadRef }) => threadRef,
+            (error) => {
+              this.options.log(`Chat triage post failed for ${incident.incidentId}`, error);
+              return undefined;
+            },
+          ),
+        ),
+      );
+      incidentLog.createIncident(incident).then(
+        ({ pageId }) => this.annotate(active, { notionIncidentPageId: pageId }),
+        (error) => this.options.log(`Incident log row failed for ${incident.incidentId}`, error),
+      );
+      metrics.errorRateSeries(active.alert).then(
+        (errorRateSeries) => this.annotate(active, { errorRateSeries }),
+        (error) => this.options.log(`Error series failed for ${incident.incidentId}`, error),
+      );
+      fixer
+        .diagnose(active.alert, (step) => this.dispatch(active, { type: "progress", step }))
+        .then(
+          (diagnosis) => this.dispatch(active, { type: "diagnosed", diagnosis }),
+          (error) => this.dispatch(active, { type: "agent_failed", reason: oneLine(error) }),
+        );
+    },
+    ready: (incident, active) => {
+      if (active.readyPinged) return;
+      active.readyPinged = true;
+      this.postToChat(active, "incidents", readyText(incident, incident.diagnosis));
+    },
+    tweaking: (incident, active) => {
+      this.options.ports.fixer
+        .tweak(incident, incident.instruction, () => {})
+        .then(
+          (diagnosis) => this.dispatch(active, { type: "diagnosed", diagnosis }),
+          (error) =>
+            this.dispatch(active, {
+              type: "tweak_failed",
+              reason: `Tweak failed: ${oneLine(error)}`,
+            }),
+        );
+    },
+    undo_window: (incident, active) => {
+      active.cancelUndoTimer = this.options.setTimer(
+        () => this.dispatch(active, { type: "undo_window_elapsed" }),
+        Math.max(0, incident.undoDeadline - this.options.now()),
+      );
+    },
+    executing: (incident, active) => {
+      this.options.ports.sourceControl.mergePullRequest(incident.diagnosis.pullRequest).then(
+        (pullRequestStatus) =>
+          this.dispatch(active, { type: "executed", at: this.options.now(), pullRequestStatus }),
+        (error) =>
+          this.dispatch(active, {
+            type: "execute_failed",
+            reason: `Merge failed: ${oneLine(error)}`,
+          }),
+      );
+    },
+    resolved: (incident, active) => {
+      const text = resolvedText(incident.diagnosis);
+      this.postToChat(active, "incidents", text);
+      this.postToChat(active, "status", text);
+      this.options.ports.incidentLog
+        .writePostMortem(incident, { mttrMs: incident.resolvedAt - incident.openedAt })
+        .catch((error) => this.options.log(`Post-mortem failed for ${incident.incidentId}`, error));
+    },
+    escalated: (incident, active) => {
+      const { sourceControl, incidentLog } = this.options.ports;
+      sourceControl
+        .closePullRequest(incident.diagnosis.pullRequest, rejectionNote(incident))
+        .catch((error) =>
+          this.options.log(`Closing the PR failed for ${incident.incidentId}`, error),
+        );
+      this.postToChat(active, "incidents", escalatedText(incident.diagnosis));
+      incidentLog
+        .markEscalated(incident)
+        .catch((error) =>
+          this.options.log(`Marking escalated failed for ${incident.incidentId}`, error),
+        );
+    },
+  };
+
+  private postToChat(active: Active, channel: ChatTarget, text: string): void {
+    const incidentId = active.incident.incidentId;
+    void active.threads.then((threads) =>
+      Promise.all(
+        this.options.ports.chat.map((chat, index) => {
+          const threadRef = channel === "incidents" ? threads[index] : undefined;
+          return chat
+            .post(threadRef === undefined ? { channel, text } : { channel, text, threadRef })
+            .catch((error) => this.options.log(`Chat post failed for ${incidentId}`, error));
+        }),
+      ),
+    );
+  }
+
+  private broadcast(message: ServerMessage): void {
+    for (const listener of this.subscribers) listener(message);
+  }
+}

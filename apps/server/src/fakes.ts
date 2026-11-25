@@ -1,0 +1,162 @@
+import type {
+  Diagnosis,
+  Incident,
+  ProgressStep,
+  PullRequest,
+  PullRequestStatus,
+} from "@oncall-hud/protocol";
+import type {
+  Alert,
+  ChatChannel,
+  ChatPost,
+  Fixer,
+  IncidentLog,
+  Metrics,
+  OnProgress,
+  Ports,
+  SourceControl,
+} from "./ports";
+
+export const FAKE_DIAGNOSIS: Diagnosis = {
+  rootCauseOneLiner: "Null cart.items in v2.14.3",
+  proposedFixOneLiner: "Guard empty cart -> return 400",
+  pullRequest: {
+    number: 412,
+    url: "https://github.com/acme/checkout-api/pull/412",
+    branch: "fix/inc-204-null-cart-guard",
+    testsPassed: 18,
+    testsTotal: 18,
+    status: "DRAFT",
+  },
+  matchedRunbook: {
+    title: "Null Cart Guard",
+    notionPageId: "fake-runbook-4",
+    steps: [
+      "Confirm errors started with the last deploy",
+      "Guard empty cart and return 400",
+      "Watch the error rate return to baseline",
+    ],
+    checkedSteps: [],
+  },
+};
+
+const FAKE_STEPS: Omit<ProgressStep, "status">[] = [
+  { id: "trace", label: "Pulled stack trace (checkout.ts:84)" },
+  { id: "runbook", label: "Matched Notion Runbook #4 (Null Cart Guard)" },
+  { id: "fix", label: "Claude drafting fix & running test suite..." },
+];
+
+const FAKE_ERROR_SERIES = [2, 1, 2, 3, 2, 1, 2, 2, 3, 2, 4, 9, 18, 31, 42];
+
+function delay(ms: number): Promise<void> {
+  return ms > 0 ? new Promise((resolve) => setTimeout(resolve, ms)) : Promise.resolve();
+}
+
+export class FakeFixer implements Fixer {
+  readonly diagnoseCalls: Alert[] = [];
+  readonly tweakCalls: { incidentId: string; instruction: string }[] = [];
+
+  constructor(private readonly options: { stepMs: number; failWith?: Error }) {}
+
+  async diagnose(alert: Alert, onProgress: OnProgress): Promise<Diagnosis> {
+    this.diagnoseCalls.push(alert);
+    for (const step of FAKE_STEPS) {
+      onProgress({ ...step, status: "running" });
+      await delay(this.options.stepMs);
+      if (this.options.failWith) throw this.options.failWith;
+      onProgress({ ...step, status: "done" });
+    }
+    return FAKE_DIAGNOSIS;
+  }
+
+  async tweak(incident: Incident, instruction: string): Promise<Diagnosis> {
+    this.tweakCalls.push({ incidentId: incident.incidentId, instruction });
+    await delay(this.options.stepMs);
+    if (this.options.failWith) throw this.options.failWith;
+    return {
+      ...FAKE_DIAGNOSIS,
+      proposedFixOneLiner: "Warn to Sentry, then return 400",
+      pullRequest: { ...FAKE_DIAGNOSIS.pullRequest, testsPassed: 19, testsTotal: 19 },
+    };
+  }
+}
+
+export class FakeSourceControl implements SourceControl {
+  readonly mergeCalls: PullRequest[] = [];
+  readonly closeCalls: { pullRequest: PullRequest; note: string }[] = [];
+
+  constructor(private readonly options: { mergeFailsWith?: Error } = {}) {}
+
+  async mergePullRequest(pullRequest: PullRequest): Promise<PullRequestStatus> {
+    this.mergeCalls.push(pullRequest);
+    if (this.options.mergeFailsWith) throw this.options.mergeFailsWith;
+    return "MERGED";
+  }
+
+  async closePullRequest(pullRequest: PullRequest, note: string): Promise<void> {
+    this.closeCalls.push({ pullRequest, note });
+  }
+}
+
+export class FakeChatChannel implements ChatChannel {
+  readonly posts: ChatPost[] = [];
+
+  constructor(private readonly options: { name: string; failWith?: Error }) {}
+
+  async post(message: ChatPost): Promise<{ threadRef: string }> {
+    this.posts.push(message);
+    if (this.options.failWith) throw this.options.failWith;
+    return { threadRef: message.threadRef ?? `${this.options.name}-${this.posts.length}` };
+  }
+}
+
+export class FakeIncidentLog implements IncidentLog {
+  readonly created: Incident[] = [];
+  readonly escalated: Incident[] = [];
+  readonly postMortems: { incident: Incident; mttrMs: number }[] = [];
+
+  async createIncident(incident: Incident): Promise<{ pageId: string }> {
+    this.created.push(incident);
+    return { pageId: `fake-notion-${incident.incidentId}` };
+  }
+
+  async markEscalated(incident: Incident): Promise<void> {
+    this.escalated.push(incident);
+  }
+
+  async writePostMortem(incident: Incident, { mttrMs }: { mttrMs: number }): Promise<void> {
+    this.postMortems.push({ incident, mttrMs });
+  }
+}
+
+export class FakeMetrics implements Metrics {
+  readonly calls: Alert[] = [];
+
+  async errorRateSeries(alert: Alert): Promise<number[]> {
+    this.calls.push(alert);
+    return FAKE_ERROR_SERIES;
+  }
+}
+
+export interface FakePorts extends Ports {
+  fixer: FakeFixer;
+  sourceControl: FakeSourceControl;
+  chat: FakeChatChannel[];
+  incidentLog: FakeIncidentLog;
+  metrics: FakeMetrics;
+}
+
+export function createFakePorts(options: {
+  stepMs: number;
+  fixerFailsWith?: Error;
+  mergeFailsWith?: Error;
+  chatFailsWith?: Error;
+}): FakePorts {
+  return {
+    fixer: new FakeFixer({ stepMs: options.stepMs, failWith: options.fixerFailsWith }),
+    sourceControl: new FakeSourceControl({ mergeFailsWith: options.mergeFailsWith }),
+    chat: [new FakeChatChannel({ name: "fake-chat", failWith: options.chatFailsWith })],
+    incidentLog: new FakeIncidentLog(),
+    metrics: new FakeMetrics(),
+  };
+}

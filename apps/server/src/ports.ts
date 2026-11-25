@@ -1,0 +1,60 @@
+import type {
+  Diagnosis,
+  Incident,
+  ProgressStep,
+  PullRequest,
+  PullRequestStatus,
+} from "@oncall-hud/protocol";
+
+export type AlertLevel = "fatal" | "error" | "warning" | "info" | "debug";
+
+export interface Alert {
+  issueId: string;
+  service: string;
+  title: string;
+  culprit: string;
+  issueUrl: string;
+  level: AlertLevel;
+}
+
+export type OnProgress = (step: ProgressStep) => void;
+
+export interface Fixer {
+  diagnose(alert: Alert, onProgress: OnProgress): Promise<Diagnosis>;
+  tweak(incident: Incident, instruction: string, onProgress: OnProgress): Promise<Diagnosis>;
+}
+
+export interface SourceControl {
+  mergePullRequest(pullRequest: PullRequest): Promise<PullRequestStatus>;
+  closePullRequest(pullRequest: PullRequest, note: string): Promise<void>;
+}
+
+export type ChatTarget = "incidents" | "status";
+
+export interface ChatPost {
+  channel: ChatTarget;
+  text: string;
+  threadRef?: string;
+}
+
+export interface ChatChannel {
+  post(message: ChatPost): Promise<{ threadRef: string }>;
+}
+
+export interface IncidentLog {
+  createIncident(incident: Incident): Promise<{ pageId: string }>;
+  markEscalated(incident: Incident): Promise<void>;
+  writePostMortem(incident: Incident, details: { mttrMs: number }): Promise<void>;
+}
+
+export interface Metrics {
+  errorRateSeries(alert: Alert): Promise<number[]>;
+}
+
+export interface Ports {
+  fixer: Fixer;
+  sourceControl: SourceControl;
+  chat: ChatChannel[];
+  incidentLog: IncidentLog;
+  metrics: Metrics;
+}
