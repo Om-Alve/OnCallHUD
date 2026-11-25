@@ -40,7 +40,7 @@ describe("decideScreen", () => {
     expect(screenOf({ type: "INCIDENT_UPDATE", serverTime: 0, incident: ready })).toEqual({
       id: "cockpit",
       incident: ready,
-      menu: ["accept", "reject", "runbook"],
+      menu: ["accept", "voice", "reject", "runbook"],
       cursor: "accept",
     });
     expect(screenOf({ type: "INCIDENT_UPDATE", serverTime: 0, incident: tweaking })).toEqual({
@@ -70,7 +70,7 @@ describe("decideScreen", () => {
     });
   });
 
-  it("offers only ACCEPT and REJECT when no runbook matched", () => {
+  it("offers ACCEPT, VOICE and REJECT when no runbook matched", () => {
     expect(
       decideScreen(
         viewFor(initialView, {
@@ -82,7 +82,7 @@ describe("decideScreen", () => {
     ).toEqual({
       id: "cockpit",
       incident: readyWithoutRunbook,
-      menu: ["accept", "reject"],
+      menu: ["accept", "voice", "reject"],
       cursor: "accept",
     });
   });

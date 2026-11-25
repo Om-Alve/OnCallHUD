@@ -59,8 +59,8 @@ const CASES: { screen: string; view: View; texts: string[] }[] = [
       "42 err/m ▲ · 19:00–19:14",
       "Null cart.items in v2.14.3",
       "PR #412 · Tests 18/18 √\nGuard empty cart →\nreturn 400",
-      "     ACCEPT        ▶ REJECT             RUNBOOK",
-      "SCROLL move · TAP open · 2×TAP runbook           19:20   WS √",
+      "     ACCEPT             VOICE        ▶ REJECT             RUNBOOK",
+      "HOLD speak · TAP open · 2×TAP runbook              19:20   WS √",
     ],
   },
   {
@@ -215,22 +215,23 @@ const readyState = (
 describe("cockpit", () => {
   it("draws the cursor on each menu item without moving the others", () => {
     expect(
-      ["accept", "reject", "runbook"].map((cursor) =>
+      ["accept", "voice", "reject", "runbook"].map((cursor) =>
         textOf(readyState(ready, { open: "cockpit", cursor: cursor as "accept" }), "menu"),
       ),
     ).toEqual([
-      "▶ ACCEPT             REJECT             RUNBOOK",
-      "     ACCEPT        ▶ REJECT             RUNBOOK",
-      "     ACCEPT             REJECT        ▶ RUNBOOK",
+      "▶ ACCEPT             VOICE             REJECT             RUNBOOK",
+      "     ACCEPT        ▶ VOICE             REJECT             RUNBOOK",
+      "     ACCEPT             VOICE        ▶ REJECT             RUNBOOK",
+      "     ACCEPT             VOICE             REJECT        ▶ RUNBOOK",
     ]);
   });
 
-  it("offers two items and no runbook hint when no runbook matched", () => {
+  it("offers three items and no runbook hint when no runbook matched", () => {
     const { matchedRunbook: _r, ...diagnosis } = DIAGNOSIS;
     const state = readyState({ ...ready, diagnosis });
-    expect(textOf(state, "menu")).toBe("▶ ACCEPT             REJECT");
+    expect(textOf(state, "menu")).toBe("▶ ACCEPT             VOICE             REJECT");
     expect(textOf(state, "hint")).toBe(
-      "SCROLL move · TAP open                                        19:20   WS √",
+      "HOLD speak · SCROLL move · TAP open                 19:20   WS √",
     );
   });
 
@@ -445,6 +446,19 @@ describe("every page", () => {
       { open: "runbook", cursor: "runbook", step: 3 },
     ),
     { ...readyState(), error: "e".repeat(2000) },
+    readyState(
+      { ...ready, service: "s".repeat(300) },
+      {
+        open: "voice",
+        cursor: "voice",
+        voice: { kind: "recording", since: NOW - 9000, level: 3 },
+      },
+    ),
+    readyState(ready, {
+      open: "voice",
+      cursor: "voice",
+      voice: { kind: "sending", since: NOW, heldMs: 1e9 },
+    }),
     stateWith(
       { phase: "failed", incident: { ...failed, reason: "why ".repeat(400) }, nav: null },
       NOW,
@@ -519,5 +533,100 @@ describe("undo countdown against the server clock", () => {
     ).state;
     expect(textOf(state, "headline")).toBe("Merging PR #412 in 3…");
     expect(nextTickIn(state)).toBe(100);
+  });
+});
+
+describe("voice screen", () => {
+  const voice = (v: Extract<View, { phase: "ready" }>["nav"] & { open: "voice" }, now = NOW) =>
+    stateWith({ phase: "ready", incident: ready, nav: v }, now);
+
+  it("asks the wearer to hold and speak when opened from the menu", () => {
+    const page = render(voice({ open: "voice", cursor: "voice", voice: { kind: "idle" } }));
+    expect(page.screen).toBe("voice");
+    expect(textContents(page)).toEqual([
+      "VOICE TWEAK · PR #412 · checkout-api",
+      " ",
+      "",
+      "○ Hold the ring and say the change",
+      "Mic",
+      "▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁",
+      'e.g. "Also log a warning before returning 400"\nFix now: Guard empty cart → return 400',
+      "HOLD speak · RELEASE send · 2×TAP back            19:20   WS √",
+    ]);
+  });
+
+  it("shows the elapsed time and the input level while recording", () => {
+    const page = render(
+      voice(
+        { open: "voice", cursor: "accept", voice: { kind: "recording", since: NOW, level: 0.62 } },
+        NOW + 1400,
+      ),
+    );
+    expect(textContents(page)).toEqual([
+      "VOICE TWEAK · PR #412 · checkout-api",
+      " ",
+      "",
+      "● Listening… 1.4 s of 10.0 s",
+      "Mic",
+      "████████████▁▁▁▁▁▁▁▁",
+      "Release the ring to send it to Claude\nFix now: Guard empty cart → return 400",
+      "RELEASE send · 2×TAP cancel                                19:20   WS √",
+    ]);
+  });
+
+  it("says the audio is on its way while sending", () => {
+    const page = render(
+      voice({
+        open: "voice",
+        cursor: "accept",
+        voice: { kind: "sending", since: NOW, heldMs: 1500 },
+      }),
+    );
+    expect(textContents(page)).toEqual([
+      "VOICE TWEAK · PR #412 · checkout-api",
+      " ",
+      "",
+      "▶ Sending 1.5 s of audio…",
+      "",
+      "",
+      "Claude revises PR #412 once the words come back\nFix now: Guard empty cart → return 400",
+      "Waiting for the transcript · 2×TAP back                 19:20   WS √",
+    ]);
+  });
+
+  it("keeps one layout for idle, recording and sending", () => {
+    const layout = (state: AppState) =>
+      render(state).containers.map((c) => [c.kind, c.id, c.name, c.x, c.y, c.width, c.height]);
+    const idle = layout(voice({ open: "voice", cursor: "voice", voice: { kind: "idle" } }));
+    expect(
+      layout(
+        voice({
+          open: "voice",
+          cursor: "voice",
+          voice: { kind: "recording", since: NOW, level: 1 },
+        }),
+      ),
+    ).toEqual(idle);
+    expect(
+      layout(
+        voice({
+          open: "voice",
+          cursor: "voice",
+          voice: { kind: "sending", since: NOW, heldMs: 900 },
+        }),
+      ),
+    ).toEqual(idle);
+  });
+
+  it("puts a voice hint on the cockpit, bright, without changing its layout", () => {
+    const state = readyState(ready, {
+      open: "cockpit",
+      cursor: "voice",
+      hint: "Too short · hold the ring while you speak",
+    });
+    expect(textOf(state, "hint")).toBe(
+      "Too short · hold the ring while you speak              19:20   WS √",
+    );
+    expect(brightnessOf(state, "hint")).toBe(4);
   });
 });

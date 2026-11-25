@@ -3,7 +3,7 @@ import type { IncidentIn, MatchedRunbook, Phase, ServerMessage } from "@oncall-h
 export type StandbySnapshot = Extract<ServerMessage, { type: "STANDBY" }>;
 export type Snapshot = Extract<ServerMessage, { type: "STANDBY" | "INCIDENT_UPDATE" }>;
 
-export type MenuItem = "accept" | "reject" | "runbook";
+export type MenuItem = "accept" | "voice" | "reject" | "runbook";
 
 export type Hold =
   | { kind: "idle" }
@@ -11,9 +11,20 @@ export type Hold =
   | { kind: "released_early" }
   | { kind: "sent" };
 
-/** The cockpit's cursor survives every sub-screen, so closing one lands where the wearer left it. */
+/**
+ * Voice input on the voice screen. The microphone is open exactly while the state is "recording";
+ * "sending" waits for the server to answer with the tweaking snapshot or an ERROR.
+ */
+export type Voice =
+  | { kind: "idle" }
+  | { kind: "recording"; since: number; level: number }
+  | { kind: "sending"; since: number; heldMs: number };
+
+/** The cockpit's cursor survives every sub-screen, so closing one lands where the wearer left it.
+ * `hint` says what just happened on a sub-screen (a voice slip, no answer) until the next input. */
 export type ReadyNav =
-  | { open: "cockpit"; cursor: MenuItem }
+  | { open: "cockpit"; cursor: MenuItem; hint?: string }
+  | { open: "voice"; cursor: MenuItem; voice: Voice }
   | { open: "accept"; cursor: MenuItem; hold: Hold }
   | { open: "reject"; cursor: MenuItem; sent: boolean }
   | { open: "runbook"; cursor: MenuItem; step: number };
@@ -47,8 +58,8 @@ export type ViewOf<P extends Phase> = Extract<IncidentView, { phase: P }>;
 
 export function menuFor(incident: IncidentIn<"ready">): MenuItem[] {
   return incident.diagnosis.matchedRunbook === undefined
-    ? ["accept", "reject"]
-    : ["accept", "reject", "runbook"];
+    ? ["accept", "voice", "reject"]
+    : ["accept", "voice", "reject", "runbook"];
 }
 
 function clampCursor(cursor: MenuItem, incident: IncidentIn<"ready">): MenuItem {
@@ -105,7 +116,14 @@ export const initialView: View = { phase: "standby", standby: null };
 export type Screen =
   | { id: "standby"; standby: StandbySnapshot | null }
   | { id: "diagnosing"; incident: IncidentIn<"triaging"> }
-  | { id: "cockpit"; incident: IncidentIn<"ready">; menu: MenuItem[]; cursor: MenuItem }
+  | {
+      id: "cockpit";
+      incident: IncidentIn<"ready">;
+      menu: MenuItem[];
+      cursor: MenuItem;
+      hint?: string;
+    }
+  | { id: "voice"; incident: IncidentIn<"ready">; voice: Voice }
   | { id: "accept_confirm"; incident: IncidentIn<"ready">; hold: Hold }
   | { id: "reject_confirm"; incident: IncidentIn<"ready">; sent: boolean }
   | { id: "runbook"; incident: IncidentIn<"ready">; runbook: MatchedRunbook; step: number }
@@ -120,8 +138,17 @@ export type ScreenId = Screen["id"];
 
 function readyScreen(incident: IncidentIn<"ready">, nav: ReadyNav): Screen {
   switch (nav.open) {
-    case "cockpit":
-      return { id: "cockpit", incident, menu: menuFor(incident), cursor: nav.cursor };
+    case "cockpit": {
+      const screen = {
+        id: "cockpit" as const,
+        incident,
+        menu: menuFor(incident),
+        cursor: nav.cursor,
+      };
+      return nav.hint === undefined ? screen : { ...screen, hint: nav.hint };
+    }
+    case "voice":
+      return { id: "voice", incident, voice: nav.voice };
     case "accept":
       return { id: "accept_confirm", incident, hold: nav.hold };
     case "reject":
@@ -158,4 +185,9 @@ export function decideScreen(view: View): Screen {
     case "failed":
       return { id: "failed", incident: view.incident };
   }
+}
+
+/** The microphone must be open in this view and only in this view. */
+export function micOpen(view: View): boolean {
+  return view.phase === "ready" && view.nav.open === "voice" && view.nav.voice.kind === "recording";
 }

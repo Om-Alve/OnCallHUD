@@ -13,6 +13,7 @@ import {
 } from "./outcome";
 import { renderAcceptConfirm, renderRejectConfirm, renderRunbook } from "./ready";
 import { renderStandby } from "./standby";
+import { renderVoice } from "./voice";
 
 type Renderers = { [I in ScreenId]: (state: AppState, screen: Extract<Screen, { id: I }>) => Page };
 
@@ -20,7 +21,8 @@ type Renderers = { [I in ScreenId]: (state: AppState, screen: Extract<Screen, { 
 const renderers: Renderers = {
   standby: (state, s) => renderStandby(state, s.standby),
   diagnosing: (state, s) => renderDiagnosing(state, s.incident),
-  cockpit: (state, s) => renderCockpit(state, s.incident, s.menu, s.cursor),
+  cockpit: (state, s) => renderCockpit(state, s.incident, s.menu, s.cursor, s.hint),
+  voice: (state, s) => renderVoice(state, s.incident, s.voice),
   accept_confirm: (state, s) => renderAcceptConfirm(state, s.incident, s.hold),
   reject_confirm: (state, s) => renderRejectConfirm(state, s.incident, s.sent),
   runbook: (state, s) => renderRunbook(state, s.runbook, s.step),

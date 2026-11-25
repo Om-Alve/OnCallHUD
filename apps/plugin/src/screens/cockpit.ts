@@ -17,6 +17,7 @@ export const SERIES_STEP_MS = 60_000;
 
 const LABELS: Record<MenuItem, string> = {
   accept: "ACCEPT",
+  voice: "VOICE",
   reject: "REJECT",
   runbook: "RUNBOOK",
 };
@@ -63,10 +64,13 @@ function sparkline(series: number[]): Uint8Array {
   return sparkCache.pixels;
 }
 
-function cockpitHint(incident: IncidentIn<"ready">, menu: MenuItem[]): Hint {
+function cockpitHint(incident: IncidentIn<"ready">, menu: MenuItem[], hint?: string): Hint {
+  if (hint !== undefined) return loudHint(hint);
   if (incident.notice !== undefined) return loudHint(`▲ ${incident.notice}`);
   return quietHint(
-    menu.includes("runbook") ? "SCROLL move · TAP open · 2×TAP runbook" : "SCROLL move · TAP open",
+    menu.includes("runbook")
+      ? "HOLD speak · TAP open · 2×TAP runbook"
+      : "HOLD speak · SCROLL move · TAP open",
   );
 }
 
@@ -77,6 +81,7 @@ export function renderCockpit(
   incident: IncidentIn<"ready">,
   menu: MenuItem[],
   cursor: MenuItem,
+  hint?: string,
 ): Page {
   const { diagnosis } = incident;
   const cause = wrapBalanced(glassText(diagnosis.rootCauseOneLiner), PANEL_TEXT_PX, 2);
@@ -85,7 +90,7 @@ export function renderCockpit(
     "cockpit",
     state,
     `[${incident.severity}] ${incident.service} · ${incident.incidentId}`,
-    cockpitHint(incident, menu),
+    cockpitHint(incident, menu, hint),
     [
       {
         kind: "image",

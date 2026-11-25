@@ -37,13 +37,25 @@ export type LifecycleEvent =
   | { type: "foreground_exit" }
   | { type: "exit" };
 
-export type AppEvent = InputEvent | SocketEvent | LifecycleEvent | { type: "tick" };
+/** What the voice screen needs from one microphone chunk; the PCM itself stays in the shell. */
+export type AudioLevelEvent = { type: "audio_level"; level: number };
+
+export type AppEvent =
+  | InputEvent
+  | SocketEvent
+  | LifecycleEvent
+  | AudioLevelEvent
+  | { type: "tick" };
 
 export type Effect =
   | { type: "send"; message: ClientMessage }
   | { type: "exit" }
   | { type: "hydrate" }
-  | { type: "disconnect" };
+  | { type: "disconnect" }
+  | { type: "mic_start" }
+  | { type: "mic_stop" }
+  /** Sends the recording the shell holds since the last mic_start as a VOICE_TWEAK. */
+  | { type: "send_voice"; incidentId: string };
 
 export interface Step {
   state: AppState;

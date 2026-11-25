@@ -18,7 +18,7 @@ import {
   undoWindow,
   update,
 } from "./test-fixtures";
-import type { ReadyNav, View } from "./view";
+import { micOpen, type ReadyNav, type View, type Voice } from "./view";
 
 const T0 = at(19, 20);
 const SYNC: Effect = { type: "send", message: { type: "SYNC" } };
@@ -58,10 +58,12 @@ describe("cockpit input", () => {
   it("moves the cursor down and up and clamps at both ends", () => {
     const down = (s: AppState) => reduce(s, { type: "scroll_down" }, T0).state.view;
     const up = (s: AppState) => reduce(s, { type: "scroll_up" }, T0).state.view;
-    expect(down(cockpit("accept"))).toEqual(cockpit("reject").view);
+    expect(down(cockpit("accept"))).toEqual(cockpit("voice").view);
+    expect(down(cockpit("voice"))).toEqual(cockpit("reject").view);
     expect(down(cockpit("reject"))).toEqual(cockpit("runbook").view);
     expect(down(cockpit("runbook"))).toEqual(cockpit("runbook").view);
-    expect(up(cockpit("reject"))).toEqual(cockpit("accept").view);
+    expect(up(cockpit("reject"))).toEqual(cockpit("voice").view);
+    expect(up(cockpit("voice"))).toEqual(cockpit("accept").view);
     expect(up(cockpit("accept"))).toEqual(cockpit("accept").view);
   });
 
@@ -102,14 +104,9 @@ describe("cockpit input", () => {
     expect(reduce(state, { type: "double_tap" }, T0)).toEqual({ state, effects: [] });
   });
 
-  it("ignores a hold", () => {
-    expect(
-      run(cockpit(), [
-        [{ type: "hold_start" }, T0],
-        [{ type: "tick" }, T0 + 2500],
-      ]),
-    ).toEqual({
-      state: { ...cockpit(), now: T0 + 2500 },
+  it("opens the voice screen idle on tap at VOICE, with the microphone still closed", () => {
+    expect(reduce(cockpit("voice"), { type: "tap" }, T0)).toEqual({
+      state: readyView({ open: "voice", cursor: "voice", voice: { kind: "idle" } }),
       effects: [],
     });
   });
@@ -158,15 +155,15 @@ describe("accept confirm", () => {
     expect(step.effects).toEqual([]);
   });
 
-  it("does not count a hold that started on the cockpit", () => {
+  it("never counts a hold that started on the cockpit: that hold is voice", () => {
     const step = run(cockpit(), [
       [{ type: "hold_start" }, T0],
-      [{ type: "tap" }, T0 + 100],
-      [{ type: "tick" }, T0 + 2100],
+      [{ type: "tick" }, T0 + 2000],
+      [{ type: "hold_end" }, T0 + 2500],
       [{ type: "tick" }, T0 + 3000],
     ]);
-    expect(step.effects).toEqual([]);
-    expect(step.state.view).toEqual(acceptConfirm().view);
+    expect(step.effects.map((e) => e.type)).toEqual(["mic_start", "mic_stop", "send_voice"]);
+    expect(step.effects).not.toContainEqual(ACCEPT);
   });
 
   it("starts a new hold after an early release", () => {
@@ -425,5 +422,196 @@ describe("nextTickIn", () => {
     expect(nextTickIn(undo(undoWindow.undoDeadline - 3000))).toBe(100);
     expect(nextTickIn(undo(undoWindow.undoDeadline - 30))).toBe(30);
     expect(nextTickIn(undo(undoWindow.undoDeadline))).toBe(57_000);
+  });
+});
+
+describe("voice tweak", () => {
+  const MIC_START: Effect = { type: "mic_start" };
+  const MIC_STOP: Effect = { type: "mic_stop" };
+  const SEND_VOICE: Effect = { type: "send_voice", incidentId: "INC-204" };
+  const voiceView = (voice: Voice, cursor: ReadyNav["cursor"] = "accept") =>
+    readyView({ open: "voice", cursor, voice });
+  const recording = (since = T0, level = 0) => voiceView({ kind: "recording", since, level });
+  const back = (hint: string, cursor: ReadyNav["cursor"] = "accept") =>
+    readyView({ open: "cockpit", cursor, hint }).view;
+
+  it("starts recording at once on a hold on the cockpit and shows the voice screen", () => {
+    const step = reduce(cockpit(), { type: "hold_start" }, T0);
+    expect(step.effects).toEqual([MIC_START]);
+    expect(step.state.view).toEqual(recording().view);
+  });
+
+  it("stops and sends exactly once when released after 1.2 s", () => {
+    const step = run(cockpit(), [
+      [{ type: "hold_start" }, T0],
+      [{ type: "audio_level", level: 0.6 }, T0 + 100],
+      [{ type: "tick" }, T0 + 1100],
+      [{ type: "hold_end" }, T0 + 1200],
+      [{ type: "tick" }, T0 + 1300],
+      [{ type: "hold_end" }, T0 + 1400],
+      [{ type: "tap" }, T0 + 1500],
+    ]);
+    expect(step.effects).toEqual([MIC_START, MIC_STOP, SEND_VOICE]);
+    expect(step.state.view).toEqual(
+      voiceView({ kind: "sending", since: T0 + 1200, heldMs: 1200 }).view,
+    );
+  });
+
+  it("treats a release after 0.3 s as a slip: stops, sends nothing, says so on the cockpit", () => {
+    const step = run(cockpit(), [
+      [{ type: "hold_start" }, T0],
+      [{ type: "hold_end" }, T0 + 300],
+    ]);
+    expect(step.effects).toEqual([MIC_START, MIC_STOP]);
+    expect(step.state.view).toEqual(back("Too short · hold the ring while you speak"));
+  });
+
+  it("stops by itself at 10 s and sends once; the later release sends nothing", () => {
+    const step = run(cockpit(), [
+      [{ type: "hold_start" }, T0],
+      [{ type: "tick" }, T0 + 9_999],
+      [{ type: "tick" }, T0 + 10_000],
+      [{ type: "hold_end" }, T0 + 12_000],
+    ]);
+    expect(step.effects).toEqual([MIC_START, MIC_STOP, SEND_VOICE]);
+    expect(step.state.view).toEqual(
+      voiceView({ kind: "sending", since: T0 + 10_000, heldMs: 10_000 }).view,
+    );
+  });
+
+  it("stops without sending when a snapshot for another phase arrives while recording", () => {
+    const step = run(cockpit(), [
+      [{ type: "hold_start" }, T0],
+      [{ type: "socket_message", message: update(undoWindow) }, T0 + 800],
+      [{ type: "hold_end" }, T0 + 1500],
+    ]);
+    expect(step.effects).toEqual([MIC_START, MIC_STOP]);
+    expect(step.state.view.phase).toBe("undo_window");
+  });
+
+  it("keeps recording through a newer snapshot of the same ready incident", () => {
+    const step = run(cockpit(), [
+      [{ type: "hold_start" }, T0],
+      [
+        { type: "socket_message", message: update({ ...ready, errorRateSeries: [1, 2] }) },
+        T0 + 500,
+      ],
+      [{ type: "hold_end" }, T0 + 1500],
+    ]);
+    expect(step.effects).toEqual([MIC_START, MIC_STOP, SEND_VOICE]);
+  });
+
+  it("stops without sending when the socket drops while recording", () => {
+    const step = run(cockpit(), [
+      [{ type: "hold_start" }, T0],
+      [{ type: "socket_closed" }, T0 + 700],
+      [{ type: "hold_end" }, T0 + 1500],
+    ]);
+    expect(step.effects).toEqual([MIC_START, MIC_STOP]);
+    expect(step.state.view).toEqual(back("Connection lost · nothing sent"));
+  });
+
+  it("stops on exit and on a cancelling double tap", () => {
+    expect(reduce(recording(), { type: "exit" }, T0 + 500).effects).toEqual([
+      MIC_STOP,
+      { type: "disconnect" },
+    ]);
+    const cancelled = reduce(recording(), { type: "double_tap" }, T0 + 900);
+    expect(cancelled.effects).toEqual([MIC_STOP]);
+    expect(cancelled.state.view).toEqual(back("Voice tweak cancelled · nothing sent"));
+  });
+
+  it("never leaves the microphone open after the voice screen, whatever the path", () => {
+    const paths: [AppEvent, number][][] = [
+      [[{ type: "hold_end" }, T0 + 1200]],
+      [[{ type: "hold_end" }, T0 + 100]],
+      [[{ type: "tap" }, T0 + 1200]],
+      [[{ type: "double_tap" }, T0 + 1200]],
+      [[{ type: "tick" }, T0 + 10_000]],
+      [[{ type: "socket_message", message: update(tweaking) }, T0 + 600]],
+      [[{ type: "socket_message", message: standby }, T0 + 600]],
+      [[{ type: "socket_closed" }, T0 + 600]],
+      [[{ type: "exit" }, T0 + 600]],
+    ];
+    for (const events of paths) {
+      const step = run(recording(), events);
+      expect(step.effects.filter((e) => e.type === "mic_stop")).toHaveLength(1);
+      expect(step.effects.filter((e) => e.type === "mic_start")).toHaveLength(0);
+      expect(micOpen(step.state.view)).toBe(false);
+    }
+  });
+
+  it("puts the input level on the screen only while recording", () => {
+    expect(reduce(recording(), { type: "audio_level", level: 0.42 }, T0 + 100).state.view).toEqual(
+      recording(T0, 0.42).view,
+    );
+    const idle = voiceView({ kind: "idle" }, "voice");
+    expect(reduce(idle, { type: "audio_level", level: 0.42 }, T0).state).toEqual(idle);
+  });
+
+  it("records from the idle voice screen and goes back on double tap", () => {
+    const idle = voiceView({ kind: "idle" }, "voice");
+    const step = run(idle, [
+      [{ type: "hold_start" }, T0],
+      [{ type: "hold_end" }, T0 + 1500],
+    ]);
+    expect(step.effects).toEqual([MIC_START, MIC_STOP, SEND_VOICE]);
+    expect(reduce(idle, { type: "double_tap" }, T0).state).toEqual(cockpit("voice"));
+  });
+
+  it("returns to the cockpit with a hint when no answer comes within 8 s", () => {
+    const sending = voiceView({ kind: "sending", since: T0, heldMs: 1500 });
+    expect(reduce(sending, { type: "tick" }, T0 + 7_999).state.view).toEqual(sending.view);
+    const step = reduce(sending, { type: "tick" }, T0 + 8_000);
+    expect(step.effects).toEqual([]);
+    expect(step.state.view).toEqual(back("No answer from the server · hold and speak again"));
+  });
+
+  it("shows the server's ERROR on the cockpit when the words were not caught", () => {
+    const sending = voiceView({ kind: "sending", since: T0, heldMs: 1500 });
+    const error: ServerMessage = {
+      type: "ERROR",
+      code: "not_understood",
+      message: "Didn't catch that. Hold and speak again.",
+    };
+    const step = reduce(sending, { type: "socket_message", message: error }, T0 + 900);
+    expect(step.state.view).toEqual(cockpit().view);
+    expect(step.state.error).toBe("Didn't catch that. Hold and speak again.");
+  });
+
+  it("goes to the revising screen when the tweaking snapshot arrives", () => {
+    const sending = voiceView({ kind: "sending", since: T0, heldMs: 1500 });
+    const step = reduce(sending, { type: "socket_message", message: update(tweaking) }, T0 + 900);
+    expect(step.state.view.phase).toBe("tweaking");
+    expect(step.effects).toEqual([]);
+  });
+
+  it("clears the cockpit hint on the next input", () => {
+    const hinted = readyView({ open: "cockpit", cursor: "accept", hint: "Too short" });
+    expect(reduce(hinted, { type: "scroll_down" }, T0).state.view).toEqual(cockpit("voice").view);
+  });
+
+  it("leaves the accept-confirm hold alone: its hold is the 2 s accept, never voice", () => {
+    const step = run(acceptConfirm(), [
+      [{ type: "hold_start" }, T0],
+      [{ type: "audio_level", level: 0.5 }, T0 + 100],
+      [{ type: "tick" }, T0 + 2000],
+      [{ type: "hold_end" }, T0 + 2300],
+      [{ type: "tick" }, T0 + 12_000],
+    ]);
+    expect(step.effects).toEqual([ACCEPT]);
+    const early = run(acceptConfirm(), [
+      [{ type: "hold_start" }, T0],
+      [{ type: "hold_end" }, T0 + 1200],
+    ]);
+    expect(early.effects).toEqual([]);
+    expect(early.state.view).toEqual(acceptConfirm({ kind: "released_early" }).view);
+  });
+
+  it("ticks every 100 ms while recording, exactly at the 10 s stop, and at the 8 s timeout", () => {
+    expect(nextTickIn({ ...recording(), now: T0 + 1000 })).toBe(100);
+    expect(nextTickIn({ ...recording(), now: T0 + 9_950 })).toBe(50);
+    const sending = voiceView({ kind: "sending", since: T0, heldMs: 1500 });
+    expect(nextTickIn({ ...sending, now: T0 + 1000 })).toBe(7000);
   });
 });

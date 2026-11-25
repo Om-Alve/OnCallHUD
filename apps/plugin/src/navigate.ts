@@ -1,6 +1,7 @@
 import { HOLD_TO_ACCEPT_MS, type Phase } from "@oncall-hud/protocol";
 import type { Effect, InputEvent } from "./state";
 import { menuFor, type ReadyNav, type View, type ViewOf } from "./view";
+import { startRecording, toCockpit, voiceInput } from "./voice";
 
 export interface Nav {
   view: View;
@@ -21,7 +22,11 @@ function withNav(view: ViewOf<"ready">, nav: ReadyNav): View {
   return { ...view, nav };
 }
 
-function cockpitInput(view: ViewOf<"ready">, event: InputEvent): Nav {
+function cockpitInput(shown: ViewOf<"ready">, event: InputEvent, now: number): Nav {
+  // The release of a hold that ended elsewhere (a slip, a dropped socket) is not new input.
+  if (event.type === "hold_end") return stay(shown);
+  // Any other input answers the hint a voice attempt left on the cockpit.
+  const view = toCockpit(shown) as ViewOf<"ready">;
   const { cursor } = view.nav;
   const hasRunbook = view.incident.diagnosis.matchedRunbook !== undefined;
   switch (event.type) {
@@ -34,12 +39,15 @@ function cockpitInput(view: ViewOf<"ready">, event: InputEvent): Nav {
         return stay(withNav(view, { open: "accept", cursor, hold: { kind: "idle" } }));
       }
       if (cursor === "reject") return stay(withNav(view, { open: "reject", cursor, sent: false }));
+      if (cursor === "voice") {
+        return stay(withNav(view, { open: "voice", cursor, voice: { kind: "idle" } }));
+      }
       return stay(hasRunbook ? withNav(view, { open: "runbook", cursor, step: 0 }) : view);
     case "double_tap":
       return stay(hasRunbook ? withNav(view, { open: "runbook", cursor, step: 0 }) : view);
     case "hold_start":
-    case "hold_end":
-      return stay(view);
+      // Hold-to-speak: the cockpit's hold is voice; the 2-second accept hold lives on the confirm.
+      return stay(startRecording(view, now));
   }
 }
 
@@ -49,7 +57,9 @@ function readyInput(view: ViewOf<"ready">, event: InputEvent, now: number): Nav 
   const id = view.incident.incidentId;
   switch (nav.open) {
     case "cockpit":
-      return cockpitInput(view, event);
+      return cockpitInput(view, event, now);
+    case "voice":
+      return voiceInput(view, nav.voice, event, now);
     case "accept":
       switch (event.type) {
         case "hold_start":
@@ -177,6 +187,8 @@ export function afterServerError(view: View): View {
         return withNav(view, { ...nav, hold: { kind: "idle" } });
       }
       if (nav.open === "reject" && nav.sent) return withNav(view, { ...nav, sent: false });
+      // The ERROR itself ("Didn't catch that…") is what the cockpit then shows.
+      if (nav.open === "voice" && nav.voice.kind === "sending") return toCockpit(view);
       return view;
     }
     case "undo_window":

@@ -1,5 +1,6 @@
-import { waitForEvenAppBridge } from "@evenrealities/even_hub_sdk";
-import { parseServerMessage } from "@oncall-hud/protocol";
+import { AudioInputSource, waitForEvenAppBridge } from "@evenrealities/even_hub_sdk";
+import { parseServerMessage, VOICE_MAX_PCM_BYTES, VOICE_SAMPLE_RATE } from "@oncall-hud/protocol";
+import { joinPcm, pcmBytes, pcmLevel, toBase64 } from "./audio";
 import { parseConfig } from "./config";
 import { GlassDriver } from "./glass";
 import { toAppEvent } from "./input";
@@ -57,6 +58,46 @@ async function main(): Promise<void> {
     }
   };
 
+  // The recording lives here, outside the reducer: chunks while the microphone is open, then the
+  // finished recording until send_voice takes it.
+  let chunks: Uint8Array[] | null = null;
+  let recorded: Uint8Array | null = null;
+
+  const openMic = (): void => {
+    chunks = [];
+    recorded = null;
+    bridge.audioControl(true, AudioInputSource.Glasses).then(
+      (ok) => {
+        if (!ok) console.warn("[voice] the glasses microphone did not open");
+      },
+      (error) => console.warn(`[voice] audioControl(true) threw: ${String(error)}`),
+    );
+  };
+
+  const closeMic = (): void => {
+    if (chunks === null) return;
+    recorded = joinPcm(chunks, VOICE_MAX_PCM_BYTES);
+    chunks = null;
+    bridge.audioControl(false).catch((error) => {
+      console.warn(`[voice] audioControl(false) threw: ${String(error)}`);
+    });
+  };
+
+  const sendVoice = (incidentId: string): void => {
+    const pcm = recorded;
+    recorded = null;
+    if (pcm === null) return;
+    if (import.meta.env.DEV) {
+      console.log(`[voice] ${JSON.stringify({ bytes: pcm.length, ms: pcm.length / 32 })}`);
+    }
+    socket.send({
+      type: "VOICE_TWEAK",
+      incidentId,
+      sampleRate: VOICE_SAMPLE_RATE,
+      pcmBase64: toBase64(pcm),
+    });
+  };
+
   function run(effect: Effect): void {
     if (import.meta.env.DEV) console.log(`[effect] ${JSON.stringify(effect)}`);
     switch (effect.type) {
@@ -70,15 +111,36 @@ async function main(): Promise<void> {
         void hydrate();
         break;
       case "disconnect":
+        closeMic();
         socket.close();
+        break;
+      case "mic_start":
+        openMic();
+        break;
+      case "mic_stop":
+        closeMic();
+        break;
+      case "send_voice":
+        sendVoice(effect.incidentId);
         break;
     }
   }
 
   bridge.onEvenHubEvent((payload) => {
+    if (payload.audioEvent !== undefined) {
+      const pcm = pcmBytes(payload.audioEvent.audioPcm);
+      // Chunks that arrive after the stop (the host flushes its buffer) are not part of the take.
+      if (pcm === null || chunks === null) return;
+      chunks.push(pcm);
+      dispatch({ type: "audio_level", level: pcmLevel(pcm) });
+      return;
+    }
     const event = toAppEvent(payload);
     if (event !== null) dispatch(event);
   });
+  // The page can go away without an exit event (the simulator sends none); never leave the
+  // microphone open behind it.
+  window.addEventListener("pagehide", closeMic);
 
   glass.submit(render(state));
   scheduleTick();
