@@ -135,3 +135,13 @@ Advance widths in px, measured by drawing each character 20 times (`src/text.ts`
 
 - `apps/server` runs from source with its own `tsx` in a process group, with only `PATH`, `HOME`, `PORT`, `SENTRY_WEBHOOK_SECRET` and `FAKE_AGENT_STEP_MS` in its environment, so every adapter is fake. `tsx` starts the server as a child process: stopping only the parent leaves port 8796 held, so the rig kills the group.
 - The fake metrics adapter delivers the error series while the incident is still triaging, so the diagnosing screen already shows `42 err/m ▲`.
+
+## P11 findings (voice, 2026-11-25)
+
+From `sim:screens` section 11, `sim:e2e` and a throwaway recording probe on simulator 0.9.5.
+
+- `audioControl(true, AudioInputSource.Glasses)` after the startup page exists delivers `audioEvent.audioPcm` as 3200 bytes (100 ms) per event; the bridge log shows it arriving as a JSON number array, which the SDK turns into a `Uint8Array`.
+- The first chunk arrives about 200 ms after `audioControl(true)`: a 1.50 s hold produced 1.30 s of PCM on every run. Hardware latency is unknown ☆.
+- The simulator records from `--aid <device>` or the system default (`--list-audio-input-devices`). A Bluetooth headset as the default delivered room noise (about -64 dBFS) on one run and all-zero PCM on the next, then disappeared from the list. The MacBook's built-in microphone delivered all-zero PCM throughout, which is what macOS gives with the lid closed. The rig passes `--aid coreaudio:BuiltInMicrophoneDevice` when it is listed, `SIM_AUDIO_DEVICE` overrides that, and `sim:screens` warns on silent audio instead of failing, since the recording path is what it checks.
+- No microphone permission dialog appeared on this machine.
+- The level meter maps -70 dBFS to empty and 0 dBFS to full, so a quiet room shows one or two cells and speech fills more than half.
