@@ -10,6 +10,7 @@ import {
   FakeRunbooks,
   FakeSourceControl,
 } from "./fakes";
+import { createClaudeFixer } from "./fixer";
 import { GitHubSourceControl } from "./github";
 import type { Logger } from "./incident-service";
 import { notionAdapters } from "./notion";
@@ -28,8 +29,14 @@ interface Chosen<T> {
   port: T;
 }
 
-function fixer(config: Config, _log: Logger): Chosen<Fixer> {
-  return { adapter: "fake", port: new FakeFixer({ stepMs: config.fakeAgentStepMs }) };
+function fixer(config: Config, log: Logger, runbooks: Runbooks): Chosen<Fixer> {
+  if (!config.anthropic || !config.github) {
+    return { adapter: "fake", port: new FakeFixer({ stepMs: config.fakeAgentStepMs }) };
+  }
+  return {
+    adapter: "claude",
+    port: createClaudeFixer(config.anthropic, config.github, runbooks, log),
+  };
 }
 
 function sourceControl(config: Config, _log: Logger): Chosen<SourceControl> {
@@ -57,12 +64,13 @@ function metrics(_config: Config, _log: Logger): Chosen<Metrics> {
 
 /** Builds every port and logs one line naming the adapter each one uses. */
 export function buildPorts(config: Config, log: Logger): Ports {
+  const chosenRunbooks = runbooks(config, log);
   const chosen = {
-    fixer: fixer(config, log),
+    fixer: fixer(config, log, chosenRunbooks.port),
     sourceControl: sourceControl(config, log),
     chat: chat(config, log),
     incidentLog: incidentLog(config, log),
-    runbooks: runbooks(config, log),
+    runbooks: chosenRunbooks,
     metrics: metrics(config, log),
   };
   const summary = Object.entries(chosen)

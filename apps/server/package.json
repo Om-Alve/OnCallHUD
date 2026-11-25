@@ -10,6 +10,7 @@
     "notion:setup": "tsx --env-file-if-exists=../../.env scripts/notion-setup.ts",
     "notion:smoke": "tsx --env-file-if-exists=../../.env scripts/notion-smoke.ts",
     "demo:reset": "tsx --env-file-if-exists=../../.env scripts/demo-reset.ts",
+    "live-fix": "tsx --env-file-if-exists=../../.env scripts/live-fix.ts",
     "typecheck": "tsc --noEmit -p ."
   },
   "dependencies": {

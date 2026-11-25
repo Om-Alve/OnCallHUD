@@ -1,0 +1,280 @@
+import type { Incident, ProgressStep } from "@oncall-hud/protocol";
+import { afterEach, describe, expect, it } from "vitest";
+import { buildPorts } from "../compose";
+import { loadConfig } from "../config";
+import { FakeFixer, FakeRunbooks } from "../fakes";
+import type { Alert } from "../ports";
+import { ClaudeFixer, type PullRequestOpener } from "./claude-fixer";
+import { bareRepo, call, demoBareRepo, git, ScriptedModel, TINY_REPO } from "./testing";
+
+const OFFLINE_INSTALL = ["ci", "--offline", "--ignore-scripts", "--no-audit", "--no-fund"];
+
+const ALERT: Alert = {
+  issueId: "7867363950",
+  service: "checkout-api",
+  title: "TypeError: Cannot read properties of undefined (reading 'price')",
+  culprit: "POST /checkout",
+  issueUrl: "https://none-w04.sentry.io/issues/7867363950/",
+  level: "error",
+  stack: [
+    { file: "/srv/app/src/checkout.ts", line: 70, function: "firstItemPromotion", inApp: true },
+    { file: "/srv/app/src/checkout.ts", line: 76, function: "priceCart", inApp: true },
+    { file: "node:diagnostics_channel", line: 177, function: "run", inApp: false },
+  ],
+};
+
+class FakeOpener implements PullRequestOpener {
+  readonly opened: { branch: string; title: string; body: string; base?: string }[] = [];
+  async openDraftPullRequest(input: {
+    branch: string;
+    title: string;
+    body: string;
+    base?: string;
+  }) {
+    this.opened.push(input);
+    return { number: 42, url: "https://github.com/acme/demo/pull/42", branch: input.branch };
+  }
+}
+
+const fixers: ClaudeFixer[] = [];
+afterEach(async () => {
+  await Promise.all(fixers.splice(0).map((fixer) => fixer.removeWorkspaces()));
+});
+
+function fixer(input: {
+  remote: string;
+  model: ScriptedModel | ClaudeFixerModel;
+  maxTurns?: number;
+  budgetMs?: number;
+}) {
+  const opener = new FakeOpener();
+  const created = new ClaudeFixer({
+    model: input.model,
+    runbooks: new FakeRunbooks(),
+    pullRequests: opener,
+    remoteUrl: input.remote,
+    workspace: { gitEnv: {}, installArgs: OFFLINE_INSTALL },
+    maxTurns: input.maxTurns ?? 4,
+    budgetMs: input.budgetMs ?? 60_000,
+    branchSuffix: () => "abc123",
+  });
+  fixers.push(created);
+  return { fixer: created, opener };
+}
+
+type ClaudeFixerModel = ConstructorParameters<typeof ClaudeFixer>[0]["model"];
+
+const SUBMIT = call("submit", {
+  rootCauseOneLiner: "Empty cart read in checkout.ts:70",
+  proposedFixOneLiner: "No first item -> promotion 0",
+  prTitle: "Skip the first-item promotion for empty carts",
+  prSummary: "- guard the empty cart",
+});
+
+describe("ClaudeFixer.diagnose", () => {
+  it("fixes the demo repo, pushes one commit and opens a draft PR", async (context) => {
+    const remote = demoBareRepo();
+    const model = new ScriptedModel([
+      [
+        call("replace_in_file", {
+          path: "src/checkout.ts",
+          old: "if (first.price < FIRST_ITEM_PROMO_MIN_PRICE) return 0;",
+          new: "if (!first || first.price < FIRST_ITEM_PROMO_MIN_PRICE) return 0;",
+        }),
+        call("write_file", {
+          path: "test/empty-cart.test.ts",
+          content: [
+            'import assert from "node:assert/strict";',
+            'import { it } from "node:test";',
+            'import { priceCart } from "../src/checkout.ts";',
+            "",
+            'it("prices an empty cart without a promotion", () => {',
+            '  assert.equal(priceCart({ id: "c", items: [] }).promotion, 0);',
+            "});",
+            "",
+          ].join("\n"),
+        }),
+        call("run_tests"),
+        SUBMIT,
+      ],
+    ]);
+    const { fixer: claude, opener } = fixer({ remote, model });
+    const steps: ProgressStep[] = [];
+    let diagnosis: Awaited<ReturnType<ClaudeFixer["diagnose"]>>;
+    try {
+      diagnosis = await claude.diagnose(ALERT, (step) => steps.push(step));
+    } catch (error) {
+      if (error instanceof Error && error.message.startsWith("npm ci failed")) {
+        console.warn(
+          `SKIPPED happy path: the npm cache cannot install checkout-api offline (${error.message})`,
+        );
+        context.skip();
+      }
+      throw error;
+    }
+
+    expect(diagnosis).toEqual({
+      rootCauseOneLiner: "Empty cart read in checkout.ts:70",
+      proposedFixOneLiner: "No first item -> promotion 0",
+      pullRequest: {
+        number: 42,
+        url: "https://github.com/acme/demo/pull/42",
+        branch: "oncall/fix-7867363950-abc123",
+        testsPassed: 17,
+        testsTotal: 17,
+        status: "DRAFT",
+      },
+      matchedRunbook: {
+        title: "Null Cart Guard",
+        notionPageId: "fake-runbook-4",
+        steps: [
+          "Confirm errors started with the last deploy",
+          "Guard empty cart and return 400",
+          "Watch the error rate return to baseline",
+        ],
+        checkedSteps: [],
+      },
+    });
+    expect(steps.map((s) => `${s.id} ${s.status} ${s.label}`)).toEqual([
+      "trace running Pulling stack trace",
+      "trace done Pulled stack trace (checkout.ts:70)",
+      "runbook running Searching runbooks",
+      "runbook done Matched runbook (Null Cart Guard)",
+      "fix running Claude drafting fix & running tests...",
+      "fix done Draft PR #42 · tests 17/17 ✓",
+    ]);
+    expect(git(["rev-list", "--count", "main..oncall/fix-7867363950-abc123"], remote).trim()).toBe(
+      "1",
+    );
+    expect(
+      git(["log", "-1", "--format=%an <%ae>|%s", "oncall/fix-7867363950-abc123"], remote).trim(),
+    ).toBe(
+      "OnCall HUD Agent <oncall-hud-agent@users.noreply.github.com>|Skip the first-item promotion for empty carts",
+    );
+    expect(opener.opened.map((pr) => [pr.branch, pr.base, pr.title])).toEqual([
+      ["oncall/fix-7867363950-abc123", "main", "Skip the first-item promotion for empty carts"],
+    ]);
+    expect(opener.opened[0]?.body).toContain("**Tests:** 17/17 passed");
+    expect(opener.opened[0]?.body).toContain("https://none-w04.sentry.io/issues/7867363950/");
+    const first = model.requests[0]?.[0]?.content;
+    expect(typeof first === "string" && first).toContain("Crash location: src/checkout.ts:70");
+  }, 30_000);
+
+  it("rejects with a one-line reason when the turn limit is reached", async () => {
+    const remote = bareRepo(TINY_REPO);
+    const model = new ScriptedModel([[call("read_file", { path: "src/first.mjs" })]]);
+    const { fixer: claude, opener } = fixer({ remote, model, maxTurns: 2 });
+    await expect(claude.diagnose(ALERT, () => {})).rejects.toThrow(
+      new Error("Agent gave up: no accepted fix after 2 model turns"),
+    );
+    expect(model.requests).toHaveLength(2);
+    expect(opener.opened).toEqual([]);
+  });
+
+  it("rejects with a one-line reason when the wall-clock budget runs out", async () => {
+    const remote = bareRepo(TINY_REPO);
+    const hanging: ClaudeFixerModel = {
+      next: ({ signal }) =>
+        new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason))),
+    };
+    const { fixer: claude } = fixer({ remote, model: hanging, budgetMs: 600 });
+    await expect(claude.diagnose(ALERT, () => {})).rejects.toThrow(
+      "Agent ran out of its 0.6s budget",
+    );
+  });
+});
+
+describe("ClaudeFixer.tweak", () => {
+  it("pushes a second commit to the same PR branch and keeps the runbook", async () => {
+    const remote = bareRepo(TINY_REPO);
+    const model = new ScriptedModel([
+      [
+        call("replace_in_file", {
+          path: "src/first.mjs",
+          old: "return items[0].price;",
+          new: "return items[0]?.price ?? 0;",
+        }),
+        call("write_file", {
+          path: "test/empty.test.mjs",
+          content:
+            'import assert from "node:assert/strict";\nimport { test } from "node:test";\nimport { firstPrice } from "../src/first.mjs";\n\ntest("empty", () => assert.equal(firstPrice([]), 0));\n',
+        }),
+        call("run_tests"),
+        SUBMIT,
+      ],
+      [
+        call("replace_in_file", {
+          path: "src/first.mjs",
+          old: "return items[0]?.price ?? 0;",
+          new: 'if (items.length === 0) console.warn("empty items");\n  return items[0]?.price ?? 0;',
+        }),
+        call("run_tests"),
+        call("submit", { ...SUBMIT.input, proposedFixOneLiner: "Warn, then default price to 0" }),
+      ],
+    ]);
+    const { fixer: claude } = fixer({ remote, model });
+    const diagnosis = await claude.diagnose(
+      { ...ALERT, title: "TypeError: reading 'price'", stack: [] },
+      () => {},
+    );
+    const incident: Incident = {
+      incidentId: "INC-204",
+      service: "tiny",
+      severity: "P1",
+      sentryIssueUrl: ALERT.issueUrl,
+      errorRateSeries: [],
+      openedAt: 0,
+      phase: "tweaking",
+      diagnosis,
+      instruction: "Also log a warning",
+    };
+    const steps: string[] = [];
+    const tweaked = await claude.tweak(incident, "Also log a warning", (step) =>
+      steps.push(`${step.status} ${step.label}`),
+    );
+    expect(tweaked).toEqual({
+      ...diagnosis,
+      proposedFixOneLiner: "Warn, then default price to 0",
+      pullRequest: { ...diagnosis.pullRequest, testsPassed: 2, testsTotal: 2 },
+    });
+    expect(steps).toEqual([
+      "running Claude revising the fix...",
+      "done Updated PR #42 · tests 2/2 ✓",
+    ]);
+    expect(git(["rev-list", "--count", "main..oncall/fix-7867363950-abc123"], remote).trim()).toBe(
+      "2",
+    );
+    const tweakPrompt = model.requests[1]?.[0]?.content;
+    expect(typeof tweakPrompt === "string" && tweakPrompt).toContain(
+      'Revision requested by the on-call engineer: "Also log a warning"',
+    );
+  }, 30_000);
+});
+
+describe("Claude fixer wiring", () => {
+  const github = { GITHUB_REPO: "acme/demo", GITHUB_TOKEN: "t" };
+  const anthropic = { ANTHROPIC_API_KEY: "k", ANTHROPIC_MODEL: "claude-opus-5-5" };
+
+  it("uses the Claude fixer when the anthropic and github groups are set", () => {
+    const logged: string[] = [];
+    const ports = buildPorts(
+      loadConfig({ SENTRY_WEBHOOK_SECRET: "x", ...github, ...anthropic }),
+      (message) => logged.push(message),
+    );
+    expect(ports.fixer).toBeInstanceOf(ClaudeFixer);
+    expect(logged[0]).toContain("fixer=claude sourceControl=github");
+  });
+
+  it("keeps the fake fixer without GitHub, since the agent needs somewhere to open the PR", () => {
+    const ports = buildPorts(loadConfig({ SENTRY_WEBHOOK_SECRET: "x", ...anthropic }), () => {});
+    expect(ports.fixer).toBeInstanceOf(FakeFixer);
+  });
+
+  it("refuses to start with half the anthropic group, naming the missing variable", () => {
+    expect(() =>
+      loadConfig({ SENTRY_WEBHOOK_SECRET: "x", ANTHROPIC_MODEL: "claude-opus-5-5" }),
+    ).toThrow(
+      "Invalid server config: ANTHROPIC_API_KEY must be set together with ANTHROPIC_MODEL.",
+    );
+  });
+});
