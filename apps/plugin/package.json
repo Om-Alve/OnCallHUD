@@ -8,7 +8,9 @@
     "build": "vite build",
     "typecheck": "tsc --noEmit -p . && tsc --noEmit -p sim",
     "sim:standby": "node --import ./sim/register.ts sim/standby.ts",
-    "sim:probe": "node --import ./sim/register.ts sim/probe.ts"
+    "sim:probe": "node --import ./sim/register.ts sim/probe.ts",
+    "sim:screens": "node --import ./sim/register.ts sim/screens.ts",
+    "sim:e2e": "node --import ./sim/register.ts sim/e2e.ts"
   },
   "dependencies": {
     "@evenrealities/even_hub_sdk": "0.0.16",
