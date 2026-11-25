@@ -7,12 +7,12 @@ import { cors } from "hono/cors";
 import { type WebSocket, WebSocketServer } from "ws";
 import type { Config } from "./config";
 import { crashBurst } from "./demo-crash";
-import { IncidentService, type IncidentServiceOptions } from "./incident-service";
+import { IncidentService, type IncidentServiceOptions, type Logger } from "./incident-service";
 import { loadFixtureAlert, parseSentryEventAlert, verifySentrySignature } from "./sentry";
 
 const HUD_PATH = "/ws/hud";
 
-export function createApp(service: IncidentService, config: Config): Hono {
+export function createApp(service: IncidentService, config: Config, log: Logger = () => {}): Hono {
   const fixtureAlert = loadFixtureAlert();
   const app = new Hono();
   app.use(cors());
@@ -25,9 +25,11 @@ export function createApp(service: IncidentService, config: Config): Hono {
     const rawBody = await c.req.text();
     const signature = c.req.header("sentry-hook-signature");
     if (!verifySentrySignature(rawBody, signature, config.sentryWebhookSecret)) {
+      log("sentry webhook: invalid signature");
       return c.json({ error: "invalid signature" }, 401);
     }
     const resource = c.req.header("sentry-hook-resource");
+    log(`sentry webhook: ${resource ?? "no resource"}`);
     if (resource !== "event_alert") {
       return c.json({ ignored: resource ?? "missing Sentry-Hook-Resource" }, 202);
     }
@@ -104,7 +106,7 @@ export function startServer(
     services: config.services,
     handles: config.handles,
   });
-  const app = createApp(service, config);
+  const app = createApp(service, config, options.log);
   const server = createServer(getRequestListener(app.fetch));
   const wss = new WebSocketServer({ noServer: true });
   attachHud(wss, service);

@@ -52,7 +52,7 @@ async function startDemoApp(): Promise<{ url: string; requests: string[] }> {
 async function start(
   stepMs = 0,
   env: Record<string, string> = {},
-): Promise<{ url: string; ports: FakePorts }> {
+): Promise<{ url: string; ports: FakePorts; logged: string[] }> {
   const config = loadConfig({
     SENTRY_WEBHOOK_SECRET: SECRET,
     PORT: "0",
@@ -61,6 +61,7 @@ async function start(
     ...env,
   });
   const ports = createFakePorts({ stepMs: config.fakeAgentStepMs });
+  const logged: string[] = [];
   running = await startServer(config, {
     ports,
     now: Date.now,
@@ -68,9 +69,9 @@ async function start(
       const timer = setTimeout(fn, ms);
       return () => clearTimeout(timer);
     },
-    log: () => {},
+    log: (message) => logged.push(message),
   });
-  return { url: running.url, ports };
+  return { url: running.url, ports, logged };
 }
 
 class HudClient {
@@ -143,12 +144,17 @@ class HudClient {
   }
 }
 
-function postWebhook(url: string, body: string, signature?: string): Promise<Response> {
+function postWebhook(
+  url: string,
+  body: string,
+  signature?: string,
+  resource = "event_alert",
+): Promise<Response> {
   return fetch(`${url}/webhooks/sentry`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
-      "Sentry-Hook-Resource": "event_alert",
+      "Sentry-Hook-Resource": resource,
       ...(signature === undefined ? {} : { "Sentry-Hook-Signature": signature }),
     },
     body,
@@ -184,12 +190,27 @@ describe("server", () => {
   });
 
   it("rejects unsigned and wrongly signed webhooks", async () => {
-    const { url, ports } = await start();
+    const { url, ports, logged } = await start();
     const unsigned = await postWebhook(url, fixture);
     const wrong = await postWebhook(url, fixture, signSentryBody(fixture, "other-secret"));
     expect([unsigned.status, wrong.status]).toEqual([401, 401]);
     expect(await getActive(url)).toMatchObject({ type: "STANDBY" });
     expect(ports.fixer.diagnoseCalls).toEqual([]);
+    expect(logged).toEqual([
+      "sentry webhook: invalid signature",
+      "sentry webhook: invalid signature",
+    ]);
+  });
+
+  it("accepts and ignores a signed installation webhook", async () => {
+    const { url, ports, logged } = await start();
+    const body = JSON.stringify({ action: "created", data: { installation: { uuid: "i-1" } } });
+    const response = await postWebhook(url, body, signSentryBody(body, SECRET), "installation");
+    expect(response.status).toBe(202);
+    expect(await response.json()).toEqual({ ignored: "installation" });
+    expect(await getActive(url)).toMatchObject({ type: "STANDBY" });
+    expect(ports.fixer.diagnoseCalls).toEqual([]);
+    expect(logged).toEqual(["sentry webhook: installation"]);
   });
 
   it("streams triage progress until the fix is ready", async () => {
