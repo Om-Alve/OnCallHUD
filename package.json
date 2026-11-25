@@ -12,7 +12,10 @@
     "format": "biome check --write .",
     "test": "vitest run",
     "check": "pnpm typecheck && pnpm lint && pnpm test",
-    "dev:server": "pnpm --filter @oncall-hud/server dev"
+    "dev:server": "pnpm --filter @oncall-hud/server dev",
+    "dev:plugin": "pnpm --filter @oncall-hud/plugin dev",
+    "sim:standby": "pnpm --filter @oncall-hud/plugin sim:standby",
+    "sim:probe": "pnpm --filter @oncall-hud/plugin sim:probe"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.9",

@@ -1,0 +1,75 @@
+// The only place that picks fake or real adapters. A port is real only when its whole
+// credential group is present; a partial group is a startup error naming the missing variable.
+// One function per port, so each adapter phase edits only its own function and config group.
+import type { Config } from "./config";
+import {
+  FakeChatChannel,
+  FakeFixer,
+  FakeIncidentLog,
+  FakeMetrics,
+  FakeRunbooks,
+  FakeSourceControl,
+} from "./fakes";
+import type { Logger } from "./incident-service";
+import type {
+  ChatChannel,
+  Fixer,
+  IncidentLog,
+  Metrics,
+  Ports,
+  Runbooks,
+  SourceControl,
+} from "./ports";
+
+interface Chosen<T> {
+  adapter: string;
+  port: T;
+}
+
+function fixer(config: Config, _log: Logger): Chosen<Fixer> {
+  return { adapter: "fake", port: new FakeFixer({ stepMs: config.fakeAgentStepMs }) };
+}
+
+function sourceControl(_config: Config, _log: Logger): Chosen<SourceControl> {
+  return { adapter: "fake", port: new FakeSourceControl() };
+}
+
+function chat(_config: Config, _log: Logger): Chosen<ChatChannel[]> {
+  return { adapter: "fake", port: [new FakeChatChannel({ name: "fake-chat" })] };
+}
+
+function incidentLog(_config: Config, _log: Logger): Chosen<IncidentLog> {
+  return { adapter: "fake", port: new FakeIncidentLog() };
+}
+
+function runbooks(_config: Config, _log: Logger): Chosen<Runbooks> {
+  return { adapter: "fake", port: new FakeRunbooks() };
+}
+
+function metrics(_config: Config, _log: Logger): Chosen<Metrics> {
+  return { adapter: "fake", port: new FakeMetrics() };
+}
+
+/** Builds every port and logs one line naming the adapter each one uses. */
+export function buildPorts(config: Config, log: Logger): Ports {
+  const chosen = {
+    fixer: fixer(config, log),
+    sourceControl: sourceControl(config, log),
+    chat: chat(config, log),
+    incidentLog: incidentLog(config, log),
+    runbooks: runbooks(config, log),
+    metrics: metrics(config, log),
+  };
+  const summary = Object.entries(chosen)
+    .map(([name, { adapter }]) => `${name}=${adapter}`)
+    .join(" ");
+  log(`adapters: ${summary}`);
+  return {
+    fixer: chosen.fixer.port,
+    sourceControl: chosen.sourceControl.port,
+    chat: chosen.chat.port,
+    incidentLog: chosen.incidentLog.port,
+    runbooks: chosen.runbooks.port,
+    metrics: chosen.metrics.port,
+  };
+}

@@ -49,6 +49,16 @@ export interface IncidentLog {
   writePostMortem(incident: Incident, details: { mttrMs: number }): Promise<void>;
 }
 
+export interface RunbookMatch {
+  title: string;
+  notionPageId: string;
+  steps: string[];
+}
+
+export interface Runbooks {
+  search(query: string): Promise<RunbookMatch[]>;
+}
+
 export interface Metrics {
   errorRateSeries(alert: Alert): Promise<number[]>;
 }
@@ -58,5 +68,6 @@ export interface Ports {
   sourceControl: SourceControl;
   chat: ChatChannel[];
   incidentLog: IncidentLog;
+  runbooks: Runbooks;
   metrics: Metrics;
 }

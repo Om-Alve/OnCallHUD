@@ -15,8 +15,20 @@ import type {
   NeedsHumanReason,
   OnProgress,
   Ports,
+  RunbookMatch,
+  Runbooks,
   SourceControl,
 } from "./ports";
+
+const FAKE_RUNBOOK: RunbookMatch = {
+  title: "Null Cart Guard",
+  notionPageId: "fake-runbook-4",
+  steps: [
+    "Confirm errors started with the last deploy",
+    "Guard empty cart and return 400",
+    "Watch the error rate return to baseline",
+  ],
+};
 
 export const FAKE_DIAGNOSIS: Diagnosis = {
   rootCauseOneLiner: "Null cart.items in v2.14.3",
@@ -29,16 +41,7 @@ export const FAKE_DIAGNOSIS: Diagnosis = {
     testsTotal: 18,
     status: "DRAFT",
   },
-  matchedRunbook: {
-    title: "Null Cart Guard",
-    notionPageId: "fake-runbook-4",
-    steps: [
-      "Confirm errors started with the last deploy",
-      "Guard empty cart and return 400",
-      "Watch the error rate return to baseline",
-    ],
-    checkedSteps: [],
-  },
+  matchedRunbook: { ...FAKE_RUNBOOK, checkedSteps: [] },
 };
 
 const FAKE_STEPS: Omit<ProgressStep, "status">[] = [
@@ -133,6 +136,15 @@ export class FakeIncidentLog implements IncidentLog {
   }
 }
 
+export class FakeRunbooks implements Runbooks {
+  readonly queries: string[] = [];
+
+  async search(query: string): Promise<RunbookMatch[]> {
+    this.queries.push(query);
+    return /cart|null|undefined|price/i.test(query) ? [FAKE_RUNBOOK] : [];
+  }
+}
+
 export class FakeMetrics implements Metrics {
   readonly calls: Alert[] = [];
 
@@ -147,6 +159,7 @@ export interface FakePorts extends Ports {
   sourceControl: FakeSourceControl;
   chat: FakeChatChannel[];
   incidentLog: FakeIncidentLog;
+  runbooks: FakeRunbooks;
   metrics: FakeMetrics;
 }
 
@@ -161,6 +174,7 @@ export function createFakePorts(options: {
     sourceControl: new FakeSourceControl({ mergeFailsWith: options.mergeFailsWith }),
     chat: [new FakeChatChannel({ name: "fake-chat", failWith: options.chatFailsWith })],
     incidentLog: new FakeIncidentLog(),
+    runbooks: new FakeRunbooks(),
     metrics: new FakeMetrics(),
   };
 }
