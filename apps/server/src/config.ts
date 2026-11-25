@@ -18,7 +18,35 @@ const EnvSchema = z.object({
         .map((service) => service.trim())
         .filter((service) => service.length > 0),
     ),
+  ANTHROPIC_API_KEY: z.string().optional(),
+  ANTHROPIC_MODEL: z.string().optional(),
+  ANTHROPIC_BASE_URL: z.string().optional(),
+  FIXER_MAX_TURNS: z.coerce.number().int().positive().default(8),
+  FIXER_BUDGET_MS: z.coerce.number().int().positive().default(90_000),
+  GITHUB_REPO: z
+    .string()
+    .regex(/^[\w.-]+\/[\w.-]+$/, "GITHUB_REPO must look like owner/name.")
+    .optional(),
+  GITHUB_TOKEN: z.string().optional(),
+  ACCEPT_MODE: z.enum(["merge", "ready"]).default("merge"),
 });
+
+/** Returns the group when all of it is set, undefined when none is, and throws on a partial group. */
+function credentialGroup<K extends string>(
+  env: Partial<Record<K, string>>,
+  keys: readonly K[],
+): Record<K, string> | undefined {
+  const missing = keys.filter((key) => !env[key]);
+  if (missing.length === keys.length) return undefined;
+  if (missing.length > 0) {
+    throw new Error(
+      `Invalid server config: ${missing.join(", ")} must be set together with ${keys
+        .filter((key) => env[key])
+        .join(", ")}.`,
+    );
+  }
+  return env as Record<K, string>;
+}
 
 export interface Config {
   port: number;
@@ -26,6 +54,14 @@ export interface Config {
   fakeAgentStepMs: number;
   services: string[];
   notion?: NotionConfig;
+  anthropic?: {
+    apiKey: string;
+    model: string;
+    baseUrl?: string;
+    maxTurns: number;
+    budgetMs: number;
+  };
+  github?: { repo: string; token: string; acceptMode: "merge" | "ready" };
 }
 
 export function loadConfig(env: Record<string, string | undefined>): Config {
@@ -33,12 +69,31 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
   if (!result.success) {
     throw new Error(`Invalid server config:\n${z.prettifyError(result.error)}`);
   }
+  const data = result.data;
+  const anthropic = credentialGroup(data, ["ANTHROPIC_API_KEY", "ANTHROPIC_MODEL"] as const);
+  const github = credentialGroup(data, ["GITHUB_REPO", "GITHUB_TOKEN"] as const);
   return {
     port: result.data.PORT,
     sentryWebhookSecret: result.data.SENTRY_WEBHOOK_SECRET,
     fakeAgentStepMs: result.data.FAKE_AGENT_STEP_MS,
     services: result.data.SERVICES,
     notion: loadNotionConfig(env),
+    ...(anthropic && {
+      anthropic: {
+        apiKey: anthropic.ANTHROPIC_API_KEY,
+        model: anthropic.ANTHROPIC_MODEL,
+        ...(data.ANTHROPIC_BASE_URL ? { baseUrl: data.ANTHROPIC_BASE_URL } : {}),
+        maxTurns: data.FIXER_MAX_TURNS,
+        budgetMs: data.FIXER_BUDGET_MS,
+      },
+    }),
+    ...(github && {
+      github: {
+        repo: github.GITHUB_REPO,
+        token: github.GITHUB_TOKEN,
+        acceptMode: data.ACCEPT_MODE,
+      },
+    }),
   };
 }
 

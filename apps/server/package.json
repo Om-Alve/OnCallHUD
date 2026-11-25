@@ -9,9 +9,11 @@
     "send-fake-sentry": "tsx --env-file-if-exists=../../.env scripts/send-fake-sentry.ts",
     "notion:setup": "tsx --env-file-if-exists=../../.env scripts/notion-setup.ts",
     "notion:smoke": "tsx --env-file-if-exists=../../.env scripts/notion-smoke.ts",
+    "demo:reset": "tsx --env-file-if-exists=../../.env scripts/demo-reset.ts",
     "typecheck": "tsc --noEmit -p ."
   },
   "dependencies": {
+    "@anthropic-ai/sdk": "1.13.0",
     "@hono/node-server": "2.1.11",
     "@oncall-hud/protocol": "workspace:*",
     "hono": "4.13.20",

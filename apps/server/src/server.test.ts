@@ -173,7 +173,7 @@ describe("server", () => {
     expect(ready?.type === "INCIDENT_UPDATE" && ready.incident).toMatchObject({
       incidentId: "INC-204",
       service: "checkout-api",
-      sentryIssueUrl: "https://sentry.io/organizations/acme/issues/6012345678/",
+      sentryIssueUrl: "https://none-w04.sentry.io/issues/7867363950/",
       phase: "ready",
       diagnosis: { pullRequest: { number: 412, status: "DRAFT" } },
     });

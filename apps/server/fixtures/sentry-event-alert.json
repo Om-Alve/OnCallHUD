@@ -7,61 +7,209 @@
   },
   "data": {
     "event": {
-      "_ref": 4508123456789504,
+      "_ref": 4512493408288768,
       "_ref_version": 2,
       "contexts": {
-        "runtime": { "name": "node", "type": "runtime", "version": "v22.11.0" },
-        "os": { "name": "Linux", "type": "os", "kernel_version": "6.1.0" },
+        "runtime": {
+          "runtime": "node v22.23.0",
+          "name": "node",
+          "version": "v22.23.0",
+          "type": "runtime"
+        },
         "trace": {
-          "trace_id": "5f0d2c9e8a1b4c7d9e3f2a1b0c9d8e7f",
-          "span_id": "a1b2c3d4e5f60718",
-          "op": "http.server",
-          "status": "internal_error",
+          "trace_id": "fee29734471243419100f623f0463e41",
+          "span_id": "811be082e1971e5e",
+          "status": "unknown",
           "type": "trace"
         }
       },
-      "culprit": "POST /api/checkout",
-      "datetime": "2026-11-25T19:14:03.512000Z",
+      "culprit": "POST /checkout",
+      "datetime": "2026-11-25T16:59:22.447000Z",
       "dist": null,
       "environment": "production",
-      "event_id": "9c1e7a4b2d3f4e5a8b6c7d8e9f0a1b2c",
+      "event_id": "ec87050fba41483a801f6398a0683c97",
       "exception": {
         "values": [
           {
-            "mechanism": { "handled": false, "type": "onuncaughtexception" },
+            "mechanism": {
+              "type": "auto.http.express",
+              "handled": false
+            },
             "stacktrace": {
               "frames": [
                 {
-                  "abs_path": "/app/node_modules/express/lib/router/layer.js",
-                  "colno": 5,
-                  "context_line": "    fn(req, res, next);",
-                  "filename": "/app/node_modules/express/lib/router/layer.js",
-                  "function": "Layer.handle [as handle_request]",
+                  "abs_path": "node:diagnostics_channel",
+                  "colno": 12,
+                  "filename": "node:diagnostics_channel",
+                  "function": "Channel.runStores",
                   "in_app": false,
-                  "lineno": 95,
-                  "module": "express.lib.router:layer"
+                  "lineno": 177,
+                  "module": "node:diagnostics_channel"
                 },
                 {
-                  "abs_path": "/app/src/routes.ts",
-                  "colno": 20,
-                  "context_line": "  const total = checkout(req.body.cart);",
-                  "filename": "src/routes.ts",
-                  "function": "<anonymous>",
-                  "in_app": true,
-                  "lineno": 31,
-                  "module": "routes"
+                  "abs_path": "node:diagnostics_channel",
+                  "colno": 18,
+                  "filename": "node:diagnostics_channel",
+                  "function": null,
+                  "in_app": false,
+                  "lineno": 100,
+                  "module": "node:diagnostics_channel"
                 },
                 {
-                  "abs_path": "/app/src/checkout.ts",
-                  "colno": 42,
-                  "context_line": "  const subtotal = cart.items.reduce((sum, item) => sum + item.price, 0);",
-                  "filename": "src/checkout.ts",
-                  "function": "checkout",
+                  "abs_path": "node:internal/async_local_storage/async_hooks",
+                  "colno": 14,
+                  "filename": "node:internal/async_local_storage/async_hooks",
+                  "function": "AsyncLocalStorage.run",
+                  "in_app": false,
+                  "lineno": 80,
+                  "module": "async_hooks"
+                },
+                {
+                  "abs_path": "node:diagnostics_channel",
+                  "colno": 14,
+                  "filename": "node:diagnostics_channel",
+                  "function": "run",
+                  "in_app": false,
+                  "lineno": 168,
+                  "module": "node:diagnostics_channel"
+                },
+                {
+                  "abs_path": "/Users/om/.t3/worktrees/oncall-hud/t3-5fd43749/oncall-hud/demo/checkout-api/node_modules/router/lib/layer.js",
+                  "colno": 14,
+                  "filename": "/Users/om/.t3/worktrees/oncall-hud/t3-5fd43749/oncall-hud/demo/checkout-api/node_modules/router/lib/layer.js",
+                  "function": null,
+                  "in_app": false,
+                  "lineno": 158,
+                  "module": "router.lib:layer",
+                  "context_line": "    // not a standard request handler",
+                  "pre_context": [
+                    "",
+                    "Layer.prototype.handleRequest = function handleRequest (req, res, next) {",
+                    "  const fn = this.handle",
+                    "",
+                    "  if (fn.length > 3) {"
+                  ],
+                  "post_context": [
+                    "    return next()",
+                    "  }",
+                    "",
+                    "  // Skip tracing for route dispatch wrappers (this.route is only set on the",
+                    "  // internal layer that calls route.dispatch); the user handlers inside the"
+                  ]
+                },
+                {
+                  "abs_path": "/Users/om/.t3/worktrees/oncall-hud/t3-5fd43749/oncall-hud/demo/checkout-api/node_modules/router/lib/layer.js",
+                  "colno": 26,
+                  "filename": "/Users/om/.t3/worktrees/oncall-hud/t3-5fd43749/oncall-hud/demo/checkout-api/node_modules/router/lib/layer.js",
+                  "function": "__apm$traced",
+                  "in_app": false,
+                  "lineno": 131,
+                  "module": "router.lib:layer",
+                  "context_line": "",
+                  "pre_context": [
+                    "    } catch (err) {",
+                    "      next(err)",
+                    "    }",
+                    "    return",
+                    "  }"
+                  ],
+                  "post_context": [
+                    "  invokeWithTrace(function (wrappedNext) {",
+                    "    return fn(error, req, res, wrappedNext)",
+                    "  }, {",
+                    "    req,",
+                    "    res,"
+                  ]
+                },
+                {
+                  "abs_path": "/Users/om/.t3/worktrees/oncall-hud/t3-5fd43749/oncall-hud/demo/checkout-api/node_modules/router/lib/layer.js",
+                  "colno": 37,
+                  "filename": "/Users/om/.t3/worktrees/oncall-hud/t3-5fd43749/oncall-hud/demo/checkout-api/node_modules/router/lib/layer.js",
+                  "function": "Layer.__apm$wrapped",
+                  "in_app": false,
+                  "lineno": 110,
+                  "module": "router.lib:layer",
+                  "context_line": "  if (fn.length !== 4) {",
+                  "pre_context": [
+                    " */",
+                    "",
+                    "Layer.prototype.handleError = function handleError (error, req, res, next) {",
+                    "  const fn = this.handle",
+                    ""
+                  ],
+                  "post_context": [
+                    "    // not a standard error handler",
+                    "    return next(error)",
+                    "  }",
+                    "",
+                    "  if (!shouldTrace(requestChannel)) {"
+                  ]
+                },
+                {
+                  "abs_path": "/Users/om/.t3/worktrees/oncall-hud/t3-5fd43749/oncall-hud/demo/checkout-api/src/app.ts",
+                  "colno": 14,
+                  "filename": "/Users/om/.t3/worktrees/oncall-hud/t3-5fd43749/oncall-hud/demo/checkout-api/src/app.ts",
+                  "function": null,
                   "in_app": true,
-                  "lineno": 84,
-                  "module": "checkout",
-                  "pre_context": ["export function checkout(cart: Cart): number {"],
-                  "post_context": ["  return applyDiscounts(subtotal, cart);"]
+                  "lineno": 69,
+                  "module": "app.ts",
+                  "context_line": "    res.json(priceCart(cart, discount));",
+                  "pre_context": [
+                    "    const discount = discountCode === undefined ? undefined : findDiscount(discountCode);",
+                    "    if (discountCode !== undefined && !discount) {",
+                    "      res.status(400).json({ error: `unknown discount code ${discountCode}` });",
+                    "      return;",
+                    "    }"
+                  ],
+                  "post_context": ["  });", "", "  app.use(handleError);", "  return app;", "}"]
+                },
+                {
+                  "abs_path": "/Users/om/.t3/worktrees/oncall-hud/t3-5fd43749/oncall-hud/demo/checkout-api/src/checkout.ts",
+                  "colno": 21,
+                  "filename": "/Users/om/.t3/worktrees/oncall-hud/t3-5fd43749/oncall-hud/demo/checkout-api/src/checkout.ts",
+                  "function": "priceCart",
+                  "in_app": true,
+                  "lineno": 76,
+                  "module": "checkout.ts",
+                  "context_line": "  const promotion = firstItemPromotion(cart);",
+                  "pre_context": [
+                    "  return Math.round((first.price * FIRST_ITEM_PROMO_PERCENT) / 100);",
+                    "}",
+                    "",
+                    "export function priceCart(cart: Cart, discount?: Discount): OrderSummary {",
+                    "  const itemsSubtotal = subtotal(cart.items);"
+                  ],
+                  "post_context": [
+                    "  const discounted = discountAmount(itemsSubtotal - promotion, discount);",
+                    "  const taxable = itemsSubtotal - promotion - discounted;",
+                    "  const shippingCost = shipping(taxable, discount);",
+                    "  const taxAmount = tax(taxable);",
+                    ""
+                  ]
+                },
+                {
+                  "abs_path": "/Users/om/.t3/worktrees/oncall-hud/t3-5fd43749/oncall-hud/demo/checkout-api/src/checkout.ts",
+                  "colno": 13,
+                  "filename": "/Users/om/.t3/worktrees/oncall-hud/t3-5fd43749/oncall-hud/demo/checkout-api/src/checkout.ts",
+                  "function": "firstItemPromotion",
+                  "in_app": true,
+                  "lineno": 70,
+                  "module": "checkout.ts",
+                  "context_line": "  if (first.price < FIRST_ITEM_PROMO_MIN_PRICE) return 0;",
+                  "pre_context": [
+                    "  return Math.round((amount * TAX_RATE_BASIS_POINTS) / 10_000);",
+                    "}",
+                    "",
+                    "export function firstItemPromotion(cart: Cart): number {",
+                    "  const first = cart.items[0];"
+                  ],
+                  "post_context": [
+                    "  return Math.round((first.price * FIRST_ITEM_PROMO_PERCENT) / 100);",
+                    "}",
+                    "",
+                    "export function priceCart(cart: Cart, discount?: Discount): OrderSummary {",
+                    "  const itemsSubtotal = subtotal(cart.items);"
+                  ]
                 }
               ]
             },
@@ -71,52 +219,65 @@
         ]
       },
       "fingerprint": ["{{ default }}"],
-      "hashes": ["8f14e45fceea167a5a36dedd4bea2543"],
-      "issue_id": "6012345678",
-      "issue_url": "https://sentry.io/api/0/issues/6012345678/",
-      "key_id": "4123456",
+      "hashes": ["25df82fafa606ebe7b5c0e89af7e9394", "2c819494783d9dd528ef5181528049b5"],
+      "issue_id": "7867363950",
+      "issue_url": "https://sentry.io/api/0/issues/7867363950/",
       "level": "error",
-      "location": "src/checkout.ts",
+      "location": "/Users/om/.t3/worktrees/oncall-hud/t3-5fd43749/oncall-hud/demo/checkout-api/src/checkout.ts",
       "logger": "",
       "message": "",
       "metadata": {
-        "filename": "src/checkout.ts",
-        "function": "checkout",
+        "filename": "/Users/om/.t3/worktrees/oncall-hud/t3-5fd43749/oncall-hud/demo/checkout-api/src/checkout.ts",
+        "function": "firstItemPromotion",
         "type": "TypeError",
         "value": "Cannot read properties of undefined (reading 'price')"
       },
       "platform": "node",
-      "project": 4508123456789504,
-      "received": 1795633243.512,
+      "project": 4512493408288768,
+      "received": 1795625962.62,
       "release": "checkout-api@2.14.3",
       "request": {
         "method": "POST",
-        "url": "https://checkout.acme.dev/api/checkout",
-        "headers": [["Content-Type", "application/json"]]
+        "url": "http://localhost:3917/checkout",
+        "data": {
+          "cartId": "deea7afc-08d3-4830-aadc-7d144535d209"
+        },
+        "headers": [
+          ["Accept", "*/*"],
+          ["Content-Length", "49"],
+          ["Content-Type", "application/json"],
+          ["Host", "localhost:3917"],
+          ["User-Agent", "curl/8.7.1"]
+        ]
       },
       "sdk": {
         "name": "sentry.javascript.node",
-        "version": "9.12.0",
-        "packages": [{ "name": "npm:@sentry/node", "version": "9.12.0" }]
+        "version": "11.17.0"
       },
       "tags": [
+        ["browser", "curl 8.7.1"],
+        ["browser.name", "curl"],
         ["environment", "production"],
         ["handled", "no"],
+        ["interface_type", "exception"],
         ["level", "error"],
-        ["mechanism", "onuncaughtexception"],
+        ["mechanism", "auto.http.express"],
         ["release", "checkout-api@2.14.3"],
+        ["runtime", "node v22.23.0"],
         ["runtime.name", "node"],
-        ["transaction", "POST /api/checkout"],
-        ["url", "https://checkout.acme.dev/api/checkout"]
+        ["transaction", "POST /checkout"],
+        ["url", "http://localhost:3917/checkout"],
+        ["user", "ip:::1"]
       ],
-      "timestamp": 1795633243.512,
+      "timestamp": 1795625962.447,
       "title": "TypeError: Cannot read properties of undefined (reading 'price')",
-      "transaction": "POST /api/checkout",
       "type": "error",
-      "url": "https://sentry.io/api/0/projects/acme/checkout-api/events/9c1e7a4b2d3f4e5a8b6c7d8e9f0a1b2c/",
-      "user": { "ip_address": "203.0.113.42" },
+      "url": "https://sentry.io/api/0/projects/none-w04/checkout-api/events/ec87050fba41483a801f6398a0683c97/",
+      "user": {
+        "ip_address": "::1"
+      },
       "version": "7",
-      "web_url": "https://sentry.io/organizations/acme/issues/6012345678/events/9c1e7a4b2d3f4e5a8b6c7d8e9f0a1b2c/"
+      "web_url": "https://none-w04.sentry.io/issues/7867363950/events/ec87050fba41483a801f6398a0683c97/"
     },
     "triggered_rule": "checkout-api P1: new unhandled error",
     "issue_alert": {

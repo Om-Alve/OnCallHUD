@@ -119,6 +119,29 @@ describe("IncidentService", () => {
     expect(ports.sourceControl.mergeCalls).toHaveLength(1);
   });
 
+  it("keeps the pending merge when late metrics arrive during the undo window", async () => {
+    const { service, ports, clock } = setup();
+    let deliverSeries: (series: number[]) => void = () => {};
+    ports.metrics.errorRateSeries = () =>
+      new Promise((resolve) => {
+        deliverSeries = resolve;
+      });
+    service.openFromAlert(alert);
+    await flush();
+    service.command({ type: "ACCEPT_FIX", incidentId: "INC-204" });
+    clock.advance(1000);
+    deliverSeries([5, 6, 7]);
+    await flush();
+    expect(phase(service)).toBe("undo_window");
+    clock.advance(2000);
+    await flush();
+    expect(ports.sourceControl.mergeCalls.map((pr) => pr.number)).toEqual([412]);
+    expect(service.snapshot()).toMatchObject({
+      type: "STANDBY",
+      recent: [{ incidentId: "INC-204", outcome: "resolved" }],
+    });
+  });
+
   it("merges once and posts the resolution when the window elapses", async () => {
     const { service, ports, clock, messages } = await openReady();
     service.command({ type: "ACCEPT_FIX", incidentId: "INC-204" });

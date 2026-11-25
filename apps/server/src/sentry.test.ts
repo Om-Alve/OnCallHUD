@@ -1,0 +1,63 @@
+import { readFileSync } from "node:fs";
+import { describe, expect, it } from "vitest";
+import { FIXTURE_PATH, loadFixtureAlert, parseSentryEventAlert } from "./sentry";
+
+const APP = "/Users/om/.t3/worktrees/oncall-hud/t3-5fd43749/oncall-hud/demo/checkout-api";
+
+describe("parseSentryEventAlert", () => {
+  it("reads the real fixture with its stack innermost first", () => {
+    expect(loadFixtureAlert()).toEqual({
+      issueId: "7867363950",
+      service: "checkout-api",
+      title: "TypeError: Cannot read properties of undefined (reading 'price')",
+      culprit: "POST /checkout",
+      issueUrl: "https://none-w04.sentry.io/issues/7867363950/",
+      level: "error",
+      stack: [
+        { file: `${APP}/src/checkout.ts`, line: 70, function: "firstItemPromotion", inApp: true },
+        { file: `${APP}/src/checkout.ts`, line: 76, function: "priceCart", inApp: true },
+        { file: `${APP}/src/app.ts`, line: 69, function: "<anonymous>", inApp: true },
+        {
+          file: `${APP}/node_modules/router/lib/layer.js`,
+          line: 110,
+          function: "Layer.__apm$wrapped",
+          inApp: false,
+        },
+        {
+          file: `${APP}/node_modules/router/lib/layer.js`,
+          line: 131,
+          function: "__apm$traced",
+          inApp: false,
+        },
+        {
+          file: `${APP}/node_modules/router/lib/layer.js`,
+          line: 158,
+          function: "<anonymous>",
+          inApp: false,
+        },
+        { file: "node:diagnostics_channel", line: 168, function: "run", inApp: false },
+        {
+          file: "node:internal/async_local_storage/async_hooks",
+          line: 80,
+          function: "AsyncLocalStorage.run",
+          inApp: false,
+        },
+        { file: "node:diagnostics_channel", line: 100, function: "<anonymous>", inApp: false },
+        {
+          file: "node:diagnostics_channel",
+          line: 177,
+          function: "Channel.runStores",
+          inApp: false,
+        },
+      ],
+    });
+  });
+
+  it("opens an alert without a stack when the exception data is missing or malformed", () => {
+    const payload = JSON.parse(readFileSync(FIXTURE_PATH, "utf8"));
+    payload.data.event.exception = { values: "not a list" };
+    const parsed = parseSentryEventAlert(payload);
+    expect(parsed.ok && parsed.alert.stack).toBe(undefined);
+    expect(parsed.ok && parsed.alert.issueId).toBe("7867363950");
+  });
+});

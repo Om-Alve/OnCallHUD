@@ -10,6 +10,7 @@ import {
   FakeRunbooks,
   FakeSourceControl,
 } from "./fakes";
+import { GitHubSourceControl } from "./github";
 import type { Logger } from "./incident-service";
 import { notionAdapters } from "./notion";
 import type {
@@ -31,8 +32,9 @@ function fixer(config: Config, _log: Logger): Chosen<Fixer> {
   return { adapter: "fake", port: new FakeFixer({ stepMs: config.fakeAgentStepMs }) };
 }
 
-function sourceControl(_config: Config, _log: Logger): Chosen<SourceControl> {
-  return { adapter: "fake", port: new FakeSourceControl() };
+function sourceControl(config: Config, _log: Logger): Chosen<SourceControl> {
+  if (!config.github) return { adapter: "fake", port: new FakeSourceControl() };
+  return { adapter: "github", port: new GitHubSourceControl(config.github) };
 }
 
 function chat(_config: Config, _log: Logger): Chosen<ChatChannel[]> {

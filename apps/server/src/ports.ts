@@ -8,6 +8,14 @@ import type {
 
 export type AlertLevel = "fatal" | "error" | "warning" | "info" | "debug";
 
+export interface StackFrame {
+  /** As the SDK reported it, often an absolute path on the crashing host. */
+  file: string;
+  line: number;
+  function: string;
+  inApp: boolean;
+}
+
 export interface Alert {
   issueId: string;
   service: string;
@@ -15,6 +23,8 @@ export interface Alert {
   culprit: string;
   issueUrl: string;
   level: AlertLevel;
+  /** Frames of the crashing exception, innermost (the throwing frame) first. */
+  stack?: StackFrame[];
 }
 
 export type OnProgress = (step: ProgressStep) => void;
