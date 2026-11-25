@@ -187,10 +187,6 @@ export class SentryApi {
     return `projects/${this.options.org}/${this.options.project}/issues/?${query}`;
   }
 
-  async deleteIssues(ids: string[]): Promise<void> {
-    await this.request("DELETE", this.issuesPath(ids));
-  }
-
   async resolveIssues(ids: string[]): Promise<void> {
     await this.request("PUT", this.issuesPath(ids), { status: "resolved" });
   }
@@ -207,23 +203,16 @@ export class SentryMetrics implements Metrics {
   }
 }
 
-export type ResetOutcome =
-  | { action: "none" }
-  | { action: "deleted" | "resolved"; issueIds: string[] };
+export type ResetOutcome = { action: "none" } | { action: "resolved"; issueIds: string[] };
 
 /**
- * Clears the project's open issues so the next crash is a new issue and its alert fires at once.
- * Deletes them; when the token may not delete, resolves them and relies on the regression trigger.
+ * Resolves the project's open issues, so the next crash regresses one and its alert fires.
+ * Deleting them instead races Sentry's asynchronous deletion: a crash soon after is grouped into
+ * the issue being deleted and vanishes with it, alert and all.
  */
 export async function resetIssues(api: SentryApi): Promise<ResetOutcome> {
   const issueIds = await api.unresolvedIssueIds();
   if (issueIds.length === 0) return { action: "none" };
-  try {
-    await api.deleteIssues(issueIds);
-    return { action: "deleted", issueIds };
-  } catch (error) {
-    if (!(error instanceof SentryApiError) || error.status !== 403) throw error;
-  }
   await api.resolveIssues(issueIds);
   return { action: "resolved", issueIds };
 }

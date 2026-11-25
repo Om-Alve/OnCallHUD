@@ -1,7 +1,7 @@
 // Puts GITHUB_REPO back to the buggy 2.14.3 commit: rebuilds main with build-history.sh,
 // closes every open PR and deletes every branch except main. Safe to run twice.
-// With the Sentry group set it first clears SENTRY_PROJECT's open issues, so the next crash
-// is a new issue and its alert fires at once.
+// With the Sentry group set it first resolves SENTRY_PROJECT's open issues, so the next crash
+// regresses the issue and its alert fires.
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { loadSentryConfig } from "../src/config";
@@ -13,7 +13,7 @@ const sentry = loadSentryConfig(process.env);
 if (sentry) {
   if (sentry.project !== DEMO_SENTRY_PROJECT && process.env.SENTRY_RESET_ANY_PROJECT !== "1") {
     console.error(
-      `demo:reset clears Sentry issues only in ${DEMO_SENTRY_PROJECT}, not ${sentry.project}. Set SENTRY_RESET_ANY_PROJECT=1 to allow it; nothing done.`,
+      `demo:reset resolves Sentry issues only in ${DEMO_SENTRY_PROJECT}, not ${sentry.project}. Set SENTRY_RESET_ANY_PROJECT=1 to allow it; nothing done.`,
     );
     process.exit(1);
   }

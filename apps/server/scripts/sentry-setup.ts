@@ -12,9 +12,9 @@ import {
   type SentryApp,
 } from "./sentry-admin";
 
-// event:read covers events and issue lists, event:write resolves issues, event:admin deletes
-// them, and org:read is what events-stats asks for. Sentry wants each scope's lower levels too.
-const SCOPES = ["event:read", "event:write", "event:admin", "org:read"];
+// event:read covers events and issue lists, event:write resolves issues and org:read is what
+// events-stats asks for. Sentry wants each scope's lower levels too.
+const SCOPES = ["event:read", "event:write", "org:read"];
 
 const org = process.env.SENTRY_ORG || "none-w04";
 const project = process.env.SENTRY_PROJECT || "checkout-api";

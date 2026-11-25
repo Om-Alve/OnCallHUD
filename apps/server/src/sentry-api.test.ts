@@ -102,25 +102,17 @@ describe("resetIssues", () => {
     "https://sentry.io/api/0/projects/none-w04/checkout-api/issues/?query=is%3Aunresolved&statsPeriod=&limit=100";
   const MUTATE_URL = "https://sentry.io/api/0/projects/none-w04/checkout-api/issues/?id=11&id=12";
 
-  it("deletes the project's unresolved issues", async () => {
+  it("resolves the project's unresolved issues", async () => {
     const { calls, fetch } = fakeFetch((call) =>
-      call.method === "GET" ? { status: 200, body: [{ id: "11" }, { id: "12" }] } : { status: 204 },
+      call.method === "GET"
+        ? { status: 200, body: [{ id: "11" }, { id: "12" }] }
+        : { status: 200, body: { status: "resolved" } },
     );
-    expect(await resetIssues(api(fetch))).toEqual({ action: "deleted", issueIds: ["11", "12"] });
+    expect(await resetIssues(api(fetch))).toEqual({ action: "resolved", issueIds: ["11", "12"] });
     expect(calls).toEqual([
       { method: "GET", url: LIST_URL },
-      { method: "DELETE", url: MUTATE_URL },
+      { method: "PUT", url: MUTATE_URL, body: '{"status":"resolved"}' },
     ]);
-  });
-
-  it("resolves them when the token may not delete", async () => {
-    const { calls, fetch } = fakeFetch((call) => {
-      if (call.method === "GET") return { status: 200, body: [{ id: "11" }, { id: "12" }] };
-      if (call.method === "DELETE") return { status: 403, body: { detail: "forbidden" } };
-      return { status: 200, body: { status: "resolved" } };
-    });
-    expect(await resetIssues(api(fetch))).toEqual({ action: "resolved", issueIds: ["11", "12"] });
-    expect(calls.at(-1)).toEqual({ method: "PUT", url: MUTATE_URL, body: '{"status":"resolved"}' });
   });
 
   it("does nothing when no issue is open", async () => {
