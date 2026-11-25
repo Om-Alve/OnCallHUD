@@ -1,28 +1,39 @@
 import type { Page } from "../page";
-import type { AppState, InputEvent, ScreenName, Step, UiOf } from "../state";
-import { renderStandby, standbyInput } from "./standby";
+import type { AppState } from "../state";
+import type { Screen, ScreenId } from "../view";
+import { renderCockpit } from "./cockpit";
+import { renderDiagnosing } from "./diagnosing";
+import {
+  renderEscalated,
+  renderFailed,
+  renderMerging,
+  renderResolved,
+  renderRevising,
+  renderUndo,
+} from "./outcome";
+import { renderAcceptConfirm, renderRejectConfirm, renderRunbook } from "./ready";
+import { renderStandby } from "./standby";
 
-interface Screen<S extends ScreenName> {
-  render(state: AppState, ui: UiOf<S>): Page;
-  input(state: AppState, ui: UiOf<S>, event: InputEvent): Step;
-}
+type Renderers = { [I in ScreenId]: (state: AppState, screen: Extract<Screen, { id: I }>) => Page };
 
-// A mapped type over every screen name, so a new UiState variant without an entry here fails to compile.
-const screens: { [S in ScreenName]: Screen<S> } = {
-  standby: {
-    render: (state) => renderStandby(state),
-    input: (state, _ui, event) => standbyInput(state, event),
-  },
+// A mapped type over every screen id, so a screen without a renderer fails to compile.
+const renderers: Renderers = {
+  standby: (state, s) => renderStandby(state, s.standby),
+  diagnosing: (state, s) => renderDiagnosing(state, s.incident),
+  cockpit: (state, s) => renderCockpit(state, s.incident, s.menu, s.cursor),
+  accept_confirm: (state, s) => renderAcceptConfirm(state, s.incident, s.hold),
+  reject_confirm: (state, s) => renderRejectConfirm(state, s.incident, s.sent),
+  runbook: (state, s) => renderRunbook(state, s.runbook, s.step),
+  revising: (state, s) => renderRevising(state, s.incident),
+  undo: (state, s) => renderUndo(state, s.incident, s.undoSent),
+  merging: (state, s) => renderMerging(state, s.incident),
+  resolved: (state, s) => renderResolved(state, s.incident),
+  escalated: (state, s) => renderEscalated(state, s.incident),
+  failed: (state, s) => renderFailed(state, s.incident),
 };
 
-function screenFor<S extends ScreenName>(ui: UiOf<S>): Screen<S> {
-  return screens[ui.screen as S];
-}
-
-export function renderScreen(state: AppState): Page {
-  return screenFor(state.ui).render(state, state.ui);
-}
-
-export function screenInput(state: AppState, event: InputEvent): Step {
-  return screenFor(state.ui).input(state, state.ui, event);
+export function renderScreen(screen: Screen, state: AppState): Page {
+  // TypeScript cannot correlate the id with its renderer through the index, so it is widened.
+  const render = renderers[screen.id] as (state: AppState, screen: Screen) => Page;
+  return render(state, screen);
 }

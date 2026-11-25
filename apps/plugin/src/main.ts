@@ -4,32 +4,40 @@ import { parseConfig } from "./config";
 import { GlassDriver } from "./glass";
 import { toAppEvent } from "./input";
 import { textContents } from "./page";
-import { reduce, render } from "./reduce";
+import { nextTickIn, reduce, render } from "./reduce";
 import { HudSocket } from "./socket";
 import { type AppEvent, type Effect, initialState } from "./state";
-
-const TICK_MS = 1000;
 
 async function main(): Promise<void> {
   const config = parseConfig(import.meta.env.VITE_SERVER_URL);
   const bridge = await waitForEvenAppBridge();
 
   const glass = new GlassDriver(bridge, {
-    onApplied: (page) => {
+    onApplied: (page, via) => {
       if (import.meta.env.DEV) {
-        console.log(`[page] ${JSON.stringify({ screen: page.screen, texts: textContents(page) })}`);
+        console.log(
+          `[page] ${JSON.stringify({ screen: page.screen, via, texts: textContents(page) })}`,
+        );
       }
     },
     onError: (message) => console.warn(`[glass] ${message}`),
   });
 
   let state = initialState(Date.now());
+  let tickTimer: ReturnType<typeof setTimeout> | null = null;
+
+  // One timer, rescheduled after every event for exactly as long as the state allows.
+  const scheduleTick = (): void => {
+    if (tickTimer !== null) clearTimeout(tickTimer);
+    tickTimer = setTimeout(() => dispatch({ type: "tick" }), nextTickIn(state));
+  };
 
   const dispatch = (event: AppEvent): void => {
-    const step = reduce(state, event);
+    const step = reduce(state, event, Date.now());
     state = step.state;
     glass.submit(render(state));
     for (const effect of step.effects) run(effect);
+    scheduleTick();
   };
 
   const socket = new HudSocket({
@@ -73,8 +81,8 @@ async function main(): Promise<void> {
   });
 
   glass.submit(render(state));
+  scheduleTick();
   socket.start();
-  setInterval(() => dispatch({ type: "tick", now: Date.now() }), TICK_MS);
 }
 
 void main();

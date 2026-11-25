@@ -1,95 +1,490 @@
-import { TEXT_CONTAINER_MAX_BYTES } from "@oncall-hud/protocol";
+import { GLASS_HEIGHT, GLASS_WIDTH, TEXT_CONTAINER_MAX_BYTES } from "@oncall-hud/protocol";
 import { describe, expect, it } from "vitest";
-import { textContents } from "./page";
+import { type Container, textContents } from "./page";
 import { render } from "./reduce";
 import { type AppState, initialState } from "./state";
+import {
+  at,
+  DIAGNOSIS,
+  escalated,
+  executing,
+  failed,
+  LONG_RUNBOOK,
+  ready,
+  resolved,
+  standby,
+  stateWith,
+  triaging,
+  tweaking,
+  undoWindow,
+} from "./test-fixtures";
+import type { View } from "./view";
 
-const at = (h: number, m: number) => new Date(2026, 10, 25, h, m).getTime();
-
-const online: AppState = {
-  connection: "online",
-  now: at(19, 14),
-  ui: { screen: "standby" },
-  snapshot: {
-    type: "STANDBY",
-    serverTime: at(19, 14),
-    services: ["checkout-api", "auth-api", "worker"],
-    recent: [
-      { incidentId: "INC-203", service: "checkout-api", outcome: "resolved", closedAt: at(18, 2) },
-      { incidentId: "INC-202", service: "auth-api", outcome: "escalated", closedAt: at(16, 40) },
-    ],
-  },
-};
-
+const NOW = at(19, 20);
 const utf8Bytes = (s: string) => new TextEncoder().encode(s).length;
 
-describe("render standby", () => {
-  it("shows the services, recent incidents, clock and online mark", () => {
-    const page = render(online);
-    expect(page.screen).toBe("standby");
-    expect(textContents(page)).toEqual([
+const CASES: { screen: string; view: View; texts: string[] }[] = [
+  {
+    screen: "standby",
+    view: { phase: "standby", standby },
+    texts: [
       "ONCALL HUD · SHIFT ACTIVE",
-      "19:14   WS √",
+      " ",
       "",
-      [
-        "● ALL SYSTEMS NOMINAL",
-        "Services: checkout-api, auth-api, worker (0 active)",
-        "",
-        "18:02 · INC-203 · checkout-api · resolved",
-        "16:40 · INC-202 · auth-api · escalated",
-      ].join("\n"),
-      "[TAP] Sync status          [2×TAP] Exit on-call shift",
+      "● ALL SYSTEMS NOMINAL\nServices: checkout-api, auth-api, worker (0 active)\n\n18:02 · INC-203 · checkout-api · resolved",
+      "TAP sync status · 2×TAP exit on-call shift           19:20   WS √",
+    ],
+  },
+  {
+    screen: "diagnosing",
+    view: { phase: "triaging", incident: triaging, nav: null },
+    texts: [
+      "[P1] SENTRY ALERT · checkout-api",
+      " ",
+      "",
+      "√\n√\n▶",
+      "Pulled stack trace (checkout.ts:84)\nMatched Notion Runbook #4 (Null Cart Guard)\nClaude drafting fix & running test suite...",
+      "INC-204 · opened 19:14 · 42 err/m ▲",
+      "Claude is on it · nothing to do yet                           19:20   WS √",
+    ],
+  },
+  {
+    screen: "cockpit",
+    view: { phase: "ready", incident: ready, nav: { open: "cockpit", cursor: "reject" } },
+    texts: [
+      "[P1] checkout-api · INC-204",
+      " ",
+      "",
+      "42 err/m ▲ · 19:00–19:14",
+      "Null cart.items in v2.14.3",
+      "PR #412 · Tests 18/18 √\nGuard empty cart →\nreturn 400",
+      "     ACCEPT        ▶ REJECT             RUNBOOK",
+      "SCROLL move · TAP open · 2×TAP runbook           19:20   WS √",
+    ],
+  },
+  {
+    screen: "accept_confirm",
+    view: {
+      phase: "ready",
+      incident: ready,
+      nav: { open: "accept", cursor: "accept", hold: { kind: "holding", since: NOW - 1200 } },
+    },
+    texts: [
+      "CONFIRM MERGE · PR #412 · checkout-api",
+      " ",
+      "",
+      "GitHub\nSlack\nNotion",
+      "Merge PR #412 · Tests 18/18 √\nPost the fix to #incidents\nWrite the INC-204 post-mortem",
+      "████████████▁▁▁▁▁▁▁▁",
+      "Holding… 1.2 s of 2.0 s",
+      "HOLD the ring 2 s to merge · TAP back                  19:20   WS √",
+    ],
+  },
+  {
+    screen: "reject_confirm",
+    view: {
+      phase: "ready",
+      incident: ready,
+      nav: { open: "reject", cursor: "reject", sent: false },
+    },
+    texts: [
+      "REJECT FIX · PR #412 · checkout-api",
+      " ",
+      "",
+      "GitHub\nPage\nNotion",
+      "Close PR #412 with a rejection note\nThe backup on-call, for manual triage\nMark INC-204 escalated",
+      "Agent fix: Guard empty cart → return 400",
+      "TAP reject and page · SCROLL back                       19:20   WS √",
+    ],
+  },
+  {
+    screen: "runbook",
+    view: { phase: "ready", incident: ready, nav: { open: "runbook", cursor: "accept", step: 1 } },
+    texts: [
+      "RUNBOOK · Null Cart Guard · 1/3 done",
+      " ",
+      "",
+      "\n▶\n",
+      "■\n□\n□",
+      "1. Confirm errors started with the last deploy\n2. Guard empty cart and return 400\n3. Watch the error rate return to baseline",
+      "SCROLL move · TAP check · 2×TAP back               19:20   WS √",
+    ],
+  },
+  {
+    screen: "revising",
+    view: { phase: "tweaking", incident: tweaking, nav: null },
+    texts: [
+      "REVISING FIX · PR #412 · checkout-api",
+      " ",
+      "",
+      '"Also log a warning to Sentry before returning 400"',
+      "▶ Claude is updating PR #412\nand re-running the tests…",
+      "Nothing to do · the lens updates by itself              19:20   WS √",
+    ],
+  },
+  {
+    screen: "undo",
+    view: { phase: "undo_window", incident: undoWindow, nav: { undoSent: false } },
+    texts: [
+      "ACCEPTED · PR #412 · checkout-api",
+      " ",
+      "",
+      "Merging PR #412 in 3…",
+      "██████████████████████████",
+      "PR #412 · Tests 18/18 √\nThen: post to #incidents · write the post-mortem",
+      "TAP or SCROLL to undo                                            19:20   WS √",
+    ],
+  },
+  {
+    screen: "merging",
+    view: { phase: "executing", incident: executing, nav: null },
+    texts: [
+      "MERGING · PR #412 · checkout-api",
+      " ",
+      "",
+      "▶ Merging PR #412…",
+      "PR #412 · Tests 18/18 √\nPosting to #incidents · writing the post-mortem",
+      "Nothing to do · the lens updates by itself              19:20   WS √",
+    ],
+  },
+  {
+    screen: "resolved",
+    view: { phase: "resolved", incident: resolved, nav: null },
+    texts: [
+      "RESOLVED · INC-204 · checkout-api",
+      " ",
+      "",
+      "√ PR #412 merged\nResolved in 6 min 14 s",
+      "Posted to #incidents\nPost-mortem for INC-204 written to Notion",
+      "TAP back to standby                                                19:20   WS √",
+    ],
+  },
+  {
+    screen: "escalated",
+    view: { phase: "escalated", incident: escalated, nav: null },
+    texts: [
+      "ESCALATED · INC-204 · checkout-api",
+      " ",
+      "",
+      "× PR #412 closed\nBackup on-call paged",
+      "Escalated 3 min 40 s after the alert\nPosted to #incidents · incident log updated",
+      "TAP back to standby                                                19:20   WS √",
+    ],
+  },
+  {
+    screen: "failed",
+    view: { phase: "failed", incident: failed, nav: null },
+    texts: [
+      "NEEDS A HUMAN · INC-204 · checkout-api",
+      " ",
+      "",
+      "× Claude could not fix it\nBackup on-call paged",
+      "Tests still fail after 3 attempts:\ncart.test.ts expects a 200 for an empty cart",
+      "TAP back to standby                                                19:20   WS √",
+    ],
+  },
+];
+
+describe("render", () => {
+  for (const { screen, view, texts } of CASES) {
+    it(`draws the ${screen} screen`, () => {
+      const page = render(stateWith(view, NOW));
+      expect(page.screen).toBe(screen);
+      expect(textContents(page)).toEqual(texts);
+    });
+  }
+});
+
+const textOf = (state: AppState, name: string) => {
+  const container = render(state).containers.find((c) => c.name === name);
+  if (container?.kind !== "text") throw new Error(`no text container ${name}`);
+  return container.content;
+};
+const brightnessOf = (state: AppState, name: string) => {
+  const container = render(state).containers.find((c) => c.name === name);
+  if (container?.kind !== "text") throw new Error(`no text container ${name}`);
+  return container.brightness;
+};
+
+const readyState = (
+  incident = ready,
+  nav: Extract<View, { phase: "ready" }>["nav"] = { open: "cockpit", cursor: "accept" },
+) => stateWith({ phase: "ready", incident, nav }, NOW);
+
+describe("cockpit", () => {
+  it("draws the cursor on each menu item without moving the others", () => {
+    expect(
+      ["accept", "reject", "runbook"].map((cursor) =>
+        textOf(readyState(ready, { open: "cockpit", cursor: cursor as "accept" }), "menu"),
+      ),
+    ).toEqual([
+      "▶ ACCEPT             REJECT             RUNBOOK",
+      "     ACCEPT        ▶ REJECT             RUNBOOK",
+      "     ACCEPT             REJECT        ▶ RUNBOOK",
     ]);
   });
 
-  it("marks the last snapshot as last known while offline", () => {
-    const texts = textContents(render({ ...online, connection: "offline" }));
-    expect(texts[1]).toBe("19:14   WS ×");
-    expect(texts[3]?.split("\n")[0]).toBe("○ ALL SYSTEMS NOMINAL · last known");
-  });
-
-  it("shows a connecting state and no service list before any snapshot", () => {
-    const texts = textContents(render(initialState(at(19, 14))));
-    expect(texts[1]).toBe("19:14   WS …");
-    expect(texts[3]).toBe("○ CONNECTING\nWaiting for the OnCall server…");
-    expect(texts.join("\n")).not.toContain("Services");
-  });
-
-  it("waits for the first status once connected, still without a service list", () => {
-    const texts = textContents(render({ ...initialState(at(19, 14)), connection: "online" }));
-    expect(texts[1]).toBe("19:14   WS √");
-    expect(texts[3]).toBe("○ CONNECTED\nWaiting for the first status…");
-  });
-
-  it("says the server is unreachable when offline before any snapshot", () => {
-    const texts = textContents(render({ ...initialState(at(19, 14)), connection: "offline" }));
-    expect(texts[3]).toBe("× SERVER UNREACHABLE\nRetrying in the background…");
-  });
-
-  it("keeps every text within the container byte limit, even with a long service list", () => {
-    const services = Array.from({ length: 200 }, (_, i) => `service-number-${i}`);
-    const page = render({
-      ...online,
-      snapshot: { type: "STANDBY", serverTime: 0, services, recent: [] },
-    });
-    const texts = textContents(page);
-    for (const text of texts) expect(utf8Bytes(text)).toBeLessThanOrEqual(TEXT_CONTAINER_MAX_BYTES);
-    expect(texts[3]).toBe(
-      "● ALL SYSTEMS NOMINAL\nServices: service-number-0, service-numbe… (0 active)",
+  it("offers two items and no runbook hint when no runbook matched", () => {
+    const { matchedRunbook: _r, ...diagnosis } = DIAGNOSIS;
+    const state = readyState({ ...ready, diagnosis });
+    expect(textOf(state, "menu")).toBe("▶ ACCEPT             REJECT");
+    expect(textOf(state, "hint")).toBe(
+      "SCROLL move · TAP open                                        19:20   WS √",
     );
   });
 
-  it("has exactly one container that captures events", () => {
-    for (const state of [online, initialState(0)]) {
-      expect(render(state).containers.filter((c) => c.captures)).toHaveLength(1);
+  it("puts the incident notice on the hint line, bright", () => {
+    const state = readyState({ ...ready, notice: "Merge failed: branch protection" });
+    expect(textOf(state, "hint")).toBe(
+      "▲ Merge failed: branch protection                         19:20   WS √",
+    );
+    expect(brightnessOf(state, "hint")).toBe(4);
+  });
+
+  it("waits for the error series without a number or a time range", () => {
+    expect(textOf(readyState({ ...ready, errorRateSeries: [] }), "legend")).toBe(
+      "… err/m · loading the error rate",
+    );
+  });
+
+  it("drops the rising mark once the rate stops rising", () => {
+    expect(textOf(readyState({ ...ready, errorRateSeries: [40, 42, 30] }), "legend")).toBe(
+      "30 err/m · 19:12–19:14",
+    );
+  });
+
+  it("wraps the longest legal cause and fix at phrase boundaries with no stray fragment", () => {
+    const state = readyState({
+      ...ready,
+      diagnosis: {
+        ...DIAGNOSIS,
+        rootCauseOneLiner: "Null cart.items from v2.14.3 (cart.ts)",
+        proposedFixOneLiner: "Guard empty cart.items -> return 400 (PR3)",
+      },
+    });
+    expect(textOf(state, "cause")).toBe("Null cart.items from\nv2.14.3 (cart.ts)");
+    expect(textOf(state, "fix")).toBe(
+      "PR #412 · Tests 18/18 √\nGuard empty cart.items →\nreturn 400 (PR3)",
+    );
+  });
+
+  it("marks failing tests with ×", () => {
+    const state = readyState({
+      ...ready,
+      diagnosis: { ...DIAGNOSIS, pullRequest: { ...DIAGNOSIS.pullRequest, testsPassed: 17 } },
+    });
+    expect(textOf(state, "fix").split("\n")[0]).toBe("PR #412 · Tests 17/18 ×");
+  });
+
+  it("keeps one container layout across cursor, notice and series, so it never rebuilds", () => {
+    const layout = (state: AppState) =>
+      render(state).containers.map((c: Container) => {
+        if (c.kind === "text") {
+          const { content: _c, brightness: _b, ...rest } = c;
+          return rest;
+        }
+        if (c.kind === "image") {
+          const { pixels: _p, ...rest } = c;
+          return rest;
+        }
+        return c;
+      });
+    const base = layout(readyState());
+    const variants = [
+      readyState(ready, { open: "cockpit", cursor: "reject" }),
+      readyState(ready, { open: "cockpit", cursor: "runbook" }),
+      readyState({ ...ready, notice: "Merge failed: branch protection" }),
+      readyState({ ...ready, errorRateSeries: [] }),
+      { ...readyState(), connection: "offline" as const },
+      { ...readyState(), error: "REJECT_FIX is not allowed while tweaking" },
+    ];
+    for (const state of variants) expect(layout(state)).toEqual(base);
+    expect(base.map((c) => [c.kind, c.id, c.name, c.x, c.y, c.width, c.height])).toEqual([
+      ["text", 1, "title", 16, 4, 544, 35],
+      ["text", 2, "input", 562, 0, 14, 288],
+      ["text", 3, "rule", 16, 42, 544, 1],
+      ["image", 10, "spark", 8, 50, 280, 128],
+      ["text", 5, "legend", 16, 180, 272, 35],
+      ["text", 6, "cause", 300, 48, 260, 62],
+      ["text", 7, "fix", 300, 114, 260, 89],
+      ["text", 8, "menu", 16, 216, 544, 35],
+      ["text", 4, "hint", 16, 250, 544, 35],
+    ]);
+  });
+
+  it("draws an empty series as a sparkline image of the same size", () => {
+    const image = render(readyState({ ...ready, errorRateSeries: [] })).containers.find(
+      (c) => c.kind === "image",
+    );
+    expect(image?.kind === "image" && image.pixels.length).toBe(280 * 128);
+  });
+});
+
+describe("accept confirm", () => {
+  const confirm = (
+    hold: Extract<Extract<View, { phase: "ready" }>["nav"], { open: "accept" }>["hold"],
+  ) => readyState(ready, { open: "accept", cursor: "accept", hold });
+
+  it("shows an empty bar before the hold", () => {
+    const state = confirm({ kind: "idle" });
+    expect(textOf(state, "bar")).toBe("▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁");
+    expect(textOf(state, "caption")).toBe("Hold 2 s to merge · 3 s to undo");
+  });
+
+  it("says the ring was released early, brightly, and shows an empty bar", () => {
+    const state = confirm({ kind: "released_early" });
+    expect(textOf(state, "bar")).toBe("▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁");
+    expect(textOf(state, "hint")).toBe(
+      "Released early · nothing sent · hold the full 2 s    19:20   WS √",
+    );
+    expect(brightnessOf(state, "hint")).toBe(4);
+  });
+
+  it("shows a full bar while the server answers the accept", () => {
+    const state = confirm({ kind: "sent" });
+    expect(textOf(state, "bar")).toBe("████████████████████");
+    expect(textOf(state, "caption")).toBe("Accepted · waiting for the server…");
+  });
+});
+
+describe("undo bar", () => {
+  const undo = (now: number, undoSent = false) =>
+    stateWith({ phase: "undo_window", incident: undoWindow, nav: { undoSent } }, now);
+
+  it("counts down in whole seconds and drains the bar", () => {
+    expect(textOf(undo(undoWindow.undoDeadline - 1500), "headline")).toBe("Merging PR #412 in 2…");
+    expect(textOf(undo(undoWindow.undoDeadline - 1500), "bar")).toBe("█████████████▁▁▁▁▁▁▁▁▁▁▁▁▁");
+    expect(textOf(undo(undoWindow.undoDeadline - 400), "headline")).toBe("Merging PR #412 in 1…");
+    expect(textOf(undo(undoWindow.undoDeadline + 200), "headline")).toBe("Merging PR #412…");
+  });
+
+  it("says the undo went out", () => {
+    expect(textOf(undo(NOW, true), "hint")).toBe(
+      "Undo sent · waiting for the server…                        19:20   WS √",
+    );
+  });
+});
+
+describe("runbook", () => {
+  const long = { ...ready, diagnosis: { ...DIAGNOSIS, matchedRunbook: LONG_RUNBOOK } };
+  const at = (step: number) => readyState(long, { open: "runbook", cursor: "accept", step });
+
+  it("shows the selected step in full and cuts the others to one line", () => {
+    const state = at(0);
+    expect(textOf(state, "title")).toBe("RUNBOOK · Checkout 5xx after a deploy · 2/8 done");
+    expect(textOf(state, "cursor")).toBe("▶\n\n\n\n\n");
+    expect(textOf(state, "checks")).toBe("■\n\n■\n□\n□\n□");
+    expect(textOf(state, "steps")).toBe(
+      [
+        "1. Confirm the error spike lines up",
+        "    with the latest checkout-api deploy",
+        "2. Check the Sentry release health page for the new…",
+        "3. Compare the failing request payloads with yester…",
+        "4. Roll back the deploy if more than five percent of…",
+        "5. Guard the empty cart path and return a 400 inst…",
+      ].join("\n"),
+    );
+  });
+
+  it("scrolls to keep one step of look-ahead under the cursor and stops at the end", () => {
+    expect(textOf(at(4), "steps").split("\n")[0]).toBe(
+      "2. Check the Sentry release health page for the new…",
+    );
+    expect(textOf(at(7), "steps").split("\n")).toEqual([
+      "3. Compare the failing request payloads with yester…",
+      "4. Roll back the deploy if more than five percent of…",
+      "5. Guard the empty cart path and return a 400 inst…",
+      "6. Add a regression test that posts an empty cart to…",
+      "7. Watch the error rate return to baseline for fifteen…",
+      "8. Write up the timeline in the incident channel",
+    ]);
+  });
+});
+
+describe("standby", () => {
+  it("marks the last snapshot as last known while offline", () => {
+    const state = {
+      ...stateWith({ phase: "standby", standby }, NOW),
+      connection: "offline" as const,
+    };
+    expect(textOf(state, "hint")).toBe(
+      "TAP sync status · 2×TAP exit on-call shift           19:20   WS ×",
+    );
+    expect(brightnessOf(state, "hint")).toBe(4);
+    expect(textOf(state, "body").split("\n")[0]).toBe("○ ALL SYSTEMS NOMINAL · last known");
+  });
+
+  it("shows connecting, connected and unreachable before any snapshot", () => {
+    const body = (connection: AppState["connection"]) =>
+      textOf({ ...initialState(NOW), connection }, "body");
+    expect(body("connecting")).toBe("○ CONNECTING\nWaiting for the OnCall server…");
+    expect(body("online")).toBe("○ CONNECTED\nWaiting for the first status…");
+    expect(body("offline")).toBe("× SERVER UNREACHABLE\nRetrying in the background…");
+  });
+});
+
+describe("every page", () => {
+  const stress: AppState[] = [
+    ...CASES.map(({ view }) => stateWith(view, NOW)),
+    readyState({
+      ...ready,
+      notice: "x".repeat(400),
+      diagnosis: {
+        ...DIAGNOSIS,
+        rootCauseOneLiner: "Null cart.items from v2.14.3 (cart.ts)",
+        proposedFixOneLiner: "Guard empty cart.items -> return 400 (PR3)",
+        matchedRunbook: { ...LONG_RUNBOOK, steps: LONG_RUNBOOK.steps.map((s) => s.repeat(20)) },
+      },
+    }),
+    readyState(
+      {
+        ...ready,
+        diagnosis: { ...DIAGNOSIS, matchedRunbook: { ...LONG_RUNBOOK, title: "t".repeat(500) } },
+      },
+      { open: "runbook", cursor: "runbook", step: 3 },
+    ),
+    { ...readyState(), error: "e".repeat(2000) },
+    stateWith(
+      { phase: "failed", incident: { ...failed, reason: "why ".repeat(400) }, nav: null },
+      NOW,
+    ),
+    stateWith(
+      {
+        phase: "standby",
+        standby: { ...standby, services: Array.from({ length: 200 }, (_, i) => `service-${i}`) },
+      },
+      NOW,
+    ),
+  ];
+
+  it("keeps every text within the container byte limit", () => {
+    for (const state of stress) {
+      for (const text of textContents(render(state))) {
+        expect(utf8Bytes(text)).toBeLessThanOrEqual(TEXT_CONTAINER_MAX_BYTES);
+      }
     }
   });
 
-  it("keeps every container on the 576x288 lens with a right margin", () => {
-    for (const c of render(online).containers) {
-      expect(c.x).toBeGreaterThanOrEqual(16);
-      expect(c.x + c.width).toBeLessThanOrEqual(552);
-      expect(c.y + c.height).toBeLessThanOrEqual(288);
+  it("has exactly one event-capturing container, which shows nothing", () => {
+    for (const state of stress) {
+      const capturing = render(state).containers.filter((c) => c.captures);
+      expect(capturing).toHaveLength(1);
+      expect(capturing[0]?.kind === "text" && capturing[0].content).toBe(" ");
+    }
+  });
+
+  it("stays within the SDK's container limits and on the lens", () => {
+    for (const state of stress) {
+      const { containers } = render(state);
+      expect(containers.length).toBeLessThanOrEqual(12);
+      expect(containers.filter((c) => c.kind === "text").length).toBeLessThanOrEqual(8);
+      expect(new Set(containers.map((c) => c.id)).size).toBe(containers.length);
+      for (const c of containers) {
+        expect(c.x).toBeGreaterThanOrEqual(0);
+        expect(c.y).toBeGreaterThanOrEqual(0);
+        expect(c.x + c.width).toBeLessThanOrEqual(GLASS_WIDTH);
+        expect(c.y + c.height).toBeLessThanOrEqual(GLASS_HEIGHT);
+      }
     }
   });
 });
