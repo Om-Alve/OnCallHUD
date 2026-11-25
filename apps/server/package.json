@@ -7,6 +7,8 @@
     "dev": "tsx watch --env-file-if-exists=../../.env src/main.ts",
     "start": "tsx --env-file-if-exists=../../.env src/main.ts",
     "send-fake-sentry": "tsx --env-file-if-exists=../../.env scripts/send-fake-sentry.ts",
+    "notion:setup": "tsx --env-file-if-exists=../../.env scripts/notion-setup.ts",
+    "notion:smoke": "tsx --env-file-if-exists=../../.env scripts/notion-smoke.ts",
     "typecheck": "tsc --noEmit -p ."
   },
   "dependencies": {

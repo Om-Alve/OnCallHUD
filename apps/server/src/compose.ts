@@ -11,6 +11,7 @@ import {
   FakeSourceControl,
 } from "./fakes";
 import type { Logger } from "./incident-service";
+import { notionAdapters } from "./notion";
 import type {
   ChatChannel,
   Fixer,
@@ -38,12 +39,14 @@ function chat(_config: Config, _log: Logger): Chosen<ChatChannel[]> {
   return { adapter: "fake", port: [new FakeChatChannel({ name: "fake-chat" })] };
 }
 
-function incidentLog(_config: Config, _log: Logger): Chosen<IncidentLog> {
-  return { adapter: "fake", port: new FakeIncidentLog() };
+function incidentLog(config: Config, log: Logger): Chosen<IncidentLog> {
+  if (!config.notion) return { adapter: "fake", port: new FakeIncidentLog() };
+  return { adapter: "notion", port: notionAdapters(config.notion, log).incidentLog };
 }
 
-function runbooks(_config: Config, _log: Logger): Chosen<Runbooks> {
-  return { adapter: "fake", port: new FakeRunbooks() };
+function runbooks(config: Config, log: Logger): Chosen<Runbooks> {
+  if (!config.notion) return { adapter: "fake", port: new FakeRunbooks() };
+  return { adapter: "notion", port: notionAdapters(config.notion, log).runbooks };
 }
 
 function metrics(_config: Config, _log: Logger): Chosen<Metrics> {
