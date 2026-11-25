@@ -1,0 +1,167 @@
+import type {
+  Diagnosis,
+  Incident,
+  IncidentIn,
+  Phase,
+  ProgressStep,
+  PullRequestStatus,
+} from "./incident";
+
+export const HOLD_TO_ACCEPT_MS = 2000;
+export const UNDO_WINDOW_MS = 3000;
+
+export type IncidentEvent =
+  | { type: "progress"; step: ProgressStep }
+  | { type: "diagnosed"; diagnosis: Diagnosis }
+  | { type: "agent_failed"; reason: string }
+  | { type: "tweak_requested"; instruction: string }
+  | { type: "tweak_failed"; reason: string }
+  | { type: "accept"; at: number }
+  | { type: "undo" }
+  | { type: "undo_window_elapsed" }
+  | { type: "executed"; at: number; pullRequestStatus: PullRequestStatus }
+  | { type: "execute_failed"; reason: string }
+  | { type: "reject"; at: number }
+  | { type: "runbook_step_checked"; stepIndex: number; checked: boolean };
+
+export type IncidentEventType = IncidentEvent["type"];
+export type IncidentEventOf<T extends IncidentEventType> = Extract<IncidentEvent, { type: T }>;
+
+export type TransitionResult =
+  | { ok: true; incident: Incident }
+  | {
+      ok: false;
+      error: { code: "illegal_transition"; phase: Phase; event: IncidentEventType };
+    };
+
+// A handler returns null when the event is accepted by the phase but its payload is not applicable.
+type Handlers<P extends Phase> = {
+  [T in IncidentEventType]?: (
+    incident: IncidentIn<P>,
+    event: IncidentEventOf<T>,
+  ) => Incident | null;
+};
+
+type WithDiagnosis = Extract<Incident, { diagnosis: Diagnosis }>;
+
+function common(incident: Incident) {
+  const {
+    incidentId,
+    service,
+    severity,
+    sentryIssueUrl,
+    errorRateSeries,
+    openedAt,
+    slackThreadTs,
+    notionIncidentPageId,
+  } = incident;
+  return {
+    incidentId,
+    service,
+    severity,
+    sentryIssueUrl,
+    errorRateSeries,
+    openedAt,
+    ...(slackThreadTs === undefined ? {} : { slackThreadTs }),
+    ...(notionIncidentPageId === undefined ? {} : { notionIncidentPageId }),
+  };
+}
+
+function toReady(incident: WithDiagnosis, notice?: string): Incident {
+  return {
+    ...common(incident),
+    phase: "ready",
+    diagnosis: incident.diagnosis,
+    ...(notice === undefined ? {} : { notice }),
+  };
+}
+
+function withPullRequestStatus(diagnosis: Diagnosis, status: PullRequestStatus): Diagnosis {
+  return { ...diagnosis, pullRequest: { ...diagnosis.pullRequest, status } };
+}
+
+const table: { [P in Phase]: Handlers<P> } = {
+  triaging: {
+    progress: (incident, { step }) => {
+      const exists = incident.steps.some((s) => s.id === step.id);
+      const steps = exists
+        ? incident.steps.map((s) => (s.id === step.id ? step : s))
+        : [...incident.steps, step];
+      return { ...incident, steps };
+    },
+    diagnosed: (incident, { diagnosis }) => ({ ...common(incident), phase: "ready", diagnosis }),
+    agent_failed: (incident, { reason }) => ({ ...common(incident), phase: "failed", reason }),
+  },
+  ready: {
+    tweak_requested: (incident, { instruction }) => ({
+      ...common(incident),
+      phase: "tweaking",
+      diagnosis: incident.diagnosis,
+      instruction,
+    }),
+    accept: (incident, { at }) => ({
+      ...common(incident),
+      phase: "undo_window",
+      diagnosis: incident.diagnosis,
+      undoDeadline: at + UNDO_WINDOW_MS,
+    }),
+    reject: (incident, { at }) => ({
+      ...common(incident),
+      phase: "escalated",
+      diagnosis: withPullRequestStatus(incident.diagnosis, "CLOSED"),
+      escalatedAt: at,
+    }),
+    runbook_step_checked: (incident, { stepIndex, checked }) => {
+      const runbook = incident.diagnosis.matchedRunbook;
+      if (!runbook || !Number.isInteger(stepIndex) || stepIndex < 0) return null;
+      if (stepIndex >= runbook.steps.length) return null;
+      const others = runbook.checkedSteps.filter((i) => i !== stepIndex);
+      const checkedSteps = checked ? [...others, stepIndex].sort((a, b) => a - b) : others;
+      return {
+        ...incident,
+        diagnosis: { ...incident.diagnosis, matchedRunbook: { ...runbook, checkedSteps } },
+      };
+    },
+  },
+  tweaking: {
+    diagnosed: (incident, { diagnosis }) => ({ ...common(incident), phase: "ready", diagnosis }),
+    tweak_failed: (incident, { reason }) => toReady(incident, reason),
+  },
+  undo_window: {
+    undo: (incident) => toReady(incident),
+    undo_window_elapsed: (incident) => ({
+      ...common(incident),
+      phase: "executing",
+      diagnosis: incident.diagnosis,
+    }),
+  },
+  executing: {
+    executed: (incident, { at, pullRequestStatus }) => ({
+      ...common(incident),
+      phase: "resolved",
+      diagnosis: withPullRequestStatus(incident.diagnosis, pullRequestStatus),
+      resolvedAt: at,
+    }),
+    execute_failed: (incident, { reason }) => toReady(incident, reason),
+  },
+  resolved: {},
+  escalated: {},
+  failed: {},
+};
+
+type AnyHandler = (incident: Incident, event: IncidentEvent) => Incident | null;
+
+export function transition(incident: Incident, event: IncidentEvent): TransitionResult {
+  // TypeScript cannot correlate the phase and event unions through the index, so the lookup is widened.
+  const handler = (table[incident.phase] as Partial<Record<IncidentEventType, AnyHandler>>)[
+    event.type
+  ];
+  const next = handler ? handler(incident, event) : null;
+  if (next === null) {
+    return {
+      ok: false,
+      error: { code: "illegal_transition", phase: incident.phase, event: event.type },
+    };
+  }
+  return { ok: true, incident: next };
+}
