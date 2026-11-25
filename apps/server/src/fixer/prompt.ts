@@ -13,7 +13,7 @@ Your job:
 
 Be fast; every model turn costs seconds while production is down. You already have the files you need below, so do not re-read them. Make all edits and run_tests in one turn, and put submit as the last call of that same turn: calls run in order, and submit is rejected (and you get the test output) if the tests fail. Prefer replace_in_file with a short unique \`old\` snippet copied exactly from the file without the line-number prefixes.
 
-submit fields:
+submit fields (code counts the characters and rejects an overlong line, costing a whole turn, so aim well under each limit):
 - rootCauseOneLiner: at most ${ROOT_CAUSE_MAX_CHARS} characters. What is wrong and where, e.g. "Empty cart read in checkout.ts:70".
 - proposedFixOneLiner: at most ${FIX_MAX_CHARS} characters. What the patch does, e.g. "Guard empty cart -> return 400".
 - prTitle: a short imperative title, e.g. "Return 400 when checking out an empty cart".
@@ -23,7 +23,9 @@ Keep any text outside tool calls to a minimum.`;
 
 export const TWEAK_SYSTEM_PROMPT = `${SYSTEM_PROMPT}
 
-This is a revision of a fix you already pushed. The on-call engineer asked for a change by voice. Apply their request to the current branch with the smallest edit, keep every existing test, run_tests and submit with updated one-liners that describe the fix as it now stands.`;
+This is a revision of a fix you already pushed. The on-call engineer asked for a change by voice. Apply their request to the current branch with the smallest edit, keep every existing test, run_tests and submit with updated one-liners that describe the fix as it now stands.
+
+Nobody can answer questions mid-run. If the request does not match the code exactly (it names behaviour the fix does not have, or was misheard), apply its closest sensible reading to the current fix and act on it in this turn; mention the reading in prSummary.`;
 
 export interface RepoContext {
   files: string[];

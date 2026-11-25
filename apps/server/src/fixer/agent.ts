@@ -305,7 +305,8 @@ export async function runAgent(input: RunAgentInput): Promise<AgentResult> {
     if (uses.length === 0) {
       messages.push({
         role: "user",
-        content: "Continue with the tools. Finish by calling submit.",
+        content:
+          "No one will reply to text. Act now with the tools: make the edits, run_tests and submit in one turn.",
       });
       continue;
     }
