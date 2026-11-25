@@ -1,11 +1,24 @@
 // Test support: local bare repositories as remotes and a model that replays scripted turns.
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type Anthropic from "@anthropic-ai/sdk";
 import type { Model, ModelReply } from "./agent";
+
+const roots: string[] = [];
+
+function tempRoot(prefix: string): string {
+  const root = mkdtempSync(join(tmpdir(), prefix));
+  roots.push(root);
+  return root;
+}
+
+/** Deletes every repository this module created. */
+export function removeTestRepos(): void {
+  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+}
 
 const ISOLATED_GIT = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
 
@@ -17,7 +30,7 @@ export function git(args: string[], cwd: string): string {
 
 /** A bare repo with one commit on main holding `files`. Returns the bare repo path. */
 export function bareRepo(files: Record<string, string>): string {
-  const root = mkdtempSync(join(tmpdir(), "oncall-test-remote-"));
+  const root = tempRoot("oncall-test-remote-");
   const work = join(root, "work");
   const bare = join(root, "remote.git");
   mkdirSync(work);
@@ -34,7 +47,7 @@ export function bareRepo(files: Record<string, string>): string {
 
 /** A bare repo with the real checkout-api demo history, built by its build-history.sh. */
 export function demoBareRepo(): string {
-  const root = mkdtempSync(join(tmpdir(), "oncall-test-demo-"));
+  const root = tempRoot("oncall-test-demo-");
   const bare = join(root, "remote.git");
   git(["init", "-q", "--bare", "-b", "main", bare], root);
   const script = fileURLToPath(

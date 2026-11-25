@@ -5,7 +5,15 @@ import { loadConfig } from "../config";
 import { FakeFixer, FakeRunbooks } from "../fakes";
 import type { Alert } from "../ports";
 import { ClaudeFixer, type PullRequestOpener } from "./claude-fixer";
-import { bareRepo, call, demoBareRepo, git, ScriptedModel, TINY_REPO } from "./testing";
+import {
+  bareRepo,
+  call,
+  demoBareRepo,
+  git,
+  removeTestRepos,
+  ScriptedModel,
+  TINY_REPO,
+} from "./testing";
 
 const OFFLINE_INSTALL = ["ci", "--offline", "--ignore-scripts", "--no-audit", "--no-fund"];
 
@@ -39,6 +47,7 @@ class FakeOpener implements PullRequestOpener {
 const fixers: ClaudeFixer[] = [];
 afterEach(async () => {
   await Promise.all(fixers.splice(0).map((fixer) => fixer.removeWorkspaces()));
+  removeTestRepos();
 });
 
 function fixer(input: {

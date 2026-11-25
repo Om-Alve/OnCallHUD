@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { type RunAgentInput, runAgent } from "./agent";
-import { bareRepo, call, ScriptedModel, TINY_REPO } from "./testing";
+import { bareRepo, call, removeTestRepos, ScriptedModel, TINY_REPO } from "./testing";
 import { Workspace } from "./workspace";
 
 const FIX = call("replace_in_file", {
@@ -24,6 +24,7 @@ const SUBMIT = call("submit", {
 const workspaces: Workspace[] = [];
 afterEach(async () => {
   await Promise.all(workspaces.splice(0).map((ws) => ws.remove()));
+  removeTestRepos();
 });
 
 async function tinyWorkspace(): Promise<Workspace> {
