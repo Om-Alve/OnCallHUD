@@ -11,7 +11,8 @@
     "lint": "biome check .",
     "format": "biome check --write .",
     "test": "vitest run",
-    "check": "pnpm typecheck && pnpm lint && pnpm test"
+    "check": "pnpm typecheck && pnpm lint && pnpm test",
+    "dev:server": "pnpm --filter @oncall-hud/server dev"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.9",

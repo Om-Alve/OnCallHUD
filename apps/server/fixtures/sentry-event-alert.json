@@ -1,0 +1,130 @@
+{
+  "action": "triggered",
+  "actor": {
+    "id": "sentry",
+    "name": "Sentry",
+    "type": "application"
+  },
+  "data": {
+    "event": {
+      "_ref": 4508123456789504,
+      "_ref_version": 2,
+      "contexts": {
+        "runtime": { "name": "node", "type": "runtime", "version": "v22.11.0" },
+        "os": { "name": "Linux", "type": "os", "kernel_version": "6.1.0" },
+        "trace": {
+          "trace_id": "5f0d2c9e8a1b4c7d9e3f2a1b0c9d8e7f",
+          "span_id": "a1b2c3d4e5f60718",
+          "op": "http.server",
+          "status": "internal_error",
+          "type": "trace"
+        }
+      },
+      "culprit": "POST /api/checkout",
+      "datetime": "2026-11-25T19:14:03.512000Z",
+      "dist": null,
+      "environment": "production",
+      "event_id": "9c1e7a4b2d3f4e5a8b6c7d8e9f0a1b2c",
+      "exception": {
+        "values": [
+          {
+            "mechanism": { "handled": false, "type": "onuncaughtexception" },
+            "stacktrace": {
+              "frames": [
+                {
+                  "abs_path": "/app/node_modules/express/lib/router/layer.js",
+                  "colno": 5,
+                  "context_line": "    fn(req, res, next);",
+                  "filename": "/app/node_modules/express/lib/router/layer.js",
+                  "function": "Layer.handle [as handle_request]",
+                  "in_app": false,
+                  "lineno": 95,
+                  "module": "express.lib.router:layer"
+                },
+                {
+                  "abs_path": "/app/src/routes.ts",
+                  "colno": 20,
+                  "context_line": "  const total = checkout(req.body.cart);",
+                  "filename": "src/routes.ts",
+                  "function": "<anonymous>",
+                  "in_app": true,
+                  "lineno": 31,
+                  "module": "routes"
+                },
+                {
+                  "abs_path": "/app/src/checkout.ts",
+                  "colno": 42,
+                  "context_line": "  const subtotal = cart.items.reduce((sum, item) => sum + item.price, 0);",
+                  "filename": "src/checkout.ts",
+                  "function": "checkout",
+                  "in_app": true,
+                  "lineno": 84,
+                  "module": "checkout",
+                  "pre_context": ["export function checkout(cart: Cart): number {"],
+                  "post_context": ["  return applyDiscounts(subtotal, cart);"]
+                }
+              ]
+            },
+            "type": "TypeError",
+            "value": "Cannot read properties of undefined (reading 'price')"
+          }
+        ]
+      },
+      "fingerprint": ["{{ default }}"],
+      "hashes": ["8f14e45fceea167a5a36dedd4bea2543"],
+      "issue_id": "6012345678",
+      "issue_url": "https://sentry.io/api/0/issues/6012345678/",
+      "key_id": "4123456",
+      "level": "error",
+      "location": "src/checkout.ts",
+      "logger": "",
+      "message": "",
+      "metadata": {
+        "filename": "src/checkout.ts",
+        "function": "checkout",
+        "type": "TypeError",
+        "value": "Cannot read properties of undefined (reading 'price')"
+      },
+      "platform": "node",
+      "project": 4508123456789504,
+      "received": 1795633243.512,
+      "release": "checkout-api@2.14.3",
+      "request": {
+        "method": "POST",
+        "url": "https://checkout.acme.dev/api/checkout",
+        "headers": [["Content-Type", "application/json"]]
+      },
+      "sdk": {
+        "name": "sentry.javascript.node",
+        "version": "9.12.0",
+        "packages": [{ "name": "npm:@sentry/node", "version": "9.12.0" }]
+      },
+      "tags": [
+        ["environment", "production"],
+        ["handled", "no"],
+        ["level", "error"],
+        ["mechanism", "onuncaughtexception"],
+        ["release", "checkout-api@2.14.3"],
+        ["runtime.name", "node"],
+        ["transaction", "POST /api/checkout"],
+        ["url", "https://checkout.acme.dev/api/checkout"]
+      ],
+      "timestamp": 1795633243.512,
+      "title": "TypeError: Cannot read properties of undefined (reading 'price')",
+      "transaction": "POST /api/checkout",
+      "type": "error",
+      "url": "https://sentry.io/api/0/projects/acme/checkout-api/events/9c1e7a4b2d3f4e5a8b6c7d8e9f0a1b2c/",
+      "user": { "ip_address": "203.0.113.42" },
+      "version": "7",
+      "web_url": "https://sentry.io/organizations/acme/issues/6012345678/events/9c1e7a4b2d3f4e5a8b6c7d8e9f0a1b2c/"
+    },
+    "triggered_rule": "checkout-api P1: new unhandled error",
+    "issue_alert": {
+      "title": "checkout-api P1: new unhandled error",
+      "settings": []
+    }
+  },
+  "installation": {
+    "uuid": "7b3c1d2e-4f5a-4b6c-8d7e-9f0a1b2c3d4e"
+  }
+}

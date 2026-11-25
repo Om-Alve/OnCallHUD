@@ -1,0 +1,124 @@
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { getRequestListener } from "@hono/node-server";
+import { parseClientMessage, type ServerMessage } from "@oncall-hud/protocol";
+import { Hono } from "hono";
+import { cors } from "hono/cors";
+import { type WebSocket, WebSocketServer } from "ws";
+import type { Config } from "./config";
+import { IncidentService, type IncidentServiceOptions } from "./incident-service";
+import { loadFixtureAlert, parseSentryEventAlert, verifySentrySignature } from "./sentry";
+
+const HUD_PATH = "/ws/hud";
+
+export function createApp(service: IncidentService, config: Config): Hono {
+  const fixtureAlert = loadFixtureAlert();
+  const app = new Hono();
+  app.use(cors());
+
+  app.get("/healthz", (c) => c.json({ ok: true }));
+
+  app.get("/api/incidents/active", (c) => c.json(service.snapshot()));
+
+  app.post("/webhooks/sentry", async (c) => {
+    const rawBody = await c.req.text();
+    const signature = c.req.header("sentry-hook-signature");
+    if (!verifySentrySignature(rawBody, signature, config.sentryWebhookSecret)) {
+      return c.json({ error: "invalid signature" }, 401);
+    }
+    const resource = c.req.header("sentry-hook-resource");
+    if (resource !== "event_alert") {
+      return c.json({ ignored: resource ?? "missing Sentry-Hook-Resource" }, 202);
+    }
+    let body: unknown;
+    try {
+      body = JSON.parse(rawBody);
+    } catch {
+      return c.json({ error: "body is not JSON" }, 400);
+    }
+    const parsed = parseSentryEventAlert(body);
+    if (!parsed.ok) return c.json({ error: parsed.error }, 400);
+    return c.json(service.openFromAlert(parsed.alert), 202);
+  });
+
+  app.post("/api/demo/trigger-crash", (c) =>
+    c.json({ mode: "fake", ...service.openFromAlert(fixtureAlert) }, 202),
+  );
+
+  return app;
+}
+
+function send(socket: WebSocket, message: ServerMessage): void {
+  if (socket.readyState === socket.OPEN) socket.send(JSON.stringify(message));
+}
+
+function attachHud(wss: WebSocketServer, service: IncidentService): void {
+  service.subscribe((message) => {
+    for (const socket of wss.clients) send(socket, message);
+  });
+  wss.on("connection", (socket) => {
+    send(socket, service.snapshot());
+    socket.on("message", (data) => {
+      let frame: unknown;
+      try {
+        frame = JSON.parse(data.toString());
+      } catch {
+        send(socket, { type: "ERROR", code: "bad_frame", message: "Frame is not JSON" });
+        return;
+      }
+      const parsed = parseClientMessage(frame);
+      if (!parsed.ok) {
+        send(socket, { type: "ERROR", code: "bad_frame", message: parsed.error });
+        return;
+      }
+      if (parsed.message.type === "SYNC") {
+        send(socket, service.snapshot());
+        return;
+      }
+      const result = service.command(parsed.message);
+      if (!result.ok) send(socket, { type: "ERROR", code: result.code, message: result.message });
+    });
+  });
+}
+
+export interface RunningServer {
+  url: string;
+  service: IncidentService;
+  close(): Promise<void>;
+}
+
+export function startServer(
+  config: Config,
+  options: Omit<IncidentServiceOptions, "services">,
+): Promise<RunningServer> {
+  const service = new IncidentService({ ...options, services: config.services });
+  const app = createApp(service, config);
+  const server = createServer(getRequestListener(app.fetch));
+  const wss = new WebSocketServer({ noServer: true });
+  attachHud(wss, service);
+
+  server.on("upgrade", (request, socket, head) => {
+    if (new URL(request.url ?? "/", "http://localhost").pathname !== HUD_PATH) {
+      socket.destroy();
+      return;
+    }
+    wss.handleUpgrade(request, socket, head, (ws) => wss.emit("connection", ws, request));
+  });
+
+  return new Promise((resolve) => {
+    server.listen(config.port, () => {
+      const { port } = server.address() as AddressInfo;
+      resolve({
+        url: `http://localhost:${port}`,
+        service,
+        close: () =>
+          new Promise((done) => {
+            for (const socket of wss.clients) socket.terminate();
+            wss.close();
+            server.close(() => done());
+            server.closeAllConnections();
+          }),
+      });
+    });
+  });
+}
