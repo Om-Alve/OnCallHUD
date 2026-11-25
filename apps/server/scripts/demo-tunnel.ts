@@ -8,6 +8,7 @@ const org = process.env.SENTRY_ORG || "none-w04";
 const cloudflared = process.env.CLOUDFLARED ?? "cloudflared";
 const URL_PATTERN = /https:\/\/[a-z0-9-]+\.trycloudflare\.com/;
 const URL_TIMEOUT_MS = 30_000;
+const FIRST_PROBE_DELAY_MS = 8_000;
 
 const tunnel = spawn(
   cloudflared,
@@ -61,6 +62,7 @@ async function reachable(url: string): Promise<boolean> {
 }
 
 if (publicUrl) {
+  console.log(`Tunnel: ${publicUrl} -> http://localhost:${port}`);
   const webhookUrl = `${publicUrl}/webhooks/sentry`;
   try {
     const admin = new SentryAdmin();
@@ -77,11 +79,12 @@ if (publicUrl) {
 }
 
 if (publicUrl && !closing) {
-  console.log(`Tunnel: ${publicUrl} -> http://localhost:${port}`);
   if (!(await reachable(`http://localhost:${port}/healthz`))) {
     console.log(`The server is not up on port ${port} yet; the tunnel stays open for it.`);
   } else {
-    // A fresh quick tunnel takes a few seconds before its hostname resolves.
+    // A fresh quick tunnel's hostname resolves only after a few seconds, and a lookup made
+    // before then stays cached here as missing, so the first probe waits.
+    await new Promise((resolve) => setTimeout(resolve, FIRST_PROBE_DELAY_MS));
     const deadline = Date.now() + URL_TIMEOUT_MS;
     while (!closing && Date.now() < deadline && !(await reachable(`${publicUrl}/healthz`))) {
       await new Promise((resolve) => setTimeout(resolve, 1000));
