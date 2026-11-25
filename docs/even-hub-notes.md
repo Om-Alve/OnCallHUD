@@ -7,7 +7,7 @@ The simulator README warns that it "re-implements drawing logic", that list focu
 ## Running the rig
 
 - `sim/rig.ts` boots the scripted hub, Vite on 5183 and the simulator with `--automation-port 9911`. It kills every process group in a `finally` block and on SIGINT/SIGTERM, and saves `artifacts/sim/<scenario>-console.log`.
-- The hub port defaults to 8791. Set `SIM_HUB_PORT` if something else holds it. On the P4 machine a long-running `herdr-even-bridge` owns 8791, so the gate runs used `SIM_HUB_PORT=8795`.
+- The hub port defaults to 8795 (it was 8791 until P5; a long-running `herdr-even-bridge` owns 8791 on the development machine). Set `SIM_HUB_PORT` if something else holds it.
 - Scripts run on Node's built-in type stripping, through `node --import ./sim/register.ts`, not tsx. tsx pulls in esbuild, whose build script pnpm 11 blocks, and that blocked install makes every `pnpm` script fail until root `pnpm-workspace.yaml` allows or denies it.
 - Glasses screenshots are RGBA with a transparent background and green ink. Composite them on black before judging contrast.
 
@@ -87,3 +87,51 @@ Events seen for each input (`listEvents`, `textEvents` in `probe-results.json`):
 - Input is ignored while no container captures events (README). Every page needs exactly one capturing container, including transient ones.
 - The simulator's node launcher spawns the native binary as a child. Killing only the launcher leaves the app running and port 9911 held, so kill the process group (`detached: true` with `process.kill(-pid)`), as the rig does.
 - `evenhub-simulator` rejects non-http(s) target URLs (`data:` fails with "invalid URL format").
+
+## P5 findings (incident screens, 2026-11-25)
+
+From `sim:screens`, `sim:e2e` and throwaway calibration pages on simulator 0.9.5. Screens are in `artifacts/sim/screens-*.png` and `artifacts/sim/e2e-*.png`.
+
+### Text brightness
+
+- `textColor` works on `createStartUpPageContainer`/`rebuildPageContainer` and on `textContainerUpgrade`, so brightness changes need no rebuild. Peak green measured per level: 0 → 131, 1 → 179, 2 → 197, 3 → 230, 4 → 255. Level 0 is still clearly visible, and neighbouring levels are close, so brightness only separates two or three tiers (the screens use 4 for content, 2 or 3 for labels and secondary lines, 1 for gesture hints) ☆.
+- Brightness is per container. Anything that needs its own brightness needs its own container.
+
+### Container budget
+
+- The SDK README limits a page to 12 containers and **8 text containers**. The cockpit uses all 8: title, input, rule, legend, cause, fix, menu, hint. The clock and connection mark moved from a status container at the top right into the hint line at the bottom right to fit.
+
+### Glyph widths
+
+Advance widths in px, measured by drawing each character 20 times (`src/text.ts` holds the full table, rounded up):
+
+| Glyphs | Width |
+| --- | --- |
+| space | about 5 |
+| `i l . , : ; ' \| ! ·` | 4–5 |
+| `f r t ( ) [ ] 1` | 6–7.5 |
+| most lowercase | 10–11.5 |
+| most uppercase, digits | 10–12.5 |
+| `m w M W` | 15–16.5 |
+| `→ @` | 17.5 |
+| `▶ ● ○ ■ □ ▲ █ ▁ ━ ─` | 20.5 |
+
+- Five spaces are as wide as `▶ `, so a menu that swaps `▶ ` for five spaces keeps its items still when the cursor moves.
+- `█` cells with a `▁` track make a clean progress bar; `■`/`□` read well as checkboxes.
+- Text wraps by these widths, so `src/text.ts` breaks lines itself (balanced, preferring a break after `→`, `·`, `,` or `:`) and sizes every line below the container width; the lens never wraps a line on its own.
+
+### The event-capturing container
+
+- **A capturing text container with empty content receives no scroll events at all**, and neither does a 1 px high container holding one space. Clicks and the rest were not checked in that state. A container with any text and room for a line receives them.
+- **The capturing container's text sometimes shifts** by about 10 px (down after down-down-up on the cockpit, up after six downs on a runbook), sometimes with a scrollbar, even when its one line fits. It happened every time in the long `sim:screens` run and never on a fresh page, with rapid input, or with patches on other containers, so the trigger is some earlier history on the page. It is a simulator rendering quirk until hardware says otherwise ☆.
+- What the screens do: a container of its own captures input. It sits in the right margin (x 562, 14 × 288) and holds one space, so there is nothing visible to shift. `sim:screens` checks that the hint line starts at the same row in every screenshot.
+
+### Timing
+
+- A hold measured end to end: the hub received `ACCEPT_FIX` 2006–2009 ms after the rig posted `long_press`, with the plugin scheduling one tick exactly at the 2 s threshold (and 100 ms frames for the bar before it).
+- The undo bar redraws every 100 ms with `textContainerUpgrade` on two containers; nothing visibly lags on the simulator ☆ (BLE on hardware will be slower; the countdown is driven by `undoDeadline`, so a slow frame never stretches the window).
+
+### Real server (`sim:e2e`)
+
+- `apps/server` runs from source with its own `tsx` in a process group, with only `PATH`, `HOME`, `PORT`, `SENTRY_WEBHOOK_SECRET` and `FAKE_AGENT_STEP_MS` in its environment, so every adapter is fake. `tsx` starts the server as a child process: stopping only the parent leaves port 8796 held, so the rig kills the group.
+- The fake metrics adapter delivers the error series while the incident is still triaging, so the diagnosing screen already shows `42 err/m ▲`.
