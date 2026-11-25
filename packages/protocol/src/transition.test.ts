@@ -10,7 +10,6 @@ const common = {
   sentryIssueUrl: "https://sentry.io/organizations/acme/issues/1",
   errorRateSeries: [0, 0, 3, 18, 42],
   openedAt: 1_764_000_000_000,
-  slackThreadTs: "1764000000.000100",
 } satisfies Omit<IncidentIn<"failed">, "phase" | "reason">;
 
 const diagnosis: Diagnosis = {
@@ -73,14 +72,19 @@ const events: { [T in IncidentEventType]: IncidentEventOf<T> } = {
   execute_failed: { type: "execute_failed", reason: "Merge failed: checks pending" },
   reject: { type: "reject", at: 1_764_000_080_000 },
   runbook_step_checked: { type: "runbook_step_checked", stepIndex: 0, checked: true },
+  annotated: {
+    type: "annotated",
+    errorRateSeries: [2, 9, 42],
+    notionIncidentPageId: "notion-inc-204",
+  },
 };
 
 const legal: Record<Phase, IncidentEventType[]> = {
-  triaging: ["progress", "diagnosed", "agent_failed"],
-  ready: ["tweak_requested", "accept", "reject", "runbook_step_checked"],
-  tweaking: ["diagnosed", "tweak_failed"],
-  undo_window: ["undo", "undo_window_elapsed"],
-  executing: ["executed", "execute_failed"],
+  triaging: ["progress", "diagnosed", "agent_failed", "annotated"],
+  ready: ["tweak_requested", "accept", "reject", "runbook_step_checked", "annotated"],
+  tweaking: ["diagnosed", "tweak_failed", "annotated"],
+  undo_window: ["undo", "undo_window_elapsed", "annotated"],
+  executing: ["executed", "execute_failed", "annotated"],
   resolved: [],
   escalated: [],
   failed: [],
@@ -315,6 +319,40 @@ describe("transition: legal events", () => {
   });
 });
 
+describe("transition: annotated", () => {
+  it.each(["triaging", "ready", "tweaking", "undo_window", "executing"] as const)(
+    "%s + annotated sets the series and log page and keeps the phase and its data",
+    (phase) => {
+      expect(transition(frozen(samples[phase]), events.annotated)).toEqual({
+        ok: true,
+        incident: {
+          ...samples[phase],
+          errorRateSeries: [2, 9, 42],
+          notionIncidentPageId: "notion-inc-204",
+        },
+      });
+    },
+  );
+
+  it("annotated with only a log page keeps the existing error series", () => {
+    const result = transition(frozen(samples.undo_window), {
+      type: "annotated",
+      notionIncidentPageId: "notion-inc-204",
+    });
+    expect(result).toEqual({
+      ok: true,
+      incident: {
+        ...common,
+        phase: "undo_window",
+        diagnosis,
+        undoDeadline: 1_764_000_060_000,
+        errorRateSeries: [0, 0, 3, 18, 42],
+        notionIncidentPageId: "notion-inc-204",
+      },
+    });
+  });
+});
+
 describe("transition: illegal events", () => {
   const illegalPairs = (Object.keys(samples) as Phase[]).flatMap((phase) =>
     (Object.keys(events) as IncidentEventType[])
@@ -323,7 +361,7 @@ describe("transition: illegal events", () => {
   );
 
   it("covers every phase and event pair outside the legal list", () => {
-    expect(illegalPairs).toHaveLength(8 * 12 - 13);
+    expect(illegalPairs).toHaveLength(8 * 13 - 18);
   });
 
   it.each(illegalPairs)("%s rejects %s and leaves the incident unchanged", (phase, type) => {

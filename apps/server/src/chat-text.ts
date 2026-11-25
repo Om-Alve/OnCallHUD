@@ -1,4 +1,4 @@
-import type { Diagnosis, Incident } from "@oncall-hud/protocol";
+import type { Diagnosis, Incident, IncidentIn } from "@oncall-hud/protocol";
 import type { Alert } from "./ports";
 
 // Handles from the spec's demo script. They become config once real chat adapters land.
@@ -24,4 +24,8 @@ export function escalatedText(diagnosis: Diagnosis): string {
 
 export function rejectionNote(incident: Incident): string {
   return `Rejected by ${ON_CALL} from OnCall HUD for ${incident.incidentId}. Paging ${BACKUP} for manual triage.`;
+}
+
+export function failedText(incident: IncidentIn<"failed">): string {
+  return `❌ Claude agent could not produce a fix for ${incident.incidentId} (${incident.reason}) — paging ${BACKUP} for manual triage.`;
 }

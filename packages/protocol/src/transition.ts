@@ -22,7 +22,8 @@ export type IncidentEvent =
   | { type: "executed"; at: number; pullRequestStatus: PullRequestStatus }
   | { type: "execute_failed"; reason: string }
   | { type: "reject"; at: number }
-  | { type: "runbook_step_checked"; stepIndex: number; checked: boolean };
+  | { type: "runbook_step_checked"; stepIndex: number; checked: boolean }
+  | { type: "annotated"; errorRateSeries?: number[]; notionIncidentPageId?: string };
 
 export type IncidentEventType = IncidentEvent["type"];
 export type IncidentEventOf<T extends IncidentEventType> = Extract<IncidentEvent, { type: T }>;
@@ -52,7 +53,6 @@ function common(incident: Incident) {
     sentryIssueUrl,
     errorRateSeries,
     openedAt,
-    slackThreadTs,
     notionIncidentPageId,
   } = incident;
   return {
@@ -62,7 +62,6 @@ function common(incident: Incident) {
     sentryIssueUrl,
     errorRateSeries,
     openedAt,
-    ...(slackThreadTs === undefined ? {} : { slackThreadTs }),
     ...(notionIncidentPageId === undefined ? {} : { notionIncidentPageId }),
   };
 }
@@ -80,8 +79,21 @@ function withPullRequestStatus(diagnosis: Diagnosis, status: PullRequestStatus):
   return { ...diagnosis, pullRequest: { ...diagnosis.pullRequest, status } };
 }
 
+// Late data from the incident log and metrics; legal until the incident closes.
+function annotated(
+  incident: Incident,
+  { errorRateSeries, notionIncidentPageId }: IncidentEventOf<"annotated">,
+): Incident {
+  return {
+    ...incident,
+    ...(errorRateSeries === undefined ? {} : { errorRateSeries }),
+    ...(notionIncidentPageId === undefined ? {} : { notionIncidentPageId }),
+  };
+}
+
 const table: { [P in Phase]: Handlers<P> } = {
   triaging: {
+    annotated,
     progress: (incident, { step }) => {
       const exists = incident.steps.some((s) => s.id === step.id);
       const steps = exists
@@ -93,6 +105,7 @@ const table: { [P in Phase]: Handlers<P> } = {
     agent_failed: (incident, { reason }) => ({ ...common(incident), phase: "failed", reason }),
   },
   ready: {
+    annotated,
     tweak_requested: (incident, { instruction }) => ({
       ...common(incident),
       phase: "tweaking",
@@ -124,10 +137,12 @@ const table: { [P in Phase]: Handlers<P> } = {
     },
   },
   tweaking: {
+    annotated,
     diagnosed: (incident, { diagnosis }) => ({ ...common(incident), phase: "ready", diagnosis }),
     tweak_failed: (incident, { reason }) => toReady(incident, reason),
   },
   undo_window: {
+    annotated,
     undo: (incident) => toReady(incident),
     undo_window_elapsed: (incident) => ({
       ...common(incident),
@@ -136,6 +151,7 @@ const table: { [P in Phase]: Handlers<P> } = {
     }),
   },
   executing: {
+    annotated,
     executed: (incident, { at, pullRequestStatus }) => ({
       ...common(incident),
       phase: "resolved",

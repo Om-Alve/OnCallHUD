@@ -7,15 +7,21 @@ import {
   type ServerMessage,
   transition,
 } from "@oncall-hud/protocol";
-import { escalatedText, readyText, rejectionNote, resolvedText, triageText } from "./chat-text";
-import type { Alert, ChatTarget, Ports } from "./ports";
+import {
+  escalatedText,
+  failedText,
+  readyText,
+  rejectionNote,
+  resolvedText,
+  triageText,
+} from "./chat-text";
+import type { Alert, ChatTarget, NeedsHumanReason, Ports } from "./ports";
 
 export type Command = Exclude<ClientMessage, { type: "SYNC" }>;
 export type CommandResult = { ok: true } | { ok: false; code: string; message: string };
 export type OpenResult = { incidentId: string } | { duplicate: true };
 export type Logger = (message: string, error?: unknown) => void;
 type RecentIncident = Extract<ServerMessage, { type: "STANDBY" }>["recent"][number];
-type Annotation = Partial<Pick<Incident, "errorRateSeries" | "notionIncidentPageId">>;
 
 export interface IncidentServiceOptions {
   ports: Ports;
@@ -146,22 +152,16 @@ export class IncidentService {
     if (!result.ok) return false;
     const previous = active.incident.phase;
     active.incident = result.incident;
+    if (result.incident.phase === previous) {
+      this.broadcast({ type: "INCIDENT_UPDATE", incident: result.incident });
+      return true;
+    }
     if (previous === "undo_window") {
       active.cancelUndoTimer?.();
       active.cancelUndoTimer = undefined;
     }
-    if (result.incident.phase === previous) {
-      this.broadcast({ type: "INCIDENT_UPDATE", incident: result.incident });
-    } else {
-      this.enter(active);
-    }
+    this.enter(active);
     return true;
-  }
-
-  private annotate(active: Active, annotation: Annotation): void {
-    if (this.active !== active) return;
-    active.incident = { ...active.incident, ...annotation };
-    this.broadcast({ type: "INCIDENT_UPDATE", incident: active.incident });
   }
 
   private enter(active: Active): void {
@@ -204,11 +204,11 @@ export class IncidentService {
         ),
       );
       incidentLog.createIncident(incident).then(
-        ({ pageId }) => this.annotate(active, { notionIncidentPageId: pageId }),
+        ({ pageId }) => this.dispatch(active, { type: "annotated", notionIncidentPageId: pageId }),
         (error) => this.options.log(`Incident log row failed for ${incident.incidentId}`, error),
       );
       metrics.errorRateSeries(active.alert).then(
-        (errorRateSeries) => this.annotate(active, { errorRateSeries }),
+        (errorRateSeries) => this.dispatch(active, { type: "annotated", errorRateSeries }),
         (error) => this.options.log(`Error series failed for ${incident.incidentId}`, error),
       );
       fixer
@@ -261,20 +261,27 @@ export class IncidentService {
         .catch((error) => this.options.log(`Post-mortem failed for ${incident.incidentId}`, error));
     },
     escalated: (incident, active) => {
-      const { sourceControl, incidentLog } = this.options.ports;
-      sourceControl
+      this.options.ports.sourceControl
         .closePullRequest(incident.diagnosis.pullRequest, rejectionNote(incident))
         .catch((error) =>
           this.options.log(`Closing the PR failed for ${incident.incidentId}`, error),
         );
       this.postToChat(active, "incidents", escalatedText(incident.diagnosis));
-      incidentLog
-        .markEscalated(incident)
-        .catch((error) =>
-          this.options.log(`Marking escalated failed for ${incident.incidentId}`, error),
-        );
+      this.markNeedsHuman(incident, "rejected");
+    },
+    failed: (incident, active) => {
+      this.postToChat(active, "incidents", failedText(incident));
+      this.markNeedsHuman(incident, "agent_failed");
     },
   };
+
+  private markNeedsHuman(incident: Incident, reason: NeedsHumanReason): void {
+    this.options.ports.incidentLog
+      .markNeedsHuman(incident, { reason })
+      .catch((error) =>
+        this.options.log(`Marking needs-human failed for ${incident.incidentId}`, error),
+      );
+  }
 
   private postToChat(active: Active, channel: ChatTarget, text: string): void {
     const incidentId = active.incident.incidentId;

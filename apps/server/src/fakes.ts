@@ -12,6 +12,7 @@ import type {
   Fixer,
   IncidentLog,
   Metrics,
+  NeedsHumanReason,
   OnProgress,
   Ports,
   SourceControl,
@@ -112,7 +113,7 @@ export class FakeChatChannel implements ChatChannel {
 
 export class FakeIncidentLog implements IncidentLog {
   readonly created: Incident[] = [];
-  readonly escalated: Incident[] = [];
+  readonly needsHuman: { incident: Incident; reason: NeedsHumanReason }[] = [];
   readonly postMortems: { incident: Incident; mttrMs: number }[] = [];
 
   async createIncident(incident: Incident): Promise<{ pageId: string }> {
@@ -120,8 +121,11 @@ export class FakeIncidentLog implements IncidentLog {
     return { pageId: `fake-notion-${incident.incidentId}` };
   }
 
-  async markEscalated(incident: Incident): Promise<void> {
-    this.escalated.push(incident);
+  async markNeedsHuman(
+    incident: Incident,
+    { reason }: { reason: NeedsHumanReason },
+  ): Promise<void> {
+    this.needsHuman.push({ incident, reason });
   }
 
   async writePostMortem(incident: Incident, { mttrMs }: { mttrMs: number }): Promise<void> {

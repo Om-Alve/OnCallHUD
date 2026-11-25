@@ -44,7 +44,6 @@ const commonShape = {
   sentryIssueUrl: z.string(),
   errorRateSeries: z.array(z.number()),
   openedAt: z.number(),
-  slackThreadTs: z.string().optional(),
   notionIncidentPageId: z.string().optional(),
 };
 

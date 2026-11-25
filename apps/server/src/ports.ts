@@ -41,9 +41,11 @@ export interface ChatChannel {
   post(message: ChatPost): Promise<{ threadRef: string }>;
 }
 
+export type NeedsHumanReason = "rejected" | "agent_failed";
+
 export interface IncidentLog {
   createIncident(incident: Incident): Promise<{ pageId: string }>;
-  markEscalated(incident: Incident): Promise<void>;
+  markNeedsHuman(incident: Incident, details: { reason: NeedsHumanReason }): Promise<void>;
   writePostMortem(incident: Incident, details: { mttrMs: number }): Promise<void>;
 }
 

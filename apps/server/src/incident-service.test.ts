@@ -216,6 +216,37 @@ describe("IncidentService", () => {
     expect(service.openFromAlert(alert)).toEqual({ incidentId: "INC-205" });
   });
 
+  it("pages the backup and marks the log when the fixer gives up", async () => {
+    const { service, ports } = setup({
+      stepMs: 0,
+      fixerFailsWith: new Error("Could not reproduce"),
+    });
+    service.openFromAlert(alert);
+    await flush();
+    expect(chatTexts(ports).slice(1)).toEqual([
+      "incidents: ❌ Claude agent could not produce a fix for INC-204 (Could not reproduce) — paging @maya for manual triage.",
+    ]);
+    expect(ports.chat[0]?.posts[1]?.threadRef).toBe("fake-chat-1");
+    expect(
+      ports.incidentLog.needsHuman.map(({ incident, reason }) => [incident.incidentId, reason]),
+    ).toEqual([["INC-204", "agent_failed"]]);
+  });
+
+  it("closes the PR, pages the backup and marks the log when the fix is rejected", async () => {
+    const { service, ports } = await openReady();
+    expect(service.command({ type: "REJECT_FIX", incidentId: "INC-204" })).toEqual({ ok: true });
+    await flush();
+    expect(ports.sourceControl.closeCalls.map(({ pullRequest }) => pullRequest.number)).toEqual([
+      412,
+    ]);
+    expect(chatTexts(ports).slice(2)).toEqual([
+      "incidents: ❌ @om rejected AI fix (PR #412) — paging @maya for manual triage.",
+    ]);
+    expect(
+      ports.incidentLog.needsHuman.map(({ incident, reason }) => [incident.incidentId, reason]),
+    ).toEqual([["INC-204", "rejected"]]);
+  });
+
   it("rejects commands for an incident that is not active", async () => {
     const { service } = await openReady();
     expect(service.command({ type: "REJECT_FIX", incidentId: "INC-999" })).toEqual({
