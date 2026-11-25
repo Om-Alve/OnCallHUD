@@ -2,6 +2,7 @@
 // credential group is present; a partial group is a startup error naming the missing variable.
 // One function per port, so each adapter phase edits only its own function and config group.
 import type { Config } from "./config";
+import { DeepgramTranscriber } from "./deepgram";
 import {
   FakeChatChannel,
   FakeFixer,
@@ -9,6 +10,7 @@ import {
   FakeMetrics,
   FakeRunbooks,
   FakeSourceControl,
+  FakeTranscriber,
 } from "./fakes";
 import { createClaudeFixer } from "./fixer";
 import { GitHubSourceControl } from "./github";
@@ -22,6 +24,7 @@ import type {
   Ports,
   Runbooks,
   SourceControl,
+  Transcriber,
 } from "./ports";
 import { SentryApi, SentryMetrics } from "./sentry-api";
 import { SlackChannel } from "./slack";
@@ -73,6 +76,13 @@ function metrics(config: Config, _log: Logger): Chosen<Metrics> {
   return { adapter: "sentry", port: new SentryMetrics(new SentryApi(config.sentry)) };
 }
 
+function transcriber(config: Config, _log: Logger): Chosen<Transcriber> {
+  if (!config.voice.deepgram) {
+    return { adapter: "fake", port: new FakeTranscriber(config.voice.fakeTranscript) };
+  }
+  return { adapter: "deepgram", port: new DeepgramTranscriber(config.voice.deepgram) };
+}
+
 /** Builds every port and logs one line naming the adapter each one uses. */
 export function buildPorts(config: Config, log: Logger): Ports {
   const chosenRunbooks = runbooks(config, log);
@@ -83,6 +93,7 @@ export function buildPorts(config: Config, log: Logger): Ports {
     incidentLog: incidentLog(config, log),
     runbooks: chosenRunbooks,
     metrics: metrics(config, log),
+    transcriber: transcriber(config, log),
   };
   const summary = Object.entries(chosen)
     .map(([name, { adapter }]) => `${name}=${adapter}`)
@@ -95,5 +106,6 @@ export function buildPorts(config: Config, log: Logger): Ports {
     incidentLog: chosen.incidentLog.port,
     runbooks: chosen.runbooks.port,
     metrics: chosen.metrics.port,
+    transcriber: chosen.transcriber.port,
   };
 }

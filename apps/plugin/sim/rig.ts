@@ -1,4 +1,4 @@
-import { type ChildProcess, spawn } from "node:child_process";
+import { type ChildProcess, execFileSync, spawn } from "node:child_process";
 import { createWriteStream, mkdirSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { join, resolve } from "node:path";
@@ -9,7 +9,8 @@ export const ARTIFACTS_DIR = resolve(PLUGIN_DIR, "../../artifacts/sim");
 
 export const VITE_PORT = 5183;
 export const AUTOMATION_PORT = 9911;
-const DEFAULT_HUB_PORT = 8791;
+// 8791 is taken by a long-running bridge on the development machine (docs/even-hub-notes.md).
+const DEFAULT_HUB_PORT = 8795;
 
 const AUTOMATION = `http://127.0.0.1:${AUTOMATION_PORT}`;
 
@@ -32,6 +33,8 @@ export interface ConsoleEntry {
 export interface PageLine {
   id: number;
   screen: string;
+  /** The bridge call that applied the page: "create", "rebuild" or "patch". */
+  via: string;
   texts: string[];
 }
 
@@ -52,9 +55,16 @@ export interface RigOptions {
   extraRoute?: ExtraRoute;
 }
 
-export interface Rig {
-  hub: ScriptedHub;
-  hubUrl: string;
+export interface ServerRigOptions {
+  /** The port apps/server listens on. */
+  port: number;
+  /** The server's whole environment besides PATH and HOME, so no credential leaks in from the shell. */
+  env: Record<string, string>;
+}
+
+export interface BaseRig {
+  /** Where the plugin connects: the scripted hub or the real server. */
+  serverUrl: string;
   input(action: InputAction): Promise<void>;
   screenshot(name: string): Promise<string>;
   /** The id of the newest console entry, to pass as `since` later. */
@@ -70,6 +80,11 @@ export interface Rig {
   /** Waits for a "[page]" line after `since` that satisfies `match`. */
   waitForPage(what: string, since: number, match: (page: PageLine) => boolean): Promise<PageLine>;
   pass(what: string): void;
+}
+
+export interface Rig extends BaseRig {
+  hub: ScriptedHub;
+  hubUrl: string;
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -133,14 +148,24 @@ async function poll<T>(
 class Processes {
   private readonly children: { name: string; child: ChildProcess }[] = [];
 
-  start(name: string, command: string, args: string[], env: Record<string, string>): ChildProcess {
+  start(
+    name: string,
+    command: string,
+    args: string[],
+    env: Record<string, string>,
+    options: { cwd?: string; inheritEnv?: boolean } = {},
+  ): ChildProcess {
     mkdirSync(ARTIFACTS_DIR, { recursive: true });
     const log = createWriteStream(join(ARTIFACTS_DIR, `${name}.log`));
+    const base =
+      options.inheritEnv === false
+        ? { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "" }
+        : process.env;
     // Its own process group, so stopping it also stops whatever it spawned (the simulator's
-    // npm launcher runs the native binary as a child).
+    // npm launcher runs the native binary as a child, and tsx runs the server as one).
     const child = spawn(command, args, {
-      cwd: PLUGIN_DIR,
-      env: { ...process.env, ...env },
+      cwd: options.cwd ?? PLUGIN_DIR,
+      env: { ...base, ...env },
       detached: true,
       stdio: ["ignore", "pipe", "pipe"],
     });
@@ -171,6 +196,24 @@ async function stopGroup(child: ChildProcess): Promise<void> {
   }
 }
 
+const SIMULATOR_BIN = join(PLUGIN_DIR, "node_modules/.bin/evenhub-simulator");
+const BUILT_IN_MIC = "coreaudio:BuiltInMicrophoneDevice";
+
+/**
+ * The microphone the simulator records from: SIM_AUDIO_DEVICE if set, else the Mac's built-in
+ * microphone when it is listed. A Bluetooth headset as the system default delivered all-zero PCM
+ * on one run and room noise on the next, which makes the voice scenarios flaky.
+ */
+function audioDeviceArgs(): string[] {
+  const chosen = process.env.SIM_AUDIO_DEVICE;
+  if (chosen) return ["--aid", chosen];
+  try {
+    const list = execFileSync(SIMULATOR_BIN, ["--list-audio-input-devices"], { encoding: "utf8" });
+    if (list.includes(BUILT_IN_MIC)) return ["--aid", BUILT_IN_MIC];
+  } catch {}
+  return ["--no-aid"];
+}
+
 async function automation(path: string, init?: RequestInit): Promise<Response> {
   const response = await fetch(`${AUTOMATION}${path}`, init);
   if (!response.ok) throw new Error(`${init?.method ?? "GET"} ${path} -> ${response.status}`);
@@ -186,7 +229,7 @@ function parseLine<T>(entry: ConsoleEntry, prefix: string): T | null {
   }
 }
 
-function makeRig(hub: ScriptedHub, hubUrl: string): Rig {
+function makeRig(serverUrl: string): BaseRig {
   const consoleSince = async (since = -1): Promise<ConsoleEntry[]> => {
     const query = since >= 0 ? `?since_id=${since}` : "";
     const body = (await (await automation(`/api/console${query}`)).json()) as {
@@ -197,7 +240,7 @@ function makeRig(hub: ScriptedHub, hubUrl: string): Rig {
 
   const pages = async (since = -1): Promise<PageLine[]> =>
     (await consoleSince(since)).flatMap((entry) => {
-      const page = parseLine<{ screen: string; texts: string[] }>(entry, "[page] ");
+      const page = parseLine<{ screen: string; via: string; texts: string[] }>(entry, "[page] ");
       return page === null ? [] : [{ id: entry.id, ...page }];
     });
 
@@ -209,9 +252,8 @@ function makeRig(hub: ScriptedHub, hubUrl: string): Rig {
       .join("\n");
   };
 
-  const rig: Rig = {
-    hub,
-    hubUrl,
+  const rig: BaseRig = {
+    serverUrl,
     async input(action) {
       await automation("/api/input", {
         method: "POST",
@@ -270,27 +312,27 @@ async function saveConsole(name: string): Promise<void> {
   } catch {}
 }
 
-/**
- * Boots the scripted hub, the Vite dev server and the simulator, runs `body`, and tears all three
- * down whatever happens, including Ctrl-C. Exits the process non-zero if `body` throws.
- */
-export async function runScenario(
+interface Backend {
+  url: string;
+  start(processes: Processes): Promise<void>;
+  stop(): Promise<void>;
+}
+
+async function run<R>(
   name: string,
-  options: RigOptions,
-  body: (rig: Rig) => Promise<void>,
+  path: string | undefined,
+  backend: Backend,
+  makeBody: (base: BaseRig) => R,
+  body: (rig: R) => Promise<void>,
 ): Promise<void> {
   const processes = new Processes();
-  const port = hubPort();
-  const hub = new ScriptedHub(port, options.snapshot, options.extraRoute);
-  const hubUrl = `http://127.0.0.1:${port}`;
-
   let tornDown = false;
   const teardown = async () => {
     if (tornDown) return;
     tornDown = true;
     await saveConsole(name.replace(/[^a-z0-9-]/gi, "-"));
     await processes.stopAll();
-    await hub.stop();
+    await backend.stop();
   };
   const onSignal = (signal: NodeJS.Signals) => {
     console.error(`\n${name}: ${signal}, shutting down`);
@@ -300,28 +342,27 @@ export async function runScenario(
   process.once("SIGTERM", onSignal);
 
   console.log(
-    `${name}: hub ${hubUrl}, vite :${VITE_PORT}, simulator automation :${AUTOMATION_PORT}`,
+    `${name}: backend ${backend.url}, vite :${VITE_PORT}, simulator automation :${AUTOMATION_PORT}`,
   );
   let failed = false;
   try {
     await assertPortFree(VITE_PORT, "vite");
     await assertPortFree(AUTOMATION_PORT, "simulator automation");
-    await assertPortFree(port, "scripted hub");
-    await hub.start();
+    await backend.start(processes);
 
     processes.start(
       "vite",
       join(PLUGIN_DIR, "node_modules/.bin/vite"),
       ["--port", String(VITE_PORT), "--strictPort", "--host", "127.0.0.1"],
-      { VITE_SERVER_URL: hubUrl },
+      { VITE_SERVER_URL: backend.url },
     );
-    const appUrl = `http://127.0.0.1:${VITE_PORT}${options.path ?? "/"}`;
+    const appUrl = `http://127.0.0.1:${VITE_PORT}${path ?? "/"}`;
     await poll("the Vite dev server", async () => (await fetch(appUrl)).ok, { timeoutMs: 20000 });
 
     processes.start(
       "simulator",
-      join(PLUGIN_DIR, "node_modules/.bin/evenhub-simulator"),
-      ["--automation-port", String(AUTOMATION_PORT), "--no-glow", appUrl],
+      SIMULATOR_BIN,
+      ["--automation-port", String(AUTOMATION_PORT), "--no-glow", ...audioDeviceArgs(), appUrl],
       {},
     );
     await poll(
@@ -330,7 +371,7 @@ export async function runScenario(
       { timeoutMs: 30000 },
     );
 
-    await body(makeRig(hub, hubUrl));
+    await body(makeBody(makeRig(backend.url)));
     console.log(`${name}: PASS`);
   } catch (error) {
     failed = true;
@@ -341,4 +382,67 @@ export async function runScenario(
     process.off("SIGTERM", onSignal);
   }
   process.exitCode = failed ? 1 : 0;
+}
+
+/**
+ * Boots the scripted hub, the Vite dev server and the simulator, runs `body`, and tears all three
+ * down whatever happens, including Ctrl-C. Exits the process non-zero if `body` throws.
+ */
+export async function runScenario(
+  name: string,
+  options: RigOptions,
+  body: (rig: Rig) => Promise<void>,
+): Promise<void> {
+  const port = hubPort();
+  const hub = new ScriptedHub(port, options.snapshot, options.extraRoute);
+  const hubUrl = `http://127.0.0.1:${port}`;
+  await run(
+    name,
+    options.path,
+    {
+      url: hubUrl,
+      async start() {
+        await assertPortFree(port, "scripted hub");
+        await hub.start();
+      },
+      stop: () => hub.stop(),
+    },
+    (base): Rig => ({ ...base, hub, hubUrl }),
+    body,
+  );
+}
+
+/** Like runScenario, against the real apps/server started from source with only `options.env`. */
+export async function runServerScenario(
+  name: string,
+  options: ServerRigOptions,
+  body: (rig: BaseRig) => Promise<void>,
+): Promise<void> {
+  const url = `http://127.0.0.1:${options.port}`;
+  const serverDir = resolve(PLUGIN_DIR, "../server");
+  await run(
+    name,
+    undefined,
+    {
+      url,
+      async start(processes) {
+        await assertPortFree(options.port, "server");
+        processes.start(
+          "server",
+          join(serverDir, "node_modules/.bin/tsx"),
+          ["src/main.ts"],
+          { ...options.env, PORT: String(options.port) },
+          { cwd: serverDir, inheritEnv: false },
+        );
+        await poll(
+          "the OnCall server",
+          async () => (await fetch(`${url}/api/incidents/active`)).ok,
+          { timeoutMs: 20000 },
+        );
+      },
+      async stop() {},
+    },
+    (base) => base,
+    body,
+  );
 }

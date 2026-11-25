@@ -19,3 +19,25 @@ export function fitToGlass(text: string, maxChars: number): string {
   if (last >= 0xd800 && last <= 0xdbff) end -= 1;
   return text.slice(0, end) + ELLIPSIS;
 }
+
+// Glyphs measured to render on the lens (docs/even-hub-notes.md, "Glyphs"); everything else is blank.
+const LENS_SYMBOLS = "·•●○√×▲▼▶↑→←»›…—–°±≥─│┌┐└┘├┼━▁▄█■□◆";
+const LENS_REPLACEMENTS: [RegExp, string][] = [
+  [/[✓✔]/gu, "√"],
+  [/[✗❌]/gu, "×"],
+  [/->/g, "→"],
+];
+
+/** Maps text from people and agents to glyphs the lens draws: ✓ to √, ✗ to ×, -> to →; drops the rest. */
+export function toLensGlyphs(text: string): string {
+  let out = text;
+  for (const [pattern, replacement] of LENS_REPLACEMENTS) out = out.replace(pattern, replacement);
+  let kept = "";
+  for (const ch of out) {
+    if (ch === "\n" || (ch >= " " && ch <= "~") || LENS_SYMBOLS.includes(ch)) kept += ch;
+  }
+  return kept
+    .split("\n")
+    .map((line) => line.replace(/ {2,}/g, " ").trim())
+    .join("\n");
+}

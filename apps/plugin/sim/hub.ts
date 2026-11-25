@@ -1,5 +1,10 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import { type ClientMessage, parseClientMessage, type ServerMessage } from "@oncall-hud/protocol";
+import {
+  base64DecodedLength,
+  type ClientMessage,
+  parseClientMessage,
+  type ServerMessage,
+} from "@oncall-hud/protocol";
 import { type WebSocket, WebSocketServer } from "ws";
 
 export type Snapshot = Extract<ServerMessage, { type: "STANDBY" | "INCIDENT_UPDATE" }>;
@@ -11,9 +16,16 @@ export type ExtraRoute = (req: IncomingMessage, res: ServerResponse) => boolean;
  * Stands in for apps/server on the wire: /ws/hud sends the current snapshot on connect and on SYNC,
  * and GET /api/incidents/active returns it, the same way the real server answers.
  */
+export interface Received {
+  /** Date.now() when the frame arrived. */
+  at: number;
+  message: ClientMessage;
+}
+
 export class ScriptedHub {
   readonly port: number;
   readonly received: ClientMessage[] = [];
+  readonly log: Received[] = [];
   readonly rejected: string[] = [];
   private snapshot: Snapshot;
   private readonly extraRoute: ExtraRoute | undefined;
@@ -36,6 +48,12 @@ export class ScriptedHub {
 
   setSnapshot(snapshot: Snapshot): void {
     this.snapshot = snapshot;
+  }
+
+  /** Makes `snapshot` current and pushes it to every connected client, as the server does. */
+  show(snapshot: Snapshot): void {
+    this.snapshot = snapshot;
+    this.push(snapshot);
   }
 
   push(message: ServerMessage): void {
@@ -90,6 +108,7 @@ export class ScriptedHub {
         return;
       }
       this.received.push(parsed.message);
+      this.log.push({ at: Date.now(), message: parsed.message });
       if (parsed.message.type === "SYNC") this.send(ws, this.snapshot);
     });
   }
@@ -110,4 +129,10 @@ export class ScriptedHub {
     res.statusCode = 404;
     res.end("not found");
   }
+}
+
+/** Milliseconds of 16 kHz 16-bit mono audio in a VOICE_TWEAK. */
+export function voiceMs(message: ClientMessage): number {
+  if (message.type !== "VOICE_TWEAK") return 0;
+  return base64DecodedLength(message.pcmBase64) / 32;
 }

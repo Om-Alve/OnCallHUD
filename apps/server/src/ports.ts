@@ -73,6 +73,11 @@ export interface Metrics {
   errorRateSeries(alert: Alert): Promise<number[]>;
 }
 
+export interface Transcriber {
+  /** The words in signed 16-bit little-endian mono PCM, or "" when there were none. */
+  transcribe(pcm: Uint8Array, sampleRate: number): Promise<string>;
+}
+
 export interface Ports {
   fixer: Fixer;
   sourceControl: SourceControl;
@@ -80,4 +85,5 @@ export interface Ports {
   incidentLog: IncidentLog;
   runbooks: Runbooks;
   metrics: Metrics;
+  transcriber: Transcriber;
 }

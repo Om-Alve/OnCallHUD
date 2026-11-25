@@ -21,8 +21,11 @@ export type GlassBridge = Pick<
   | "updateImageRawData"
 >;
 
+/** The bridge call that put a page on the lens; "patch" means text upgrades and image resends only. */
+export type ApplyVia = "create" | "rebuild" | "patch";
+
 export interface GlassDriverOptions {
-  onApplied?: (page: Page) => void;
+  onApplied?: (page: Page, via: ApplyVia) => void;
   onError?: (message: string) => void;
 }
 
@@ -58,6 +61,7 @@ function toContainers(page: Page) {
             ...frameFields(c.frame),
             isEventCapture: capture,
             content: c.content,
+            textColor: c.brightness,
           }),
         );
         break;
@@ -92,7 +96,7 @@ function layoutKey(page: Page): string {
   return JSON.stringify(
     page.containers.map((c) => {
       if (c.kind === "text") {
-        const { content: _content, ...layout } = c;
+        const { content: _content, brightness: _brightness, ...layout } = c;
         return layout;
       }
       if (c.kind === "image") {
@@ -155,11 +159,14 @@ export class GlassDriver {
   private async apply(page: Page): Promise<void> {
     const previous = this.applied;
     let ok: boolean;
+    let via: ApplyVia = "patch";
     try {
       if (!this.started) {
+        via = "create";
         ok = await this.create(page);
         if (ok) this.started = true;
       } else if (previous === null || layoutKey(previous) !== layoutKey(page)) {
+        via = "rebuild";
         ok = await this.rebuild(page);
       } else {
         const changed = await this.patch(previous, page);
@@ -172,7 +179,7 @@ export class GlassDriver {
     }
     if (ok) {
       this.applied = page;
-      this.options.onApplied?.(page);
+      this.options.onApplied?.(page, via);
     } else {
       // The glasses are in an unknown state now; the next page rebuilds from scratch.
       this.applied = null;
@@ -210,9 +217,10 @@ export class GlassDriver {
   private async patch(previous: Page, page: Page): Promise<"ok" | "failed" | "unchanged"> {
     const oldTexts = byId<TextContainer>(previous, "text");
     const oldImages = byId<ImageContainer>(previous, "image");
-    const texts = [...byId<TextContainer>(page, "text").values()].filter(
-      (t) => oldTexts.get(t.id)?.content !== t.content,
-    );
+    const texts = [...byId<TextContainer>(page, "text").values()].filter((t) => {
+      const old = oldTexts.get(t.id);
+      return old?.content !== t.content || old.brightness !== t.brightness;
+    });
     const images = [...byId<ImageContainer>(page, "image").values()].filter((img) => {
       const old = oldImages.get(img.id);
       return old === undefined || !sameBytes(old.pixels, img.pixels);
@@ -224,6 +232,9 @@ export class GlassDriver {
           containerID: text.id,
           containerName: text.name,
           content: text.content,
+          ...(oldTexts.get(text.id)?.brightness === text.brightness
+            ? {}
+            : { textColor: text.brightness }),
         }),
       );
       if (!ok) return "failed";

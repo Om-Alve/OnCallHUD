@@ -324,4 +324,108 @@ describe("IncidentService", () => {
     });
     expect(phase(service)).toBe("ready");
   });
+
+  describe("voice tweak", () => {
+    const voice = (incidentId = "INC-204") => ({
+      type: "VOICE_TWEAK" as const,
+      incidentId,
+      sampleRate: 16000 as const,
+      pcmBase64: "AAAAAAAA",
+    });
+
+    it("is refused while triaging without calling the transcriber", async () => {
+      const { service, ports } = setup({ stepMs: 50 });
+      service.openFromAlert(alert);
+      expect(await service.voiceTweak(voice())).toEqual({
+        ok: false,
+        code: "illegal_command",
+        message: "VOICE_TWEAK is not allowed while triaging",
+      });
+      expect(ports.transcriber.calls).toEqual([]);
+    });
+
+    it("changes nothing when the incident left ready before the transcript arrived", async () => {
+      const { service, ports, messages } = await openReady();
+      let hear: (text: string) => void = () => {};
+      ports.transcriber.transcribe = () =>
+        new Promise((resolve) => {
+          hear = resolve;
+        });
+      const pending = service.voiceTweak(voice());
+      service.command({ type: "ACCEPT_FIX", incidentId: "INC-204" });
+      const before = messages.length;
+      hear("Also log a warning before returning 400");
+      expect(await pending).toEqual({
+        ok: false,
+        code: "illegal_command",
+        message: "INC-204 moved on while the tweak was transcribed",
+      });
+      expect(messages.length).toBe(before);
+      expect(phase(service)).toBe("undo_window");
+      expect(ports.fixer.tweakCalls).toEqual([]);
+    });
+
+    it.each([
+      ["an empty transcript", ""],
+      ["one word of noise", "Um."],
+    ])("answers %s with the human message and leaves the incident ready", async (_name, heard) => {
+      const { service, ports } = await openReady();
+      ports.transcriber.transcribe = async () => heard;
+      expect(await service.voiceTweak(voice())).toEqual({
+        ok: false,
+        code: "not_understood",
+        message: "Didn't catch that. Hold and speak again.",
+      });
+      expect(phase(service)).toBe("ready");
+      expect(ports.fixer.tweakCalls).toEqual([]);
+    });
+
+    it("answers a failed transcription with the human message", async () => {
+      const { service, logged } = setup({ stepMs: 0, transcript: "" });
+      service.openFromAlert(alert);
+      await flush();
+      expect(await service.voiceTweak(voice())).toMatchObject({
+        message: "Didn't catch that. Hold and speak again.",
+      });
+      expect(logged).toEqual(["Transcription failed for INC-204"]);
+    });
+
+    it("revises the PR with the transcript and posts exactly one chat line", async () => {
+      const { service, ports, messages } = await openReady();
+      ports.transcriber.transcribe = async () => "  Also log a warning before returning 400.  ";
+      expect(await service.voiceTweak(voice())).toEqual({ ok: true });
+      const tweaking = messages.find(
+        (m) => m.type === "INCIDENT_UPDATE" && m.incident.phase === "tweaking",
+      );
+      expect(tweaking?.type === "INCIDENT_UPDATE" && tweaking.incident).toMatchObject({
+        instruction: "Also log a warning before returning 400.",
+      });
+      await flush();
+      const snapshot = service.snapshot();
+      expect(snapshot.type === "INCIDENT_UPDATE" && snapshot.incident).toMatchObject({
+        phase: "ready",
+        diagnosis: {
+          proposedFixOneLiner: "Log a warning before returning 400",
+          pullRequest: { testsPassed: 19, testsTotal: 19 },
+        },
+      });
+      expect(chatTexts(ports).slice(2)).toEqual([
+        'incidents: 🎙️ @om asked Claude via Even G2: "Also log a warning before returning 400." — PR #412 updated (19/19 tests ✓).\nhttps://github.com/acme/checkout-api/pull/412',
+      ]);
+      expect(ports.chat[0]?.posts[2]?.threadRef).toBe("fake-chat-1");
+    });
+
+    it("posts nothing when the tweak fails", async () => {
+      const { service, ports } = await openReady();
+      ports.fixer.tweak = async () => {
+        throw new Error("tests failed");
+      };
+      expect(await service.voiceTweak(voice())).toEqual({ ok: true });
+      await flush();
+      expect(service.snapshot()).toMatchObject({
+        incident: { phase: "ready", notice: "Tweak failed: tests failed" },
+      });
+      expect(chatTexts(ports)).toHaveLength(2);
+    });
+  });
 });

@@ -1,4 +1,4 @@
-import { CONNECTION_MARK } from "../src/screens/standby";
+import { CONNECTION_MARK } from "../src/screens/chrome";
 import type { Snapshot } from "./hub";
 import { type PageLine, runScenario } from "./rig";
 
@@ -28,7 +28,7 @@ const snapshot: Snapshot = {
   ],
 };
 
-const statusLine = (page: PageLine) => page.texts[1] ?? "";
+const statusLine = (page: PageLine) => page.texts.at(-1) ?? "";
 const showsServices = (page: PageLine) =>
   page.texts.some((t) => t.includes("checkout-api, auth-api, worker (0 active)"));
 

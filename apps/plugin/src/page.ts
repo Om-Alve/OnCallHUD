@@ -15,9 +15,13 @@ export interface Frame {
   padding: number;
 }
 
+/** Text brightness on the lens, 0 (dimmest, still visible) to 4 (full). */
+export type Brightness = 0 | 1 | 2 | 3 | 4;
+
 export interface TextContainer extends Box {
   kind: "text";
   content: string;
+  brightness: Brightness;
   frame?: Frame;
 }
 

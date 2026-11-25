@@ -1,7 +1,7 @@
 import { ImageRawDataUpdateResult, StartUpPageCreateResult } from "@evenrealities/even_hub_sdk";
 import { describe, expect, it } from "vitest";
 import { type GlassBridge, GlassDriver } from "./glass";
-import type { Page, TextContainer } from "./page";
+import type { Brightness, Page, TextContainer } from "./page";
 
 type Call = { method: string; arg: Record<string, unknown> };
 
@@ -35,7 +35,7 @@ function fakeBridge() {
   };
 }
 
-function text(id: number, content: string, y = id * 40): TextContainer {
+function text(id: number, content: string, y = id * 40, brightness: Brightness = 4): TextContainer {
   return {
     kind: "text",
     id,
@@ -46,6 +46,7 @@ function text(id: number, content: string, y = id * 40): TextContainer {
     height: 32,
     captures: id === 1,
     content,
+    brightness,
   };
 }
 
@@ -54,8 +55,8 @@ const page = (...containers: TextContainer[]): Page => ({ screen: "test", contai
 describe("GlassDriver", () => {
   it("creates the first page with createStartUpPageContainer once", async () => {
     const fake = fakeBridge();
-    const applied: Page[] = [];
-    const driver = new GlassDriver(fake.bridge, { onApplied: (p) => applied.push(p) });
+    const applied: [Page, string][] = [];
+    const driver = new GlassDriver(fake.bridge, { onApplied: (p, via) => applied.push([p, via]) });
     const first = page(text(1, "title"), text(2, "19:14"));
     driver.submit(first);
     await driver.idle();
@@ -72,6 +73,7 @@ describe("GlassDriver", () => {
           containerName: "t1",
           isEventCapture: 1,
           content: "title",
+          textColor: 4,
         },
         {
           xPosition: 16,
@@ -82,10 +84,11 @@ describe("GlassDriver", () => {
           containerName: "t2",
           isEventCapture: 0,
           content: "19:14",
+          textColor: 4,
         },
       ],
     });
-    expect(applied).toEqual([first]);
+    expect(applied).toEqual([[first, "create"]]);
   });
 
   it("upgrades only the changed text when the layout is the same", async () => {
@@ -97,6 +100,24 @@ describe("GlassDriver", () => {
     await driver.idle();
     expect(fake.calls.map((c) => c.method)).toEqual(["create", "upgrade"]);
     expect(fake.calls[1]?.arg).toEqual({ containerID: 2, containerName: "t2", content: "19:15" });
+  });
+
+  it("changes brightness with an upgrade that carries textColor, not a rebuild", async () => {
+    const fake = fakeBridge();
+    const vias: string[] = [];
+    const driver = new GlassDriver(fake.bridge, { onApplied: (_p, via) => vias.push(via) });
+    driver.submit(page(text(1, "title"), text(2, "ACCEPT", 80, 4)));
+    await driver.idle();
+    driver.submit(page(text(1, "title"), text(2, "ACCEPT", 80, 1)));
+    await driver.idle();
+    expect(fake.calls.map((c) => c.method)).toEqual(["create", "upgrade"]);
+    expect(fake.calls[1]?.arg).toEqual({
+      containerID: 2,
+      containerName: "t2",
+      content: "ACCEPT",
+      textColor: 1,
+    });
+    expect(vias).toEqual(["create", "patch"]);
   });
 
   it("makes no call for an identical page", async () => {
@@ -121,6 +142,7 @@ describe("GlassDriver", () => {
       await driver.idle();
     }
     expect(fake.calls.map((c) => c.method)).toEqual(["create", "rebuild", "rebuild"]);
+    expect(fake.calls[1]?.arg.textObject).toHaveLength(2);
   });
 
   it("sends image bytes after creating a page with an image", async () => {

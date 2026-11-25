@@ -167,7 +167,7 @@ describe("the slack config group", () => {
     expect(ports.chat).toHaveLength(1);
     expect(ports.chat[0]).toBeInstanceOf(SlackChannel);
     expect(logged).toEqual([
-      "adapters: fixer=fake sourceControl=fake chat=slack incidentLog=fake runbooks=fake metrics=fake",
+      "adapters: fixer=fake sourceControl=fake chat=slack incidentLog=fake runbooks=fake metrics=fake transcriber=fake",
     ]);
   });
 

@@ -15,10 +15,12 @@ import {
   rejectionNote,
   resolvedText,
   triageText,
+  tweakedText,
 } from "./chat-text";
 import type { Alert, ChatTarget, NeedsHumanReason, Ports } from "./ports";
 
-export type Command = Exclude<ClientMessage, { type: "SYNC" }>;
+export type Command = Exclude<ClientMessage, { type: "SYNC" | "VOICE_TWEAK" }>;
+export type VoiceTweak = Extract<ClientMessage, { type: "VOICE_TWEAK" }>;
 export type CommandResult = { ok: true } | { ok: false; code: string; message: string };
 export type OpenResult = { incidentId: string } | { duplicate: true };
 export type Logger = (message: string, error?: unknown) => void;
@@ -46,6 +48,16 @@ interface Active {
 type Effect<P extends Phase> = (incident: IncidentIn<P>, active: Active) => void;
 
 const FIRST_INCIDENT_NUMBER = 204;
+export const NOT_UNDERSTOOD = "Didn't catch that. Hold and speak again.";
+
+/** A transcript worth sending to the fixer: at least two words once punctuation is gone. */
+function isInstruction(transcript: string): boolean {
+  const words = transcript
+    .replace(/[^\p{L}\p{N}\s']/gu, " ")
+    .split(/\s+/)
+    .filter((word) => word.length > 0);
+  return words.length >= 2;
+}
 const RECENT_LIMIT = 10;
 // Sentry ingests with a delay, so the newest minute fills in after the alert arrives.
 export const SERIES_REFRESH_MS = 20_000;
@@ -89,7 +101,7 @@ export class IncidentService {
   constructor(private readonly options: IncidentServiceOptions) {}
 
   snapshot(): ServerMessage {
-    if (this.active) return { type: "INCIDENT_UPDATE", incident: this.active.incident };
+    if (this.active) return this.update(this.active.incident);
     return {
       type: "STANDBY",
       serverTime: this.options.now(),
@@ -151,6 +163,48 @@ export class IncidentService {
     return { ok: true };
   }
 
+  /** Transcribes a spoken tweak and starts it if the incident is still ready when the words arrive. */
+  async voiceTweak(command: VoiceTweak): Promise<CommandResult> {
+    const active = this.active;
+    if (!active || active.incident.incidentId !== command.incidentId) {
+      return {
+        ok: false,
+        code: "unknown_incident",
+        message: `${command.incidentId} is not the active incident`,
+      };
+    }
+    if (active.incident.phase !== "ready") {
+      return {
+        ok: false,
+        code: "illegal_command",
+        message: `VOICE_TWEAK is not allowed while ${active.incident.phase}`,
+      };
+    }
+    const pcm = Buffer.from(command.pcmBase64, "base64");
+    let transcript: string;
+    try {
+      transcript = (
+        await this.options.ports.transcriber.transcribe(pcm, command.sampleRate)
+      ).trim();
+    } catch (error) {
+      this.options.log(`Transcription failed for ${command.incidentId}`, error);
+      return { ok: false, code: "not_understood", message: NOT_UNDERSTOOD };
+    }
+    if (!isInstruction(transcript)) {
+      this.options.log(`Voice tweak for ${command.incidentId} heard ${JSON.stringify(transcript)}`);
+      return { ok: false, code: "not_understood", message: NOT_UNDERSTOOD };
+    }
+    if (this.active !== active || active.incident.phase !== "ready") {
+      return {
+        ok: false,
+        code: "illegal_command",
+        message: `${command.incidentId} moved on while the tweak was transcribed`,
+      };
+    }
+    this.dispatch(active, { type: "tweak_requested", instruction: transcript });
+    return { ok: true };
+  }
+
   private dispatch(active: Active, event: IncidentEvent): boolean {
     if (this.active !== active) return false;
     const result = transition(active.incident, event);
@@ -158,7 +212,7 @@ export class IncidentService {
     const previous = active.incident.phase;
     active.incident = result.incident;
     if (result.incident.phase === previous) {
-      this.broadcast({ type: "INCIDENT_UPDATE", incident: result.incident });
+      this.broadcast(this.update(result.incident));
       return true;
     }
     if (previous === "undo_window") {
@@ -171,7 +225,7 @@ export class IncidentService {
 
   private enter(active: Active): void {
     const incident = active.incident;
-    this.broadcast({ type: "INCIDENT_UPDATE", incident });
+    this.broadcast(this.update(incident));
     if (
       incident.phase === "resolved" ||
       incident.phase === "escalated" ||
@@ -235,7 +289,11 @@ export class IncidentService {
       this.options.ports.fixer
         .tweak(incident, incident.instruction, () => {})
         .then(
-          (diagnosis) => this.dispatch(active, { type: "diagnosed", diagnosis }),
+          (diagnosis) => {
+            if (!this.dispatch(active, { type: "diagnosed", diagnosis })) return;
+            const text = tweakedText(incident.instruction, diagnosis, this.options.handles);
+            this.postToChat(active, "incidents", text);
+          },
           (error) =>
             this.dispatch(active, {
               type: "tweak_failed",
@@ -324,6 +382,10 @@ export class IncidentService {
         }),
       ),
     );
+  }
+
+  private update(incident: Incident): ServerMessage {
+    return { type: "INCIDENT_UPDATE", serverTime: this.options.now(), incident };
   }
 
   private broadcast(message: ServerMessage): void {

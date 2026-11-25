@@ -15,6 +15,8 @@
     "demo:tunnel": "tsx --env-file-if-exists=../../.env scripts/demo-tunnel.ts",
     "live-fix": "tsx --env-file-if-exists=../../.env scripts/live-fix.ts",
     "slack:smoke": "tsx --env-file-if-exists=../../.env scripts/slack-smoke.ts",
+    "stt:smoke": "tsx --env-file-if-exists=../../.env scripts/stt-smoke.ts",
+    "voice:live": "tsx scripts/voice-live.ts",
     "typecheck": "tsc --noEmit -p ."
   },
   "dependencies": {
