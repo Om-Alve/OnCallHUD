@@ -6,6 +6,7 @@ import { Hono } from "hono";
 import { cors } from "hono/cors";
 import { type WebSocket, WebSocketServer } from "ws";
 import type { Config } from "./config";
+import { crashBurst } from "./demo-crash";
 import { IncidentService, type IncidentServiceOptions } from "./incident-service";
 import { loadFixtureAlert, parseSentryEventAlert, verifySentrySignature } from "./sentry";
 
@@ -41,9 +42,16 @@ export function createApp(service: IncidentService, config: Config): Hono {
     return c.json(service.openFromAlert(parsed.alert), 202);
   });
 
-  app.post("/api/demo/trigger-crash", (c) =>
-    c.json({ mode: "fake", ...service.openFromAlert(fixtureAlert) }, 202),
-  );
+  // Live mode only crashes the demo app; the incident opens when Sentry's webhook arrives.
+  app.post("/api/demo/trigger-crash", async (c) => {
+    if (!config.demoApp)
+      return c.json({ mode: "fake", ...service.openFromAlert(fixtureAlert) }, 202);
+    const crashes = await crashBurst(config.demoApp);
+    if (crashes === 0) {
+      return c.json({ mode: "live", crashes, error: `no crash from ${config.demoApp.url}` }, 502);
+    }
+    return c.json({ mode: "live", crashes }, 202);
+  });
 
   return app;
 }

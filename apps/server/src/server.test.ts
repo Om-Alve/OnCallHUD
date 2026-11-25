@@ -1,4 +1,6 @@
 import { readFileSync } from "node:fs";
+import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
 import { type IncidentIn, parseServerMessage, type ServerMessage } from "@oncall-hud/protocol";
 import { afterEach, describe, expect, it } from "vitest";
 import { WebSocket } from "ws";
@@ -13,18 +15,50 @@ const fixture = readFileSync(FIXTURE_PATH, "utf8");
 let running: RunningServer | undefined;
 const sockets: WebSocket[] = [];
 
+let demoApp: Server | undefined;
+
 afterEach(async () => {
   for (const socket of sockets.splice(0)) socket.terminate();
   await running?.close();
   running = undefined;
+  await new Promise((done) => (demoApp ? demoApp.close(done) : done(undefined)));
+  demoApp = undefined;
 });
 
-async function start(stepMs = 0): Promise<{ url: string; ports: FakePorts }> {
+/** A stand-in for demo/checkout-api: every checkout of a new cart crashes with a 500. */
+async function startDemoApp(): Promise<{ url: string; requests: string[] }> {
+  const requests: string[] = [];
+  let carts = 0;
+  demoApp = createServer((request, response) => {
+    let body = "";
+    request.on("data", (chunk) => {
+      body += chunk;
+    });
+    request.on("end", () => {
+      requests.push(`${request.method} ${request.url} ${body}`.trim());
+      response.setHeader("Content-Type", "application/json");
+      if (request.url === "/carts") {
+        response.writeHead(201).end(JSON.stringify({ id: `cart-${++carts}`, items: [] }));
+      } else {
+        response.writeHead(500).end(JSON.stringify({ error: "internal server error" }));
+      }
+    });
+  });
+  const server = demoApp;
+  await new Promise<void>((resolve) => server.listen(0, resolve));
+  return { url: `http://localhost:${(server.address() as AddressInfo).port}`, requests };
+}
+
+async function start(
+  stepMs = 0,
+  env: Record<string, string> = {},
+): Promise<{ url: string; ports: FakePorts }> {
   const config = loadConfig({
     SENTRY_WEBHOOK_SECRET: SECRET,
     PORT: "0",
     FAKE_AGENT_STEP_MS: String(stepMs),
     SERVICES: "checkout-api, auth-api",
+    ...env,
   });
   const ports = createFakePorts({ stepMs: config.fakeAgentStepMs });
   running = await startServer(config, {
@@ -287,5 +321,41 @@ describe("server", () => {
     const response = await fetch(`${url}/api/demo/trigger-crash`, { method: "POST" });
     expect(response.status).toBe(202);
     expect(await response.json()).toEqual({ mode: "fake", incidentId: "INC-204" });
+  });
+
+  it("crashes the demo app in a burst and leaves opening the incident to Sentry", async () => {
+    const demo = await startDemoApp();
+    const { url } = await start(0, {
+      DEMO_APP_URL: demo.url,
+      DEMO_CRASH_COUNT: "3",
+      DEMO_CRASH_SPREAD_MS: "0",
+    });
+    const response = await fetch(`${url}/api/demo/trigger-crash`, { method: "POST" });
+    expect(response.status).toBe(202);
+    expect(await response.json()).toEqual({ mode: "live", crashes: 3 });
+    expect([...demo.requests].sort()).toEqual([
+      "POST /carts",
+      "POST /carts",
+      "POST /carts",
+      'POST /checkout {"cartId":"cart-1"}',
+      'POST /checkout {"cartId":"cart-2"}',
+      'POST /checkout {"cartId":"cart-3"}',
+    ]);
+    expect(await getActive(url)).toMatchObject({ type: "STANDBY" });
+  });
+
+  it("answers 502 when the demo app does not crash", async () => {
+    const { url } = await start(0, {
+      DEMO_APP_URL: "http://localhost:9",
+      DEMO_CRASH_COUNT: "2",
+      DEMO_CRASH_SPREAD_MS: "0",
+    });
+    const response = await fetch(`${url}/api/demo/trigger-crash`, { method: "POST" });
+    expect(response.status).toBe(502);
+    expect(await response.json()).toEqual({
+      mode: "live",
+      crashes: 0,
+      error: "no crash from http://localhost:9",
+    });
   });
 });
