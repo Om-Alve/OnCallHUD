@@ -142,7 +142,10 @@ describe.skipIf(!installed)("the demo stack", () => {
     expect(up.output()).toContain(
       `Crash:     curl -X POST -H "Authorization: Bearer $(sed -n 's/^HUD_TOKEN=//p' .env)" http://localhost:${cfg.serverPort}/api/demo/trigger-crash`,
     );
-    expect(up.output()).toMatch(/^\[server\] adapters: fixer=fake/m);
+    // demo:up copies each member's log every 200 ms, so its prefixed lines can trail "healthy.".
+    await until("the server's prefixed adapters line", async () =>
+      /^\[server\] adapters: fixer=fake/m.test(up.output()) ? true : undefined,
+    );
     expect(readStack(cfg)?.owner.by).toBe("demo:up");
 
     process.kill(-(up.child.pid as number), "SIGINT");
