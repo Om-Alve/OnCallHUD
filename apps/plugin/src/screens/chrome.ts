@@ -21,6 +21,10 @@ export const CONNECTION_MARK: Record<ConnectionStatus, string> = {
  * the service. */
 export const CHAT = "Slack";
 
+/** The hint while the lens shows the snapshot saved before a restart. */
+export const restoredHint = (savedAt: number) =>
+  `Saved ${formatClock(savedAt)} · waiting for the server`;
+
 export const LEFT = 16;
 export const RIGHT = 560;
 export const FULL_WIDTH = RIGHT - LEFT;
@@ -81,7 +85,7 @@ export function hintLine(hint: string, now: number, connection: ConnectionStatus
 /**
  * Every screen shares the title line at the top, a rule under it, and one line at the bottom with
  * the hint on the left and the clock and connection mark on the right. A server ERROR replaces the
- * hint until the next snapshot or input.
+ * hint until the next snapshot or input, and a restored snapshot replaces it until the server answers.
  *
  * Input goes to a container of its own that holds one space, in the right margin. The simulator
  * shifts the text of the capturing container by a few pixels on some scrolls, so that container
@@ -94,7 +98,12 @@ export function chrome(
   hint: Hint,
   body: Container[],
 ): Page {
-  const shownHint = state.error === null ? hint : loudHint(`× ${state.error}`);
+  const shownHint =
+    state.error !== null
+      ? loudHint(`× ${state.error}`)
+      : state.restored !== null
+        ? loudHint(restoredHint(state.restored.savedAt))
+        : hint;
   const offline = state.connection === "offline";
   return {
     screen,

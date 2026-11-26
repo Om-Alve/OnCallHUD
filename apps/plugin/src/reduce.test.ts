@@ -192,7 +192,7 @@ describe("accept confirm", () => {
       [{ type: "tick" }, T0 + 2000],
       [{ type: "hold_end" }, T0 + 2500],
     ]);
-    expect(step.effects).toEqual([]);
+    expect(step.effects).toEqual([{ type: "persist", message: update(tweaking) }]);
     expect(step.state.view).toEqual({
       phase: "tweaking",
       incident: {
@@ -210,7 +210,7 @@ describe("accept confirm", () => {
       [{ type: "socket_message", message: update(newer) }, T0 + 600],
       [{ type: "tick" }, T0 + 2000],
     ]);
-    expect(step.effects).toEqual([ACCEPT]);
+    expect(step.effects).toEqual([{ type: "persist", message: update(newer) }, ACCEPT]);
   });
 });
 
@@ -389,10 +389,16 @@ describe("server messages", () => {
 });
 
 describe("lifecycle", () => {
-  it("hydrates on foreground enter and disconnects on exit", () => {
-    expect(reduce(cockpit(), { type: "foreground_enter" }, T0).effects).toEqual([
-      { type: "hydrate" },
-    ]);
+  it("hydrates on foreground enter and on foreground exit, and keeps the socket on both", () => {
+    for (const type of ["foreground_enter", "foreground_exit"] as const) {
+      expect(reduce(cockpit(), { type }, T0)).toEqual({
+        state: cockpit(),
+        effects: [{ type: "hydrate" }],
+      });
+    }
+  });
+
+  it("disconnects only on exit", () => {
     expect(reduce(cockpit(), { type: "exit" }, T0).effects).toEqual([{ type: "disconnect" }]);
   });
 });
@@ -485,20 +491,27 @@ describe("voice tweak", () => {
       [{ type: "socket_message", message: update(undoWindow) }, T0 + 800],
       [{ type: "hold_end" }, T0 + 1500],
     ]);
-    expect(step.effects).toEqual([MIC_START, MIC_STOP]);
+    expect(step.effects).toEqual([
+      MIC_START,
+      MIC_STOP,
+      { type: "persist", message: update(undoWindow) },
+    ]);
     expect(step.state.view.phase).toBe("undo_window");
   });
 
   it("keeps recording through a newer snapshot of the same ready incident", () => {
+    const newer = update({ ...ready, errorRateSeries: [1, 2] });
     const step = run(cockpit(), [
       [{ type: "hold_start" }, T0],
-      [
-        { type: "socket_message", message: update({ ...ready, errorRateSeries: [1, 2] }) },
-        T0 + 500,
-      ],
+      [{ type: "socket_message", message: newer }, T0 + 500],
       [{ type: "hold_end" }, T0 + 1500],
     ]);
-    expect(step.effects).toEqual([MIC_START, MIC_STOP, SEND_VOICE]);
+    expect(step.effects).toEqual([
+      MIC_START,
+      { type: "persist", message: newer },
+      MIC_STOP,
+      SEND_VOICE,
+    ]);
   });
 
   it("stops without sending when the socket drops while recording", () => {
@@ -583,7 +596,7 @@ describe("voice tweak", () => {
     const sending = voiceView({ kind: "sending", since: T0, heldMs: 1500 });
     const step = reduce(sending, { type: "socket_message", message: update(tweaking) }, T0 + 900);
     expect(step.state.view.phase).toBe("tweaking");
-    expect(step.effects).toEqual([]);
+    expect(step.effects).toEqual([{ type: "persist", message: update(tweaking) }]);
   });
 
   it("clears the cockpit hint on the next input", () => {

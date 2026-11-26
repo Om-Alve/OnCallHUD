@@ -1,6 +1,6 @@
 import { HOLD_TO_ACCEPT_MS, type ServerMessage } from "@oncall-hud/protocol";
 import { messageForLens } from "./lens-text";
-import { advanceHold, afterServerError, navigate } from "./navigate";
+import { advanceHold, afterServerError, type Nav, navigate } from "./navigate";
 import type { Page } from "./page";
 import { renderScreen } from "./screens";
 import {
@@ -8,10 +8,11 @@ import {
   type AppState,
   type Effect,
   isInputEvent,
+  isLive,
   type Step,
   serverNow,
 } from "./state";
-import { decideScreen, micOpen, type View, viewFor } from "./view";
+import { decideScreen, micOpen, type Snapshot, type View, viewFor } from "./view";
 import { advanceVoice, toCockpit, voiceAfterSocketLoss, voiceTickIn, withLevel } from "./voice";
 
 function leaveVoice(view: View): View {
@@ -22,17 +23,58 @@ function leaveVoice(view: View): View {
 export const ANIMATION_FRAME_MS = 100;
 const MINUTE_MS = 60_000;
 
-function receive(state: AppState, raw: ServerMessage): AppState {
+function receive(state: AppState, raw: ServerMessage): Step {
   const message = messageForLens(raw);
   if (message.type === "ERROR") {
-    return { ...state, error: message.message, view: afterServerError(state.view) };
+    return {
+      state: { ...state, error: message.message, view: afterServerError(state.view) },
+      effects: [],
+    };
   }
   return {
-    ...state,
-    error: null,
-    view: viewFor(state.view, message),
-    clockOffset: message.serverTime - state.now,
+    state: {
+      ...state,
+      error: null,
+      view: viewFor(state.view, message),
+      clockOffset: message.serverTime - state.now,
+      restored: null,
+      openedWithoutSnapshot: null,
+    },
+    // The raw message, so a restart restores exactly what the server sent.
+    effects: [{ type: "persist", message: raw as Snapshot }],
   };
+}
+
+/** How long after the socket opens the plugin waits for a snapshot before asking over HTTP. */
+export const HYDRATE_AFTER_OPEN_MS = 1000;
+
+/** The hint after an input that would have sent a command while the plugin is not live. */
+export const NOT_LIVE = "Not live · nothing sent";
+
+/** Whether this input result would send a command other than SYNC, or start something that ends
+ * in one: an accept hold or a voice recording. */
+function startsCommand(before: View, nav: Nav): boolean {
+  const sends = nav.effects.some(
+    (e) => e.type === "send_voice" || (e.type === "send" && e.message.type !== "SYNC"),
+  );
+  const holdStarts =
+    nav.view.phase === "ready" &&
+    nav.view.nav.open === "accept" &&
+    nav.view.nav.hold.kind === "holding" &&
+    !(
+      before.phase === "ready" &&
+      before.nav.open === "accept" &&
+      before.nav.hold.kind === "holding"
+    );
+  return sends || holdStarts || (micOpen(nav.view) && !micOpen(before));
+}
+
+/** A hold in progress when the socket drops is cancelled: its ACCEPT_FIX could not go out. */
+function holdAfterSocketLoss(view: View): View {
+  if (view.phase !== "ready" || view.nav.open !== "accept" || view.nav.hold.kind !== "holding") {
+    return view;
+  }
+  return { ...view, nav: { ...view.nav, hold: { kind: "idle" } } };
 }
 
 /** Applies one event that happened at `now`. Pure: time comes in as an argument. The microphone
@@ -50,24 +92,47 @@ function apply(previous: AppState, event: AppEvent, now: number): Step {
   const state: AppState = { ...previous, now };
   if (isInputEvent(event)) {
     const nav = navigate(state.view, event, now);
+    if (!isLive(state) && startsCommand(state.view, nav)) {
+      return { state: { ...state, error: NOT_LIVE }, effects: [] };
+    }
     return { state: { ...state, view: nav.view, error: null }, effects: nav.effects };
   }
   switch (event.type) {
     case "socket_opened":
-      return { state: { ...state, connection: "online" }, effects: [] };
-    case "socket_closed":
+      return { state: { ...state, connection: "online", openedWithoutSnapshot: now }, effects: [] };
+    case "socket_closed": {
+      const voiced = voiceAfterSocketLoss(state.view);
+      const view = holdAfterSocketLoss(voiced);
       return {
-        state: { ...state, connection: "offline", view: voiceAfterSocketLoss(state.view) },
+        state: {
+          ...state,
+          connection: "offline",
+          view,
+          openedWithoutSnapshot: null,
+          error: view === voiced ? state.error : NOT_LIVE,
+        },
         effects: [],
       };
-    case "socket_message":
-      return { state: { ...receive(state, event.message), connection: "online" }, effects: [] };
+    }
+    case "socket_message": {
+      const step = receive(state, event.message);
+      return { state: { ...step.state, connection: "online" }, effects: step.effects };
+    }
     case "hydrated":
-      return { state: receive(state, event.message), effects: [] };
+      return receive(state, event.message);
+    case "restored": {
+      // Only into an empty lens: anything the server already sent this session is newer.
+      if (state.view.phase !== "standby" || state.view.standby !== null)
+        return { state, effects: [] };
+      const view = viewFor(state.view, messageForLens(event.message) as Snapshot);
+      return { state: { ...state, view, restored: { savedAt: event.savedAt } }, effects: [] };
+    }
+    // The simulator sends ENTER when a system overlay opens over the plugin and EXIT when it
+    // closes, the opposite of what the names suggest; both are a moment to catch up, and neither
+    // closes the socket.
     case "foreground_enter":
-      return { state, effects: [{ type: "hydrate" }] };
     case "foreground_exit":
-      return { state, effects: [] };
+      return { state, effects: [{ type: "hydrate" }] };
     case "exit":
       return {
         state: { ...state, view: leaveVoice(state.view) },
@@ -78,17 +143,28 @@ function apply(previous: AppState, event: AppEvent, now: number): Step {
     case "tick": {
       const hold = advanceHold(state.view, now);
       const voice = advanceVoice(hold.view, now);
+      const opened = state.openedWithoutSnapshot;
+      const hydrate = opened !== null && now - opened >= HYDRATE_AFTER_OPEN_MS;
       return {
-        state: { ...state, view: voice.view },
-        effects: [...hold.effects, ...voice.effects],
+        state: { ...state, view: voice.view, openedWithoutSnapshot: hydrate ? null : opened },
+        effects: [...hold.effects, ...voice.effects, ...(hydrate ? [HYDRATE] : [])],
       };
     }
   }
 }
 
+const HYDRATE: Effect = { type: "hydrate" };
+
 /** How long the shell may wait before the next tick: exactly to the hold threshold, a frame while
- * a bar moves, otherwise to the next minute for the clock. */
+ * a bar moves, to the HTTP fallback after a silent socket open, otherwise to the next minute. */
 export function nextTickIn(state: AppState): number {
+  const frame = frameIn(state);
+  const opened = state.openedWithoutSnapshot;
+  if (opened === null) return frame;
+  return Math.min(frame, Math.max(0, opened + HYDRATE_AFTER_OPEN_MS - state.now));
+}
+
+function frameIn(state: AppState): number {
   const { view, now } = state;
   if (view.phase === "ready" && view.nav.open === "accept" && view.nav.hold.kind === "holding") {
     const remaining = view.nav.hold.since + HOLD_TO_ACCEPT_MS - now;
@@ -97,7 +173,12 @@ export function nextTickIn(state: AppState): number {
   const voice = voiceTickIn(view, now, ANIMATION_FRAME_MS);
   if (voice !== null) return voice;
   const server = serverNow(state);
-  if (view.phase === "undo_window" && view.incident.undoDeadline > server) {
+  // A saved undo window has no clock to count against: the server decided long ago.
+  if (
+    view.phase === "undo_window" &&
+    state.restored === null &&
+    view.incident.undoDeadline > server
+  ) {
     return Math.min(ANIMATION_FRAME_MS, view.incident.undoDeadline - server);
   }
   return MINUTE_MS - (now % MINUTE_MS);

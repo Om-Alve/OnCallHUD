@@ -23,7 +23,9 @@ function bodyText(state: AppState, standby: StandbySnapshot | null): string {
   }
   const services = fitToGlass(standby.services.join(", "), SERVICES_MAX_CHARS);
   const lines = [
-    state.connection === "offline" ? "○ ALL SYSTEMS NOMINAL · last known" : "● ALL SYSTEMS NOMINAL",
+    state.connection === "offline" || state.restored !== null
+      ? "○ ALL SYSTEMS NOMINAL · last known"
+      : "● ALL SYSTEMS NOMINAL",
     `Services: ${services} (0 active)`,
   ];
   const recent = standby.recent.slice(0, RECENT_MAX);

@@ -5,9 +5,12 @@ import { parseConfig } from "./config";
 import { GlassDriver } from "./glass";
 import { toAppEvent } from "./input";
 import { textContents } from "./page";
+import { encodeSaved, readSaved, SNAPSHOT_KEY } from "./persist";
 import { nextTickIn, reduce, render } from "./reduce";
 import { HudSocket } from "./socket";
 import { type AppEvent, type Effect, initialState } from "./state";
+
+const RESTORE_TIMEOUT_MS = 500;
 
 async function main(): Promise<void> {
   const config = parseConfig(import.meta.env.VITE_SERVER_URL);
@@ -123,6 +126,14 @@ async function main(): Promise<void> {
       case "send_voice":
         sendVoice(effect.incidentId);
         break;
+      case "persist":
+        bridge.setLocalStorage(SNAPSHOT_KEY, encodeSaved(effect.message, Date.now())).then(
+          (ok) => {
+            if (!ok) console.warn("[persist] setLocalStorage refused the snapshot");
+          },
+          (error) => console.warn(`[persist] setLocalStorage threw: ${String(error)}`),
+        );
+        break;
     }
   }
 
@@ -142,8 +153,20 @@ async function main(): Promise<void> {
   // microphone open behind it.
   window.addEventListener("pagehide", closeMic);
 
-  glass.submit(render(state));
-  scheduleTick();
+  // The saved snapshot goes on the lens before the socket starts, so a cold start shows the last
+  // incident at once instead of a connecting screen.
+  const saved = await readSaved(bridge, RESTORE_TIMEOUT_MS, (m) => console.warn(`[restore] ${m}`));
+  if (saved === null) {
+    glass.submit(render(state));
+    scheduleTick();
+  } else {
+    if (import.meta.env.DEV) {
+      console.log(
+        `[restore] ${JSON.stringify({ savedAt: saved.savedAt, type: saved.message.type })}`,
+      );
+    }
+    dispatch({ type: "restored", message: saved.message, savedAt: saved.savedAt });
+  }
   socket.start();
 }
 

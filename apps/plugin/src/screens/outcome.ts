@@ -90,10 +90,15 @@ export function renderUndo(
 ): Page {
   const pr = incident.diagnosis.pullRequest;
   const now = serverNow(state);
-  const left = Math.max(0, incident.undoDeadline - now);
-  const seconds = undoSecondsLeft(incident.undoDeadline, now);
-  const headline =
-    seconds > 0 ? `Merging PR #${pr.number} in ${seconds}…` : `Merging PR #${pr.number}…`;
+  // A saved undo window is long over on the server; counting it down would show a false deadline.
+  const restored = state.restored !== null;
+  const left = restored ? 0 : Math.max(0, incident.undoDeadline - now);
+  const seconds = restored ? 0 : undoSecondsLeft(incident.undoDeadline, now);
+  const headline = restored
+    ? `Accepted PR #${pr.number} · outcome not known yet`
+    : seconds > 0
+      ? `Merging PR #${pr.number} in ${seconds}…`
+      : `Merging PR #${pr.number}…`;
   return chrome(
     "undo",
     state,
