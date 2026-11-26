@@ -11,6 +11,7 @@ import {
   type ModelReply,
   runAgent,
 } from "./agent";
+import { pullRequestDetail } from "./pr-detail";
 import {
   diagnoseMessage,
   type RepoContext,
@@ -245,6 +246,10 @@ export class ClaudeFixer implements Fixer {
           body: prBody({ alert, submission: result.submission, tests: result.tests, runbook }),
         }),
       );
+      const detail = pullRequestDetail(
+        result.submission.prTitle,
+        await ws.diff(`origin/${this.base}`),
+      );
       this.workspaces.set(opened.number, ws);
       workspace = undefined;
       onProgress(
@@ -265,6 +270,7 @@ export class ClaudeFixer implements Fixer {
           testsPassed: result.tests.passed,
           testsTotal: result.tests.total,
           status: "DRAFT",
+          detail,
         },
         ...(runbook ? { matchedRunbook: { ...runbook, checkedSteps: [] } } : {}),
       };
@@ -334,6 +340,7 @@ export class ClaudeFixer implements Fixer {
         author: BOT,
         signal: limit.signal,
       });
+      const detail = pullRequestDetail(result.submission.prTitle, await ws.diff(baseRef));
       onProgress(
         step(
           "fix",
@@ -350,6 +357,7 @@ export class ClaudeFixer implements Fixer {
           testsPassed: result.tests.passed,
           testsTotal: result.tests.total,
           status: "DRAFT",
+          detail,
         },
       };
     } catch (error) {

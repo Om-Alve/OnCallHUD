@@ -10,7 +10,9 @@ import {
   executing,
   failed,
   LONG_RUNBOOK,
+  PR_DETAIL,
   ready,
+  readyWithDetail,
   resolved,
   standby,
   stateWith,
@@ -349,6 +351,66 @@ describe("accept confirm", () => {
   });
 });
 
+describe("PR detail", () => {
+  const pr = (line: number) => readyState(readyWithDetail, { open: "pr", cursor: "accept", line });
+
+  it("offers the PR from the accept confirm when the server sent its detail", () => {
+    const state = readyState(readyWithDetail, {
+      open: "accept",
+      cursor: "accept",
+      hold: { kind: "idle" },
+    });
+    expect(textOf(state, "hint")).toBe(
+      "HOLD 2 s merge · 2×TAP PR · TAP back                 19:20   WS √",
+    );
+  });
+
+  it("shows six diff lines with file headings marked and code indentation halved", () => {
+    expect(textContents(render(pr(0)))).toEqual([
+      "PR #412 · Guard the empty cart · 1–6/13",
+      " ",
+      "",
+      [
+        "■ src/checkout.ts +3 -1",
+        "@@ line 82",
+        "   const total = priceCart(cart);",
+        "-  const first = cart.items[0].price;",
+        "+  if (cart.items.length === 0) {",
+        '+   throw new HttpError(400, "Cart is empty");',
+      ].join("\n"),
+      "SCROLL page · TAP back to merge                         19:20   WS √",
+    ]);
+  });
+
+  it("shows the last page and its position", () => {
+    expect(textOf(pr(7), "title")).toBe("PR #412 · Guard the empty cart · 8–13/13");
+    expect(textOf(pr(7), "diff").split("\n")).toEqual([
+      "■ test/checkout.test.ts +4 -0",
+      "@@ line 40",
+      '+ it("rejects an empty cart with 400", () => {',
+      '+  const cart = { id: "c", items: [] };',
+      "+  assert.throws(() => checkout(cart), /Cart is empty/);",
+      "+ });",
+    ]);
+  });
+
+  it("ends with a line saying how much GitHub holds beyond what was sent", () => {
+    const cut = {
+      ...readyWithDetail,
+      diagnosis: {
+        ...readyWithDetail.diagnosis,
+        pullRequest: {
+          ...readyWithDetail.diagnosis.pullRequest,
+          detail: { ...PR_DETAIL, omittedLines: 40 },
+        },
+      },
+    };
+    const state = readyState(cut, { open: "pr", cursor: "accept", line: 8 });
+    expect(textOf(state, "title")).toBe("PR #412 · Guard the empty cart · 9–14/14");
+    expect(textOf(state, "diff").split("\n").at(-1)).toBe("■ … 40 more lines on GitHub");
+  });
+});
+
 describe("undo bar", () => {
   const undo = (now: number, undoSent = false) =>
     stateWith({ phase: "undo_window", incident: undoWindow, nav: { undoSent } }, now);
@@ -446,6 +508,24 @@ describe("every page", () => {
       { open: "runbook", cursor: "runbook", step: 3 },
     ),
     { ...readyState(), error: "e".repeat(2000) },
+    readyState(
+      {
+        ...readyWithDetail,
+        diagnosis: {
+          ...readyWithDetail.diagnosis,
+          pullRequest: {
+            ...readyWithDetail.diagnosis.pullRequest,
+            detail: {
+              ...PR_DETAIL,
+              title: "T".repeat(300),
+              lines: Array.from({ length: 120 }, () => `+${"\u2588".repeat(159)}`),
+              omittedLines: 9999,
+            },
+          },
+        },
+      },
+      { open: "pr", cursor: "accept", line: 115 },
+    ),
     readyState(
       { ...ready, service: "s".repeat(300) },
       {

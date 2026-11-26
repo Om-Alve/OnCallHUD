@@ -1,8 +1,13 @@
-import { HOLD_TO_ACCEPT_MS, type IncidentIn, type MatchedRunbook } from "@oncall-hud/protocol";
+import {
+  HOLD_TO_ACCEPT_MS,
+  type IncidentIn,
+  type MatchedRunbook,
+  type PullRequestDetail,
+} from "@oncall-hud/protocol";
 import type { Page } from "../page";
 import type { AppState } from "../state";
 import { fitWidth, glassText, textWidth, wrapBalanced } from "../text";
-import type { Hold } from "../view";
+import { type Hold, PR_LINES, prLineCount } from "../view";
 import {
   BODY_TOP,
   bar,
@@ -29,8 +34,14 @@ function actions(rows: [string, string][]): { keys: string; values: string } {
   };
 }
 
-function holdState(hold: Hold, now: number): { filled: number; caption: string; hint: Hint } {
-  const hint = quietHint("HOLD the ring 2 s to merge · TAP back");
+function holdState(
+  hold: Hold,
+  now: number,
+  hasDetail: boolean,
+): { filled: number; caption: string; hint: Hint } {
+  const hint = quietHint(
+    hasDetail ? "HOLD 2 s merge · 2×TAP PR · TAP back" : "HOLD the ring 2 s to merge · TAP back",
+  );
   switch (hold.kind) {
     case "idle":
       return { filled: 0, caption: "Hold 2 s to merge · 3 s to undo", hint };
@@ -64,7 +75,7 @@ export function renderAcceptConfirm(
     ["Slack", "Post the fix to #incidents"],
     ["Notion", `Write the ${incident.incidentId} post-mortem`],
   ]);
-  const progress = holdState(hold, state.now);
+  const progress = holdState(hold, state.now, pr.detail !== undefined);
   return chrome(
     "accept_confirm",
     state,
@@ -241,6 +252,57 @@ export function renderRunbook(state: AppState, runbook: MatchedRunbook, step: nu
         width: RIGHT - STEP_X,
         lines: RUNBOOK_LINES,
         content: steps.join("\n"),
+        brightness: 4,
+      }),
+    ],
+  );
+}
+
+const PR_TEXT_PX = FULL_WIDTH - 12;
+
+/** One diff line for the lens: file headings get a mark, code keeps half its indentation. */
+export function prLine(line: string): string {
+  if (line.startsWith("@@")) return fitWidth(line, PR_TEXT_PX);
+  const marker = line[0];
+  if (marker === "+" || marker === "-" || marker === " ") {
+    const code = line.slice(1);
+    const indent = code.length - code.trimStart().length;
+    const shown = `${marker === " " ? " " : marker} ${" ".repeat(Math.min(8, Math.ceil(indent / 2)))}${code.trimStart()}`;
+    return fitWidth(shown, PR_TEXT_PX);
+  }
+  return fitWidth(`■ ${line}`, PR_TEXT_PX);
+}
+
+export function renderPrDetail(
+  state: AppState,
+  incident: IncidentIn<"ready">,
+  detail: PullRequestDetail,
+  line: number,
+): Page {
+  const pr = incident.diagnosis.pullRequest;
+  const all =
+    detail.omittedLines > 0
+      ? [...detail.lines, `… ${detail.omittedLines} more lines on GitHub`]
+      : detail.lines;
+  const total = prLineCount(detail);
+  const shown = all.slice(line, line + PR_LINES);
+  const position = total === 0 ? " · no changes" : ` · ${line + 1}–${line + shown.length}/${total}`;
+  const head = `PR #${pr.number} · `;
+  const titleBudget = FULL_WIDTH - 12 - textWidth(`${head}${position}`);
+  return chrome(
+    "pr_detail",
+    state,
+    `${head}${fitWidth(detail.title, titleBudget)}${position}`,
+    quietHint("SCROLL page · TAP back to merge"),
+    [
+      text({
+        id: 5,
+        name: "diff",
+        x: LEFT,
+        y: BODY_TOP + 4,
+        width: FULL_WIDTH,
+        lines: PR_LINES,
+        content: shown.map(prLine).join("\n"),
         brightness: 4,
       }),
     ],

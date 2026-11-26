@@ -1,4 +1,10 @@
-import type { IncidentIn, MatchedRunbook, Phase, ServerMessage } from "@oncall-hud/protocol";
+import type {
+  IncidentIn,
+  MatchedRunbook,
+  Phase,
+  PullRequestDetail,
+  ServerMessage,
+} from "@oncall-hud/protocol";
 
 export type StandbySnapshot = Extract<ServerMessage, { type: "STANDBY" }>;
 export type Snapshot = Extract<ServerMessage, { type: "STANDBY" | "INCIDENT_UPDATE" }>;
@@ -27,7 +33,9 @@ export type ReadyNav =
   | { open: "voice"; cursor: MenuItem; voice: Voice }
   | { open: "accept"; cursor: MenuItem; hold: Hold }
   | { open: "reject"; cursor: MenuItem; sent: boolean }
-  | { open: "runbook"; cursor: MenuItem; step: number };
+  | { open: "runbook"; cursor: MenuItem; step: number }
+  /** The PR's files and diff, opened from the accept confirm; `line` is the first line shown. */
+  | { open: "pr"; cursor: MenuItem; line: number };
 
 /**
  * The wearer's local state for each server phase. Indexing it with a phase that has no entry is a
@@ -62,6 +70,18 @@ export function menuFor(incident: IncidentIn<"ready">): MenuItem[] {
     : ["accept", "voice", "reject", "runbook"];
 }
 
+/** Lines the PR screen shows at once, and so the furthest it scrolls: the last page starts here. */
+export const PR_LINES = 6;
+
+export function lastPrLine(detail: PullRequestDetail): number {
+  return Math.max(0, prLineCount(detail) - PR_LINES);
+}
+
+/** The diff lines plus one "… N more lines" line when the server left some out. */
+export function prLineCount(detail: PullRequestDetail): number {
+  return detail.lines.length + (detail.omittedLines > 0 ? 1 : 0);
+}
+
 function clampCursor(cursor: MenuItem, incident: IncidentIn<"ready">): MenuItem {
   return menuFor(incident).includes(cursor) ? cursor : "accept";
 }
@@ -72,6 +92,11 @@ function carryReady(nav: ReadyNav, incident: IncidentIn<"ready">): ReadyNav {
     const runbook = incident.diagnosis.matchedRunbook;
     if (runbook === undefined || runbook.steps.length === 0) return { open: "cockpit", cursor };
     return { ...nav, cursor, step: Math.min(nav.step, runbook.steps.length - 1) };
+  }
+  if (nav.open === "pr") {
+    const detail = incident.diagnosis.pullRequest.detail;
+    if (detail === undefined) return { open: "accept", cursor, hold: { kind: "idle" } };
+    return { ...nav, cursor, line: Math.min(nav.line, lastPrLine(detail)) };
   }
   return { ...nav, cursor };
 }
@@ -127,6 +152,7 @@ export type Screen =
   | { id: "accept_confirm"; incident: IncidentIn<"ready">; hold: Hold }
   | { id: "reject_confirm"; incident: IncidentIn<"ready">; sent: boolean }
   | { id: "runbook"; incident: IncidentIn<"ready">; runbook: MatchedRunbook; step: number }
+  | { id: "pr_detail"; incident: IncidentIn<"ready">; detail: PullRequestDetail; line: number }
   | { id: "revising"; incident: IncidentIn<"tweaking"> }
   | { id: "undo"; incident: IncidentIn<"undo_window">; undoSent: boolean }
   | { id: "merging"; incident: IncidentIn<"executing"> }
@@ -159,6 +185,11 @@ function readyScreen(incident: IncidentIn<"ready">, nav: ReadyNav): Screen {
         return { id: "cockpit", incident, menu: menuFor(incident), cursor: nav.cursor };
       }
       return { id: "runbook", incident, runbook, step: nav.step };
+    }
+    case "pr": {
+      const detail = incident.diagnosis.pullRequest.detail;
+      if (detail === undefined) return { id: "accept_confirm", incident, hold: { kind: "idle" } };
+      return { id: "pr_detail", incident, detail, line: nav.line };
     }
   }
 }

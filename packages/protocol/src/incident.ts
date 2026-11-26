@@ -11,6 +11,27 @@ export type ProgressStep = z.infer<typeof ProgressStepSchema>;
 export const PullRequestStatusSchema = z.enum(["DRAFT", "APPROVED", "MERGED", "CLOSED"]);
 export type PullRequestStatus = z.infer<typeof PullRequestStatusSchema>;
 
+export const PR_DETAIL_MAX_LINES = 120;
+export const PR_DETAIL_LINE_MAX_CHARS = 160;
+
+export const ChangedFileSchema = z.object({
+  path: z.string().min(1),
+  additions: z.number().int().nonnegative(),
+  deletions: z.number().int().nonnegative(),
+});
+export type ChangedFile = z.infer<typeof ChangedFileSchema>;
+
+/** What the wearer can scroll through before merging: the PR title, its files and a compact diff. */
+export const PullRequestDetailSchema = z.object({
+  title: z.string(),
+  files: z.array(ChangedFileSchema),
+  /** One entry per diff line: "@@ …" hunk headers and lines starting with "+", "-" or " ". */
+  lines: z.array(z.string().max(PR_DETAIL_LINE_MAX_CHARS)).max(PR_DETAIL_MAX_LINES),
+  /** Diff lines left out after the first PR_DETAIL_MAX_LINES. */
+  omittedLines: z.number().int().nonnegative(),
+});
+export type PullRequestDetail = z.infer<typeof PullRequestDetailSchema>;
+
 export const PullRequestSchema = z.object({
   number: z.number().int().positive(),
   url: z.string(),
@@ -18,6 +39,7 @@ export const PullRequestSchema = z.object({
   testsPassed: z.number().int().nonnegative(),
   testsTotal: z.number().int().nonnegative(),
   status: PullRequestStatusSchema,
+  detail: PullRequestDetailSchema.optional(),
 });
 export type PullRequest = z.infer<typeof PullRequestSchema>;
 

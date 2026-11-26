@@ -1,4 +1,4 @@
-import type { Diagnosis, IncidentIn, ServerMessage } from "@oncall-hud/protocol";
+import type { Diagnosis, IncidentIn, PullRequestDetail, ServerMessage } from "@oncall-hud/protocol";
 import { type AppState, initialState } from "./state";
 import type { StandbySnapshot, View } from "./view";
 
@@ -66,6 +66,38 @@ export const triaging: IncidentIn<"triaging"> = {
 };
 
 export const ready: IncidentIn<"ready"> = { ...common, phase: "ready", diagnosis: DIAGNOSIS };
+
+export const PR_DETAIL: PullRequestDetail = {
+  title: "Guard the empty cart",
+  files: [
+    { path: "src/checkout.ts", additions: 3, deletions: 1 },
+    { path: "test/checkout.test.ts", additions: 4, deletions: 0 },
+  ],
+  lines: [
+    "src/checkout.ts +3 -1",
+    "@@ line 82",
+    "   const total = priceCart(cart);",
+    "-  const first = cart.items[0].price;",
+    "+  if (cart.items.length === 0) {",
+    '+    throw new HttpError(400, "Cart is empty");',
+    "+  }",
+    "test/checkout.test.ts +4 -0",
+    "@@ line 40",
+    '+it("rejects an empty cart with 400", () => {',
+    '+  const cart = { id: "c", items: [] };',
+    "+  assert.throws(() => checkout(cart), /Cart is empty/);",
+    "+});",
+  ],
+  omittedLines: 0,
+};
+
+export const readyWithDetail: IncidentIn<"ready"> = {
+  ...ready,
+  diagnosis: {
+    ...DIAGNOSIS,
+    pullRequest: { ...DIAGNOSIS.pullRequest, detail: PR_DETAIL },
+  },
+};
 
 export const readyWithoutRunbook: IncidentIn<"ready"> = {
   ...ready,

@@ -1,6 +1,6 @@
 import { HOLD_TO_ACCEPT_MS, type Phase } from "@oncall-hud/protocol";
 import type { Effect, InputEvent } from "./state";
-import { menuFor, type ReadyNav, type View, type ViewOf } from "./view";
+import { lastPrLine, menuFor, PR_LINES, type ReadyNav, type View, type ViewOf } from "./view";
 import { startRecording, toCockpit, voiceInput } from "./voice";
 
 export interface Nav {
@@ -69,9 +69,37 @@ function readyInput(view: ViewOf<"ready">, event: InputEvent, now: number): Nav 
           // The threshold fires from ticks, so a hold still marked "holding" here ended early.
           if (nav.hold.kind !== "holding") return stay(view);
           return stay(withNav(view, { ...nav, hold: { kind: "released_early" } }));
+        case "double_tap":
+          if (
+            nav.hold.kind === "sent" ||
+            view.incident.diagnosis.pullRequest.detail === undefined
+          ) {
+            return stay(back);
+          }
+          return stay(withNav(view, { open: "pr", cursor: nav.cursor, line: 0 }));
         default:
           return stay(back);
       }
+    case "pr": {
+      const detail = view.incident.diagnosis.pullRequest.detail;
+      const confirm = withNav(view, { open: "accept", cursor: nav.cursor, hold: { kind: "idle" } });
+      if (detail === undefined) return stay(confirm);
+      // A page at a time, keeping two lines of the previous page for context.
+      const page = PR_LINES - 2;
+      switch (event.type) {
+        case "scroll_up":
+          return stay(withNav(view, { ...nav, line: Math.max(0, nav.line - page) }));
+        case "scroll_down":
+          return stay(
+            withNav(view, { ...nav, line: Math.min(lastPrLine(detail), nav.line + page) }),
+          );
+        case "tap":
+        case "double_tap":
+          return stay(confirm);
+        default:
+          return stay(view);
+      }
+    }
     case "reject":
       switch (event.type) {
         case "tap":
