@@ -21,6 +21,7 @@
     "demo:app": "pnpm --filter @oncall-hud/server demo:app",
     "demo:up": "pnpm --filter @oncall-hud/server demo:up",
     "demo:down": "pnpm --filter @oncall-hud/server demo:down",
+    "demo:control": "pnpm --filter @oncall-hud/server demo:control",
     "sim:screens": "pnpm --filter @oncall-hud/plugin run sim:screens",
     "sim:e2e": "pnpm --filter @oncall-hud/plugin run sim:e2e",
     "sim:restore": "pnpm --filter @oncall-hud/plugin run sim:restore",

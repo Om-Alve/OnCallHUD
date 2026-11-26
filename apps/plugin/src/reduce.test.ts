@@ -9,6 +9,7 @@ import {
   executing,
   failed,
   ready,
+  readyWithDetail,
   readyWithoutRunbook,
   resolved,
   standby,
@@ -626,5 +627,54 @@ describe("voice tweak", () => {
     expect(nextTickIn({ ...recording(), now: T0 + 9_950 })).toBe(50);
     const sending = voiceView({ kind: "sending", since: T0, heldMs: 1500 });
     expect(nextTickIn({ ...sending, now: T0 + 1000 })).toBe(7000);
+  });
+});
+
+describe("PR detail", () => {
+  const pr = (line: number) => readyView({ open: "pr", cursor: "accept", line }, readyWithDetail);
+  const confirm = readyView(
+    { open: "accept", cursor: "accept", hold: { kind: "idle" } },
+    readyWithDetail,
+  );
+
+  it("opens from the accept confirm on double tap at the first line", () => {
+    expect(reduce(confirm, { type: "double_tap" }, T0)).toEqual({ state: pr(0), effects: [] });
+  });
+
+  it("goes back to the cockpit on double tap when the PR has no detail", () => {
+    expect(reduce(acceptConfirm(), { type: "double_tap" }, T0).state).toEqual(cockpit("accept"));
+  });
+
+  it("does not open once the accept went out", () => {
+    const sent = readyView(
+      { open: "accept", cursor: "accept", hold: { kind: "sent" } },
+      readyWithDetail,
+    );
+    expect(reduce(sent, { type: "double_tap" }, T0).state).toEqual(
+      readyView({ open: "cockpit", cursor: "accept" }, readyWithDetail),
+    );
+  });
+
+  it("scrolls four lines a page and stops with the last six lines shown", () => {
+    expect(reduce(pr(0), { type: "scroll_down" }, T0).state).toEqual(pr(4));
+    expect(reduce(pr(4), { type: "scroll_down" }, T0).state).toEqual(pr(7));
+    expect(reduce(pr(7), { type: "scroll_down" }, T0).state).toEqual(pr(7));
+    expect(reduce(pr(7), { type: "scroll_up" }, T0).state).toEqual(pr(3));
+    expect(reduce(pr(3), { type: "scroll_up" }, T0).state).toEqual(pr(0));
+  });
+
+  it("returns to an idle accept confirm on tap or double tap and ignores holds", () => {
+    expect(reduce(pr(4), { type: "tap" }, T0).state).toEqual(confirm);
+    expect(reduce(pr(4), { type: "double_tap" }, T0).state).toEqual(confirm);
+    expect(reduce(pr(4), { type: "hold_start" }, T0)).toEqual({ state: pr(4), effects: [] });
+  });
+
+  it("falls back to the accept confirm when a snapshot drops the detail", () => {
+    const next = reduce(pr(4), { type: "socket_message", message: update(ready) }, T0).state;
+    expect(next.view.phase === "ready" && next.view.nav).toEqual({
+      open: "accept",
+      cursor: "accept",
+      hold: { kind: "idle" },
+    });
   });
 });
