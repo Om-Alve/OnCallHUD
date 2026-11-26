@@ -10,7 +10,7 @@ From crash to merged PR:
 4. The Claude agent reads the stack trace and the repository, edits the code, adds a test, runs the suite and pushes a branch. The server opens a Draft PR.
 5. The glasses show the cockpit: a sparkline of errors per minute from the Sentry stats API, a one-line cause, a one-line fix and the test count.
 6. Optionally, the engineer holds the ring and speaks a change. Deepgram transcribes it, the agent revises the same PR and reruns the tests, and the card updates.
-7. The engineer opens the accept screen and holds for 2 seconds. A 3-second undo window follows.
+7. The engineer opens the accept screen and holds for 2 seconds. A 3-second undo window follows. A double tap on the accept screen first opens the PR screen: the changed files and the diff, six lines at a time.
 8. The server marks the PR ready for review and squash-merges it, posts the result to Slack and writes a Notion post-mortem.
 
 ## What is real
@@ -23,7 +23,7 @@ These services are called for real when their credentials are set. Each one has 
 | Claude | Runs the remediation agent through the Anthropic Messages API (`messages.create` with tools) | `apps/server/src/fixer/` |
 | GitHub | Pushes the fix branch, opens a Draft PR, marks it ready and squash-merges it, or closes it with a note | `apps/server/src/github.ts` |
 | Notion | Searches runbooks, writes the incident log row, marks it as needing a human, writes the post-mortem page | `apps/server/src/notion/` |
-| Slack | Posts the triage message, then threads the ready, tweaked, resolved and escalated messages under it | `apps/server/src/slack.ts` |
+| Slack | Posts the triage message, then threads the ready, tweaked, resolved and escalated messages under it. With one channel for incidents and status, each update is a plain reply in that thread; with two channels, the status updates are also posted at the top of the status channel | `apps/server/src/slack.ts` |
 | Deepgram | Transcribes the voice tweak (pre-recorded API, model `nova-3` unless `DEEPGRAM_MODEL` says otherwise) | `apps/server/src/deepgram.ts` |
 
 The glasses side runs on the Even Hub simulator 0.9.5, not on G2 hardware. Every screen, gesture and timing in this repository comes from the simulator. There is no Telegram or Discord adapter.
@@ -40,24 +40,29 @@ This is what the code enforces, with the file that enforces it.
 - Reject closes the PR with a note, posts a Slack message that mentions the backup on-call handle (`BACKUP_HANDLE`), and marks the Notion incident as needing a human. The page is a Slack mention; nothing places a call.
 - The alert, stack trace, file contents and commit messages go into the prompt inside tags labelled untrusted, and the system prompt tells the model not to follow instructions in them (`apps/server/src/fixer/prompt.ts`). This is an instruction to the model, not an enforced boundary.
 - The test run is not sandboxed. `npm ci` runs with `--ignore-scripts`, and both install and tests run with an environment stripped to `PATH`, `HOME`, `TMPDIR` and `LANG` plus `CI=1`, so no token or key reaches the code under test (`workspace.ts`, `sandboxEnv`). The tests can still read the file system and use the network.
+- Every string the server sends, including the PR diff from the repository the agent wrote to, is mapped to glyphs the lens draws before it is shown (`packages/protocol/src/glass.ts`, `apps/plugin/src/lens-text.ts`). Diff lines keep their indentation, tabs become two spaces, and a glyph the lens cannot draw becomes `?`.
 - Every incident change goes through one pure function, `transition(incident, event)`. A command that the current phase does not accept returns an error and changes nothing (`packages/protocol/src/transition.ts`).
 - The plugin sends no command other than `SYNC` unless its socket is open and it holds a snapshot the server sent in this session. A snapshot restored from storage after a restart is shown, marked `Saved HH:MM`, but accept, reject, undo, runbook checks and voice are refused until the server confirms it (`apps/plugin/src/reduce.ts`).
 
 ## Measured numbers
 
-The live numbers come from the project's runs against real Sentry, Claude, GitHub, Slack, Notion and Deepgram on 2026-11-25 and 2026-11-26. One run log is kept outside version control (`artifacts/live/run1.log`, git-ignored); the other runs were read from the console and are not in this repository.
+The live numbers come from the project's runs against real Sentry, Claude, GitHub, Slack, Notion and Deepgram on 2026-11-25 and 2026-11-26. One run log is kept outside version control (`artifacts/live/run1.log`, git-ignored); the other runs, including three `sim:live` runs on 2026-11-26, were read from the console and are not in this repository.
 
 | What | Measured |
 | --- | --- |
 | Crash to Sentry alert at the webhook | about 16 to 25 s, median about 19 s (24.2 s in `run1.log`) |
 | Alert to Draft PR on the lens (agent run) | about 11 to 13 s (11.7 s in `run1.log`) |
 | Crash to cockpit card | about 30 s (35.9 s in `run1.log`). The spec hoped for about 15 s. |
+| Trigger to cockpit card on the simulator lens (`sim:live`, three runs) | 25.0, 27.0 and 32.5 s |
+| Crash to the regressed issue in Sentry's issue list, polled once a second (three runs) | 4.4, 4.9 and 4.4 s; the webhook arrived at 20.8, 13.4 and 14.9 s in the same runs. Times count from the first crash in the demo app's log, read once a second. Polling is not built. |
+| Spoken tweak sent to the changed fix line on the lens (`sim:live`, one run) | 12.4 s |
+| Undo bar to the resolved screen: the 3 s undo window, then the merge, Slack and Notion (`sim:live`, one run) | 7.9 s |
 | Voice tweak, ring release to the updated card, real model | about 12 s |
 | Deepgram transcription of one spoken sentence (`stt:smoke`) | about 1.5 s |
 | Undo window | 3.0 s (`run1.log`: `undo_window` at 69.8 s, `executing` at 72.8 s) |
 | Accept hold, press to `ACCEPT_FIX` at the hub | 2005 to 2009 ms on the simulator (`docs/even-hub-notes.md`, `sim:restore`) |
 
-Not yet measured: any of these on G2 hardware, Bluetooth latency between phone and glasses, and how long the phone keeps the plugin alive while locked.
+Not yet measured: Sentry's API rate limit for one request a second, any of these on G2 hardware, Bluetooth latency between phone and glasses, and how long the phone keeps the plugin alive while locked.
 
 ## How it differs from spec.md
 
@@ -68,6 +73,7 @@ Not yet measured: any of these on G2 hardware, Bluetooth latency between phone a
 - `demo:reset` resolves the open Sentry issues in the demo project instead of deleting them, so the next crash regresses the issue and the alert fires again.
 - Accept marks the Draft PR ready for review and merges it. It does not submit an approving review, because GitHub refuses an approval from the PR's own author. `ACCEPT_MODE=ready` stops after marking it ready.
 - The lens names Slack without a channel name; the channels are configured on the server.
+- The accept screen leads to a PR screen with the diff (double tap). spec.md has no such screen. Its title line, a gutter with `■`, `+` and `-`, and three brightness levels (headings and added lines brightest, context dimmer, removed lines dimmest) mark the diff, because the lens has one colour.
 - The incident phases are `triaging`, `ready`, `tweaking`, `undo_window`, `executing`, `resolved`, `escalated` and `failed`. PLAN.md's `confirming_accept` became `undo_window` and `executing`.
 
 ## Architecture
@@ -113,6 +119,8 @@ Ports in use:
 | 9911 | Simulator automation API in the scenario scripts |
 | 8795 | The scripted hub in `sim:standby`, `sim:screens`, `sim:restore` and `sim:build` |
 | 8796 | The real server with fake adapters in `sim:e2e` |
+| 8790 | The demo control panel (`DEMO_CONTROL_PORT`) |
+| 5193 | The plugin's Vite server when the control panel starts it (`DEMO_PLUGIN_PORT`) |
 
 ## Setup from zero
 
@@ -125,7 +133,7 @@ cp .env.example .env
 
 `.env.example` describes every variable. The groups are all-or-nothing:
 
-- Server: `PORT`, `SENTRY_WEBHOOK_SECRET` (required even in fake mode; any value works there), `SERVICES`.
+- Server: `PORT`, `SENTRY_WEBHOOK_SECRET` (required even in fake mode; any value works there), `SERVICES`, `STATE_FILE`. The server keeps the next incident number in `.data/state.json` (or `STATE_FILE`), so a restart continues the numbering instead of starting again at INC-204. The file belongs to one checkout; another checkout starts at INC-204.
 - GitHub: `GITHUB_REPO` (owner/name of the demo repository) and `GITHUB_TOKEN` with contents and pull request write access. `ACCEPT_MODE` is `merge` or `ready`.
 - Claude: `ANTHROPIC_API_KEY` and `ANTHROPIC_MODEL`; `ANTHROPIC_BASE_URL` and `ANTHROPIC_EFFORT` are optional. The agent also needs the GitHub group.
 - Slack: `SLACK_BOT_TOKEN` (scopes `chat:write`, `chat:write.public`), `SLACK_INCIDENTS_CHANNEL`, `SLACK_STATUS_CHANNEL`. `ONCALL_HANDLE` and `BACKUP_HANDLE` are the names the messages mention.
@@ -157,28 +165,40 @@ pnpm --filter @oncall-hud/server send-fake-sentry   # posts a signed fixture ale
 
 The plugin against that server, in the simulator: run `pnpm dev:plugin` and open `http://127.0.0.1:5183` with `apps/plugin/node_modules/.bin/evenhub-simulator`.
 
-The simulator scenarios start their own processes and need no credentials. Run them with `pnpm --filter @oncall-hud/plugin <script>`:
+The simulator scenarios start their own processes and need no credentials, except `sim:live`. Run them from `oncall-hud/` as `pnpm <script>`:
 
 | Script | Checks |
 | --- | --- |
 | `sim:standby` | Standby, `SYNC` on tap, offline and reconnect, exit on double tap |
-| `sim:screens` | Every screen against a scripted hub, the 2 s hold, undo, reject, runbook, voice |
+| `sim:screens` | Every screen against a scripted hub, the 2 s hold, undo, reject, runbook, voice, and the PR screen: open it from the accept screen, page forward and back, return, and a 2.3 s hold sends one `ACCEPT_FIX` |
 | `sim:e2e` | The real server with fake adapters, from `trigger-crash` to resolved, with a voice tweak |
 | `sim:restore` | Kills and relaunches the simulator with the hub down, checks the saved cockpit and that a hold sends nothing until the hub is back |
 | `sim:build` | The standby checks against a production build served by `vite preview` |
+| `sim:live` | The live run on the lens against a stack that is already running; see below |
 
 ### Live demo
 
-Each in its own terminal:
-
 ```
-pnpm demo:app       # demo/checkout-api on 8781, reporting to Sentry
-pnpm dev:server     # the server on 8787 with the real adapters
-pnpm demo:tunnel    # cloudflared tunnel; points the Sentry webhook at it
-pnpm demo:reset     # between runs: resets the repo, closes PRs, resolves Sentry issues
+pnpm demo:reset     # resets the repo, closes PRs, resolves Sentry issues
+pnpm demo:up        # demo app on 8781, server on 8787 with the real adapters, cloudflared tunnel
+pnpm demo:down      # from another terminal: stops the stack
 ```
 
-`pnpm demo:up` starts these together when present. `POST /api/demo/trigger-crash` on the server crashes the demo app when `DEMO_APP_URL` is set.
+`pnpm demo:up` runs `npm ci` in `demo/checkout-api` when its dependencies are missing, starts the demo app and the server, waits until both answer `/healthz`, opens the tunnel, points the Sentry webhook at it and waits until the server answers through it. It prints each member's output with a prefix, then the adapters in use and the crash command, and stops the stack on Ctrl-C or when a member exits by itself. `--no-tunnel` leaves the tunnel out. `POST /api/demo/trigger-crash` on the server crashes the demo app when `DEMO_APP_URL` is set, which `demo:up` does.
+
+`pnpm demo:control` serves a control panel on `http://127.0.0.1:8790`. It starts the same stack plus the plugin's Vite server on 5193 and the simulator, triggers the crash, resets the demo after a confirmation, opens the simulator again, and stops the stack. It shows each process, the open incident, the seconds since the crash with the time each phase began, and each process's log. Reset restarts the server only when an incident is still open, because the server forgets an incident only when it closes and would otherwise ignore the next crash as a duplicate. The panel listens only on 127.0.0.1, answers only requests whose `Host` is `127.0.0.1:8790` or `localhost:8790`, and refuses a `POST` without the `X-Demo-Control: 1` header, which a page on another site cannot send without a preflight the panel never answers.
+
+`demo:up`, `demo:down` and the panel share one module, `apps/server/scripts/demo-stack.ts`. It runs each member in its own process group with its output in `.data/demo-logs/<name>.log`, records the process that started the stack and each member's process group in `.data/demo-up.json`, and stops only those process ids. So the panel shows a stack that `demo:up` started and can stop it, and `demo:down` stops a stack the panel started. Stopping a stack that `demo:up` started asks `demo:up` to stop it, so its terminal says so and it exits.
+
+With the stack up, `pnpm sim:live` drives the real plugin in the simulator against it (`--server <url>`, default `http://localhost:8787`). It never starts, stops or resets the stack. It checks, with a screenshot per step in `artifacts/sim/live-<run>-<step>.png` and the seconds since the trigger:
+
+1. standby shows the live server's status;
+2. after `POST /api/demo/trigger-crash`, the lens reaches diagnosing within 90 s and then, within 60 s more, the cockpit with a real PR number and a sparkline;
+3. a spoken tweak: the rig synthesizes the sentence with macOS `say` and sends it as a `VOICE_TWEAK` itself, because the simulator records from the Mac's microphone, which hears no speech in an automated run; the lens shows revising with the transcript and then the cockpit with a changed fix line;
+4. the accept screen, the PR screen and one page down, and back;
+5. a 2.3 s hold, the undo bar, resolved, and a tap back to standby.
+
+`--reject` stops after step 2, rejects on the lens and expects the escalated screen. `--skip-voice` leaves out step 3. It exits non-zero with the failed step's message and ends with one summary line with the PR URL. Run `pnpm demo:reset` between runs. Each run opens a real incident, which posts to Slack.
 
 ### Packaging the plugin
 
@@ -191,7 +211,7 @@ This builds the plugin with that server URL, checks the build holds no probe pag
 ## Simulator limits and what was not verified
 
 - No G2 hardware or R1 ring was used. The simulator reports ring input as temple events, so every gesture here was driven through the simulator's automation API.
-- The microphone delivered all-zero PCM in the automated runs (the built-in microphone of a closed MacBook), so the voice path was checked for chunk timing and length, not for speech. The Deepgram figure comes from `stt:smoke`, which sends one spoken sentence through the real API without the simulator.
+- The microphone delivered all-zero PCM in the automated runs until 2026-11-25 (the built-in microphone of a closed MacBook), so the voice path in the simulator was checked for chunk timing and length, not for speech. With a live microphone the first chunk arrives about 300 ms after the microphone opens, against about 200 ms with a muted one. Speech reaches Deepgram in `stt:smoke` and in `sim:live`, both of which send a sentence synthesized by macOS `say` without the simulator's microphone.
 - On the simulator, `FOREGROUND_ENTER` arrives when a system overlay opens and `FOREGROUND_EXIT` when it closes. The plugin hydrates on both and closes its socket only on the exit events.
 - The simulator keeps `setLocalStorage` values only while its process runs. The plugin also saves the snapshot to the WebView's `localStorage`, which survives a relaunch; whether bridge storage survives a WebView restart on a phone is not known.
 - `shutDownPageContainer(1)` clears the lens at once on the simulator, with no confirmation and no exit event.
