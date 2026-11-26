@@ -11,14 +11,13 @@ export interface NotionConfig {
 export interface NotionAdapters {
   incidentLog: NotionIncidentLog;
   runbooks: NotionRunbooks;
+  /** Resolves once both databases are found; rejects with a message that names notion:setup. */
+  ready(): Promise<void>;
 }
 
 const built = new WeakMap<NotionConfig, NotionAdapters>();
 
-/**
- * Both ports share one client and one database lookup. The lookup starts now so a missing
- * database is reported at startup, not when the first alert arrives.
- */
+/** Both ports share one client and one database lookup. */
 export function notionAdapters(
   config: NotionConfig,
   log: (message: string, error?: unknown) => void,
@@ -27,11 +26,11 @@ export function notionAdapters(
   if (existing) return existing;
   const client = new NotionClient({ token: config.token });
   const databases = lazyDatabases(client, config.parentPageId);
-  databases().then(
-    () => log("notion: found the Runbooks and Incident Log databases"),
-    (error) => log(`notion: ${error instanceof Error ? error.message : String(error)}`),
-  );
   const adapters = {
+    ready: async () => {
+      await databases();
+      log("notion: found the Runbooks and Incident Log databases");
+    },
     incidentLog: new NotionIncidentLog({ client, databases }),
     runbooks: new NotionRunbooks({ client, databases }),
   };

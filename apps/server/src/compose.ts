@@ -32,6 +32,13 @@ import { SlackChannel } from "./slack";
 interface Chosen<T> {
   adapter: string;
   port: T;
+  /** A check that the adapter can work, awaited before the server starts. */
+  ready?: () => Promise<void>;
+}
+
+export interface BuiltPorts extends Ports {
+  /** Rejects with the first adapter's reason when one cannot work. */
+  ready(): Promise<void>;
 }
 
 function fixer(config: Config, log: Logger, runbooks: Runbooks): Chosen<Fixer> {
@@ -63,7 +70,8 @@ function chat(config: Config, log: Logger): Chosen<ChatChannel[]> {
 
 function incidentLog(config: Config, log: Logger): Chosen<IncidentLog> {
   if (!config.notion) return { adapter: "fake", port: new FakeIncidentLog({ log }) };
-  return { adapter: "notion", port: notionAdapters(config.notion, log).incidentLog };
+  const notion = notionAdapters(config.notion, log);
+  return { adapter: "notion", port: notion.incidentLog, ready: notion.ready };
 }
 
 function runbooks(config: Config, log: Logger): Chosen<Runbooks> {
@@ -84,7 +92,7 @@ function transcriber(config: Config, _log: Logger): Chosen<Transcriber> {
 }
 
 /** Builds every port and logs one line naming the adapter each one uses. */
-export function buildPorts(config: Config, log: Logger): Ports {
+export function buildPorts(config: Config, log: Logger): BuiltPorts {
   const chosenRunbooks = runbooks(config, log);
   const chosen = {
     fixer: fixer(config, log, chosenRunbooks.port),
@@ -99,7 +107,11 @@ export function buildPorts(config: Config, log: Logger): Ports {
     .map(([name, { adapter }]) => `${name}=${adapter}`)
     .join(" ");
   log(`adapters: ${summary}`);
+  const checks = Object.values(chosen).flatMap((choice) => (choice.ready ? [choice.ready] : []));
   return {
+    ready: async () => {
+      await Promise.all(checks.map((check) => check()));
+    },
     fixer: chosen.fixer.port,
     sourceControl: chosen.sourceControl.port,
     chat: chosen.chat.port,

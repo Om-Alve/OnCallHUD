@@ -26,7 +26,7 @@ describe("the notion config group", () => {
       NOTION_TOKEN: "secret",
       NOTION_PARENT_PAGE_ID: "page",
     });
-    // The startup lookup is not awaited; a failing fetch keeps the test off the network.
+    // Nothing is fetched until ready() is called; the stub keeps a stray call off the network.
     const realFetch = globalThis.fetch;
     globalThis.fetch = async () =>
       Response.json({ code: "unauthorized", message: "no" }, { status: 401 });
@@ -40,5 +40,34 @@ describe("the notion config group", () => {
     } finally {
       globalThis.fetch = realFetch;
     }
+  });
+
+  it("fails the readiness check with the notion:setup hint when a database is missing", async () => {
+    const config = loadConfig({
+      SENTRY_WEBHOOK_SECRET: "x",
+      NOTION_TOKEN: "secret",
+      NOTION_PARENT_PAGE_ID: "page",
+    });
+    const realFetch = globalThis.fetch;
+    const requested: string[] = [];
+    globalThis.fetch = async (input) => {
+      requested.push(String(input));
+      return Response.json({ object: "list", results: [], has_more: false, next_cursor: null });
+    };
+    try {
+      const ports = buildPorts(config, () => {});
+      expect(requested).toEqual([]);
+      await expect(ports.ready()).rejects.toThrow(
+        'Notion database "Runbooks" and "Incident Log" not found under the parent page. Run `pnpm --filter @oncall-hud/server notion:setup`.',
+      );
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+
+  it("passes the readiness check with only fake adapters", async () => {
+    await expect(
+      buildPorts(loadConfig({ SENTRY_WEBHOOK_SECRET: "x" }), () => {}).ready(),
+    ).resolves.toBeUndefined();
   });
 });
