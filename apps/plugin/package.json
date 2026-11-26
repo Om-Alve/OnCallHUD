@@ -14,7 +14,8 @@
     "sim:e2e": "node --import ./sim/register.ts sim/e2e.ts",
     "sim:restore": "node --import ./sim/register.ts sim/restore.ts",
     "sim:build": "node --import ./sim/register.ts sim/build.ts",
-    "sim:live": "node --import ./sim/register.ts sim/live.ts"
+    "sim:live": "node --import ./sim/register.ts sim/live.ts",
+    "sim:film-lens": "node --import ./sim/register.ts sim/film-lens.ts"
   },
   "dependencies": {
     "@evenrealities/even_hub_sdk": "0.0.16",
