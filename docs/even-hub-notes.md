@@ -145,3 +145,32 @@ From `sim:screens` section 11, `sim:e2e` and a throwaway recording probe on simu
 - The simulator records from `--aid <device>` or the system default (`--list-audio-input-devices`). A Bluetooth headset as the default delivered room noise (about -64 dBFS) on one run and all-zero PCM on the next, then disappeared from the list. The MacBook's built-in microphone delivered all-zero PCM throughout, which is what macOS gives with the lid closed. The rig passes `--aid coreaudio:BuiltInMicrophoneDevice` when it is listed, `SIM_AUDIO_DEVICE` overrides that, and `sim:screens` warns on silent audio instead of failing, since the recording path is what it checks.
 - No microphone permission dialog appeared on this machine.
 - The level meter maps -70 dBFS to empty and 0 dBFS to full, so a quiet room shows one or two cells and speech fills more than half.
+
+## P13 findings (resilience and packaging, 2026-11-26)
+
+From `sim:restore`, `sim:build` and throwaway probes on simulator 0.9.5.
+
+### Storage across a relaunch
+
+- `bridge.setLocalStorage` answers `true`, and `getLocalStorage` reads the value back while the same simulator process runs. After the simulator process is killed and launched again on the same URL, `getLocalStorage` returns `""` for every key. Bridge storage lives only as long as the simulator process ☆.
+- The WebView's own `window.localStorage` and cookies for the page origin (`http://127.0.0.1:5183`) survive the relaunch, and they also survive from one scenario run to the next.
+- The plugin therefore writes each snapshot to both stores under `oncall-hud.snapshot` and restores the copy with the later `savedAt`. `sim:restore` prints which store it restored from; on this simulator it is always the WebView. On hardware, check whether bridge storage survives a WebView restart ☆.
+- Because WebView storage outlives a run, every scenario now starts from the snapshot the previous run left behind, marked `Saved HH:MM` until the hub's first snapshot replaces it a few hundred milliseconds later. The scenarios wait for the hub's snapshot, so this does not change their results.
+
+### What a restored snapshot may do
+
+- A restored snapshot is shown at once, before the socket connects, with the hint `Saved HH:MM · waiting for the server`. The connection mark shows `WS …` or `WS ×`.
+- Until a snapshot arrives from the server over an open socket, no command except `SYNC` is sent: `ACCEPT_FIX`, `REJECT_FIX`, `UNDO_ACCEPT`, `RUNBOOK_STEP_CHECK` and a voice recording are refused with `× Not live · nothing sent`, and the accept hold never starts. Navigation between screens still works. The same rule holds whenever the socket is not open, and a hold in progress when the socket drops is cancelled.
+- A restored undo window shows `Accepted PR #N · outcome not known yet` with an empty bar and no countdown, because the server decided the outcome long ago.
+
+### Lifecycle and reconnect
+
+- Both `FOREGROUND_ENTER` and `FOREGROUND_EXIT` hydrate with `GET /api/incidents/active` (see "Other surprises" for why the names cannot be trusted), and neither closes the socket. Only `SYSTEM_EXIT` and `ABNORMAL_EXIT` close it.
+- When the socket opens and no snapshot follows within 1 s, the plugin hydrates over HTTP once.
+
+### Production build and packing
+
+- `vite build` bundles only `index.html`; the probe page is not in `dist`. The `[page]`, `[effect]`, `[restore]` info and `[voice]` info lines are behind `import.meta.env.DEV`, so a production build writes none of them; `sim:build` therefore checks the build through the hub and screenshots. Warnings (`[glass]`, `[socket]`, `[hydrate]`, `[persist]`, `[restore]`, `[voice]`) stay in the build.
+- `pnpm pack` is pnpm's own tarball command and wins over a script of the same name, also with `--filter`. Run the plugin's script as `pnpm --filter @oncall-hud/plugin run pack`.
+- `evenhub pack` (CLI 0.2.0) needs no login. It asks the npm registry for the SDK's `minAppVersion`; with the registry unreachable it warns and uses its bundled map (SDK 0.0.16 → `min_app_version` 2.2.10), so packing works offline. The whitelist entries are plain strings to the CLI; whether the host also needs a `wss://` entry for the socket is not known ☆.
+- The `.ehpk` starts with the bytes `EHPK` and is not a zip; the CLI has no command to unpack it, so `sim:build` checks the build that was packed, served by `vite preview`, not the package itself.
