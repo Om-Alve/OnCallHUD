@@ -265,7 +265,7 @@ describe("server", () => {
     expect(await client.waitFor((frame) => frame.type === "ERROR")).toEqual({
       type: "ERROR",
       code: "illegal_command",
-      message: "ACCEPT_FIX is not allowed while triaging",
+      message: "Claude is still diagnosing. Wait for the fix card.",
     });
     expect(await getActive(url)).toMatchObject({ incident: { phase: "triaging" } });
     expect(ports.sourceControl.mergeCalls).toEqual([]);
@@ -286,7 +286,7 @@ describe("server", () => {
     expect(await client.nextFrame()).toEqual({
       type: "ERROR",
       code: "unknown_incident",
-      message: "INC-999 is not the active incident",
+      message: "That incident is no longer active.",
     });
     client.send({ type: "SYNC" });
     expect(await client.nextFrame()).toEqual(await activeAnyTime(url));
@@ -412,7 +412,7 @@ describe("server", () => {
       expect(await client.waitFor((frame) => frame.type === "ERROR")).toEqual({
         type: "ERROR",
         code: "illegal_command",
-        message: "VOICE_TWEAK is not allowed while triaging",
+        message: "Claude is still diagnosing. Wait for the fix card.",
       });
       expect(ports.transcriber.calls).toEqual([]);
     });

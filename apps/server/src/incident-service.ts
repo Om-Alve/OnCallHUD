@@ -18,6 +18,7 @@ import {
   tweakedText,
 } from "./chat-text";
 import type { Alert, ChatTarget, NeedsHumanReason, Ports } from "./ports";
+import { NOT_ACTIVE, refusal } from "./refusals";
 import type { StateStore } from "./state";
 
 export type Command = Exclude<ClientMessage, { type: "SYNC" | "VOICE_TWEAK" }>;
@@ -152,16 +153,12 @@ export class IncidentService {
       return {
         ok: false,
         code: "unknown_incident",
-        message: `${command.incidentId} is not the active incident`,
+        message: NOT_ACTIVE,
       };
     }
     const phase = active.incident.phase;
     if (!this.dispatch(active, toEvent(command, this.options.now()))) {
-      return {
-        ok: false,
-        code: "illegal_command",
-        message: `${command.type} is not allowed while ${phase}`,
-      };
+      return { ok: false, code: "illegal_command", message: refusal(command.type, phase) };
     }
     return { ok: true };
   }
@@ -173,14 +170,14 @@ export class IncidentService {
       return {
         ok: false,
         code: "unknown_incident",
-        message: `${command.incidentId} is not the active incident`,
+        message: NOT_ACTIVE,
       };
     }
     if (active.incident.phase !== "ready") {
       return {
         ok: false,
         code: "illegal_command",
-        message: `VOICE_TWEAK is not allowed while ${active.incident.phase}`,
+        message: refusal("VOICE_TWEAK", active.incident.phase),
       };
     }
     const pcm = Buffer.from(command.pcmBase64, "base64");
@@ -201,7 +198,7 @@ export class IncidentService {
       return {
         ok: false,
         code: "illegal_command",
-        message: `${command.incidentId} moved on while the tweak was transcribed`,
+        message: refusal("VOICE_TWEAK", active.incident.phase),
       };
     }
     this.dispatch(active, { type: "tweak_requested", instruction: transcript, via: "voice" });

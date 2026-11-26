@@ -164,7 +164,7 @@ describe("IncidentService", () => {
     expect(service.command({ type: "ACCEPT_FIX", incidentId: "INC-204" })).toEqual({
       ok: false,
       code: "illegal_command",
-      message: "ACCEPT_FIX is not allowed while undo_window",
+      message: "Already accepted. It merges in a moment unless you undo.",
     });
     clock.advance(3000);
     expect(service.command({ type: "ACCEPT_FIX", incidentId: "INC-204" })).toMatchObject({
@@ -351,7 +351,7 @@ describe("IncidentService", () => {
     expect(service.command({ type: "REJECT_FIX", incidentId: "INC-999" })).toEqual({
       ok: false,
       code: "unknown_incident",
-      message: "INC-999 is not the active incident",
+      message: "That incident is no longer active.",
     });
     expect(phase(service)).toBe("ready");
   });
@@ -370,7 +370,7 @@ describe("IncidentService", () => {
       expect(await service.voiceTweak(voice())).toEqual({
         ok: false,
         code: "illegal_command",
-        message: "VOICE_TWEAK is not allowed while triaging",
+        message: "Claude is still diagnosing. Wait for the fix card.",
       });
       expect(ports.transcriber.calls).toEqual([]);
     });
@@ -389,7 +389,7 @@ describe("IncidentService", () => {
       expect(await pending).toEqual({
         ok: false,
         code: "illegal_command",
-        message: "INC-204 moved on while the tweak was transcribed",
+        message: "The fix is about to merge. Undo first to change it.",
       });
       expect(messages.length).toBe(before);
       expect(phase(service)).toBe("undo_window");
