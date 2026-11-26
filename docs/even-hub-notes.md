@@ -68,6 +68,7 @@ Events seen for each input (`listEvents`, `textEvents` in `probe-results.json`):
 
 - **Render:** `·` `•` `●` `○` `√` `×` `▲` `▼` `▶` `↑` `→` `←` `»` `›` `…` `—` `–` `°` `±` `≥`, box drawing `─ │ ┌ ┐ └ ┘ ├ ┼ ━`, blocks `▁ ▄ █ ■ □ ◆`, and all ASCII.
 - **Blank (no glyph, a gap):** `✓` `✔` `✗` `►` `⟳` `↻` `▪` `❌` `🚨` `⚠` `⚡` `⏳`. `✅` renders as a placeholder box.
+- The backtick `` ` `` also draws as a gap, although it is ASCII: a template literal in the PR screen's diff showed `console.warn( firstItemPromotion: …` (`artifacts/sim/live-20261126-115220-4-pr-detail-scrolled.png`, 2026-11-26).
 - Box-drawing verticals render dimmer than text and do not join across lines (27 px pitch, shorter glyphs), so they cannot draw frames. For borders use container `borderWidth`/`borderRadius`. A text container 1 px high with `borderWidth: 1` makes a clean horizontal rule (`probe-frames.png`); the standby screen uses one.
 - **Safe set for the mockups:** `·` separators, `●`/`○` status lamps, `√` for test-pass ("Tests 18/18 √"), `×` for fail and reject, `▲` for rising error rate, `→` instead of `->`, `…` for truncation, `>` or `▶` for the cursor. Replace `✓` with `√` and `⟳` with `…` or `▶`.
 

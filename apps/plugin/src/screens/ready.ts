@@ -285,6 +285,8 @@ export interface PrRow {
 export function prRow(line: string): PrRow {
   const fit = (value: string) => fitToBytes(fitWidth(value, CODE_PX), ROW_MAX_BYTES);
   if (line.startsWith("@@")) return { tier: "context", marker: "", text: fit(line) };
+  // A blank context line arrives as "" once the lens mapping has trimmed its trailing space.
+  if (line === "") return { tier: "context", marker: "", text: "" };
   const marker = line[0];
   if (marker === "+" || marker === "-" || marker === " ") {
     const code = line.slice(1);

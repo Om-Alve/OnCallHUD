@@ -426,6 +426,31 @@ describe("PR detail", () => {
     expect(textOf(state, "diff-context").split("\n").at(-1)).toBe("… 40 more lines on GitHub");
   });
 
+  it("draws a blank context line as an empty row, not a file heading", () => {
+    const blank = {
+      ...readyWithDetail,
+      diagnosis: {
+        ...readyWithDetail.diagnosis,
+        pullRequest: {
+          ...readyWithDetail.diagnosis.pullRequest,
+          detail: { ...PR_DETAIL, lines: ["src/a.ts +1 -0", "@@ line 3", " ", "+x"] },
+        },
+      },
+    };
+    const state = reduce(
+      reduce(
+        reduce(stateWith(initialView, NOW), { type: "socket_message", message: update(blank) }, NOW)
+          .state,
+        { type: "tap" },
+        NOW,
+      ).state,
+      { type: "double_tap" },
+      NOW,
+    ).state;
+    expect(textOf(state, "gutter").split("\n")).toEqual(["■", "", "", "+"]);
+    expect(textOf(state, "diff-context").split("\n")).toEqual(["", "@@ line 3", "", ""]);
+  });
+
   it("keeps the title the same length on every page", () => {
     const long = {
       ...readyWithDetail,
