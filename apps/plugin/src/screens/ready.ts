@@ -6,6 +6,7 @@ import type { Hold } from "../view";
 import {
   BODY_TOP,
   bar,
+  CHAT,
   chrome,
   FULL_WIDTH,
   type Hint,
@@ -61,7 +62,7 @@ export function renderAcceptConfirm(
   const pr = incident.diagnosis.pullRequest;
   const rows = actions([
     ["GitHub", `Merge ${testsBadge(pr)}`],
-    ["Slack", "Post the fix to #incidents"],
+    [CHAT, `Post the fix to ${CHAT}`],
     ["Notion", `Write the ${incident.incidentId} post-mortem`],
   ]);
   const progress = holdState(hold, state.now);

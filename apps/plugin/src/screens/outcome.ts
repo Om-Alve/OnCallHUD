@@ -7,6 +7,7 @@ import type { ScreenId } from "../view";
 import {
   BODY_TOP,
   bar,
+  CHAT,
   chrome,
   FULL_WIDTH,
   type Hint,
@@ -126,7 +127,7 @@ export function renderUndo(
         y: BODY_TOP + 104,
         width: FULL_WIDTH,
         lines: 2,
-        content: [testsBadge(pr), "Then: post to #incidents · write the post-mortem"].join("\n"),
+        content: [testsBadge(pr), `Then: post to ${CHAT} · write the post-mortem`].join("\n"),
         brightness: 2,
       }),
     ],
@@ -142,7 +143,7 @@ export function renderMerging(state: AppState, incident: IncidentIn<"executing">
     NOTHING,
     { lines: [`▶ Merging PR #${pr.number}…`], brightness: 4 },
     {
-      lines: [testsBadge(pr), "Posting to #incidents · writing the post-mortem"],
+      lines: [testsBadge(pr), `Posting to ${CHAT} · writing the post-mortem`],
       brightness: 2,
     },
   );
@@ -164,7 +165,7 @@ export function renderResolved(state: AppState, incident: IncidentIn<"resolved">
       brightness: 4,
     },
     {
-      lines: ["Posted to #incidents", `Post-mortem for ${incident.incidentId} written to Notion`],
+      lines: [`Posted to ${CHAT}`, `Post-mortem for ${incident.incidentId} written to Notion`],
       brightness: 2,
     },
   );
@@ -184,7 +185,7 @@ export function renderEscalated(state: AppState, incident: IncidentIn<"escalated
     {
       lines: [
         `Escalated ${formatDuration(incident.escalatedAt - incident.openedAt)} after the alert`,
-        "Posted to #incidents · incident log updated",
+        `Posted to ${CHAT} · incident log updated`,
       ],
       brightness: 2,
     },

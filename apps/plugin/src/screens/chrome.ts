@@ -17,6 +17,10 @@ export const CONNECTION_MARK: Record<ConnectionStatus, string> = {
   offline: "WS ×",
 };
 
+/** Where accept and reject post. The channel is configured on the server, so the lens names only
+ * the service. */
+export const CHAT = "Slack";
+
 export const LEFT = 16;
 export const RIGHT = 560;
 export const FULL_WIDTH = RIGHT - LEFT;
