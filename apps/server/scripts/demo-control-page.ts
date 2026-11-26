@@ -46,6 +46,7 @@ export const PAGE = `<!doctype html>
   .dot.starting { background: var(--amber); }
   .dot.external { background: var(--blue); }
   .note { color: var(--amber); font-size: 12px; margin: 2px 0 0 19px; }
+  .procs .owner { color: var(--dim); font-size: 12.5px; }
   .tunnel { font-size: 12px; color: var(--dim); margin-top: 12px; word-break: break-all; }
   .right { display: grid; gap: 20px; align-content: start; }
   .incident { display: grid; grid-template-columns: 1fr 260px; gap: 24px; }
@@ -87,7 +88,7 @@ export const PAGE = `<!doctype html>
         <button id="trigger" class="primary">Trigger crash<small>12 empty-cart checkouts → Sentry</small></button>
         <button id="reset">Reset demo<small>Buggy release, close PRs, resolve the issue</small></button>
         <button id="simulator">Open simulator<small>If you closed its window</small></button>
-        <button id="stop">Stop everything<small>Stops what this panel started</small></button>
+        <button id="stop">Stop the demo<small>Also a stack started with pnpm demo:up</small></button>
       </div>
     </section>
     <section class="card">
@@ -141,7 +142,7 @@ async function act(action, body = {}) {
 $("start").onclick = () => act("start", { simulator: $("withSim").checked });
 $("trigger").onclick = () => act("trigger");
 $("reset").onclick = () => {
-  if (confirm("Reset the demo? This closes open fix PRs and restarts the server.")) act("reset");
+  if (confirm("Reset the demo? This closes open fix PRs, and restarts the server if an incident is open.")) act("reset");
 };
 $("simulator").onclick = () => act("simulator");
 $("stop").onclick = () => act("stop");
@@ -176,7 +177,9 @@ function render(s) {
     '<li><span class="dot ' + p.state + '"></span>' + esc(p.label) +
     '<span class="port">' + (p.port ? ":" + p.port : "") + " " +
     (p.state === "external" ? "in use" : p.state) + "</span></li>" +
-    (p.note ? '<div class="note">' + esc(p.note) + "</div>" : "")).join("");
+    (p.state === "external" ? '<div class="note">Not started by the demo stack</div>' : "")).join("") +
+    (s.owner ? '<li class="owner">Started by ' + esc(s.owner.by) + " (pid " + s.owner.pid + ")" +
+      (s.owner.alive ? "" : ", which has exited") + "</li>" : "");
   $("tunnel").innerHTML = s.tunnel.url
     ? esc(s.tunnel.url) + (s.tunnel.webhookSet ? " · Sentry → here √" : " · pointing Sentry…")
     : "";

@@ -1,217 +1,84 @@
 // A local control panel for the live demo on http://127.0.0.1:8790: starts and stops the demo
 // stack (server, demo app, tunnel, plugin dev server, simulator), fires the crash, resets the demo
-// repo and Sentry, and shows each process, the open incident and the crash's timeline.
-// Each child reads oncall-hud/.env itself; this process loads none of it.
-import { type ChildProcess, spawn } from "node:child_process";
+// repo and Sentry, and shows each process, the open incident and the crash's timeline. It shares
+// the stack with demo:up and demo:down through scripts/demo-stack.ts, so it shows and stops a
+// stack demo:up started, and demo:down stops one it started.
+import { spawn } from "node:child_process";
+import { closeSync, mkdirSync, openSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { connect } from "node:net";
-import { resolve } from "node:path";
-import { CrashTimeline, LogTail, tunnelState } from "../src/demo-control";
+import { CrashTimeline } from "../src/demo-control";
 import { PAGE } from "./demo-control-page";
+import {
+  healthy,
+  logPath,
+  type MemberName,
+  memberSpec,
+  portOpen,
+  runningStack,
+  STARTUP_TIMEOUT_MS,
+  serverUrl,
+  stackConfig,
+  stackStatus,
+  startMember,
+  startStack,
+  stopMember,
+  stopStack,
+  tailFile,
+  tunnelOf,
+  waitFor,
+} from "./demo-stack";
 
-const ROOT = resolve(import.meta.dirname, "../../..");
-const PLUGIN = resolve(ROOT, "apps/plugin");
+const cfg = stackConfig();
 const CONTROL_PORT = Number(process.env.DEMO_CONTROL_PORT ?? 8790);
-const SERVER_PORT = Number(process.env.PORT ?? 8793);
-const APP_PORT = Number(process.env.DEMO_APP_PORT ?? 8781);
-const PLUGIN_PORT = Number(process.env.DEMO_PLUGIN_PORT ?? 5193);
-const SERVER = `http://127.0.0.1:${SERVER_PORT}`;
-const PLUGIN_URL = `http://127.0.0.1:${PLUGIN_PORT}/`;
-const STOP_GRACE_MS = 5_000;
+const SERVER = serverUrl(cfg);
 const POLL_MS = 1_000;
 
-type Name = "app" | "server" | "tunnel" | "plugin" | "simulator";
-
-interface Spec {
-  name: Name;
-  label: string;
-  cwd: string;
-  command: string;
-  args: string[];
-  env: Record<string, string>;
-  port?: number;
-}
-
-const SPECS: Spec[] = [
-  {
-    name: "app",
-    label: "checkout-api demo app",
-    cwd: ROOT,
-    command: "pnpm",
-    args: ["--filter", "@oncall-hud/server", "demo:app"],
-    env: { DEMO_APP_PORT: String(APP_PORT) },
-    port: APP_PORT,
-  },
-  {
-    name: "server",
-    label: "OnCall HUD server",
-    cwd: ROOT,
-    command: "pnpm",
-    args: ["--filter", "@oncall-hud/server", "start"],
-    env: { PORT: String(SERVER_PORT), DEMO_APP_URL: `http://127.0.0.1:${APP_PORT}` },
-    port: SERVER_PORT,
-  },
-  {
-    name: "tunnel",
-    label: "cloudflared tunnel → Sentry webhook",
-    cwd: ROOT,
-    command: "pnpm",
-    args: ["--filter", "@oncall-hud/server", "demo:tunnel"],
-    env: { PORT: String(SERVER_PORT) },
-  },
-  {
-    name: "plugin",
-    label: "glasses plugin (Vite)",
-    cwd: PLUGIN,
-    command: "./node_modules/.bin/vite",
-    args: ["--port", String(PLUGIN_PORT), "--strictPort"],
-    env: { VITE_SERVER_URL: SERVER },
-    port: PLUGIN_PORT,
-  },
-  {
-    name: "simulator",
-    label: "Even Hub simulator",
-    cwd: PLUGIN,
-    command: "./node_modules/.bin/evenhub-simulator",
-    args: [PLUGIN_URL],
-    env: {},
-  },
-];
-
-interface Managed {
-  spec: Spec;
-  child: ChildProcess | null;
-  log: LogTail;
-  note: string | null;
-}
-
-const managed = new Map<Name, Managed>(
-  SPECS.map((spec) => [spec.name, { spec, child: null, log: new LogTail(), note: null }]),
-);
-const resetLog = new LogTail();
 const timeline = new CrashTimeline();
 let busy: string | null = null;
 let lastAction: { action: string; ok: boolean; message: string; at: number } | null = null;
-let serverHealthy = false;
 let snapshot: unknown = null;
 
-function proc(name: Name): Managed {
-  const entry = managed.get(name);
-  if (!entry) throw new Error(`unknown process ${name}`);
-  return entry;
-}
-
-function portOpen(port: number): Promise<boolean> {
-  return new Promise((done) => {
-    const socket = connect({ port, host: "localhost" });
-    const finish = (open: boolean) => {
-      socket.destroy();
-      done(open);
-    };
-    socket.setTimeout(500, () => finish(false));
-    socket.once("connect", () => finish(true));
-    socket.once("error", () => finish(false));
-  });
-}
-
-async function start(name: Name): Promise<void> {
-  const entry = proc(name);
-  if (entry.child) return;
-  const { spec } = entry;
-  if (spec.port !== undefined && (await portOpen(spec.port))) {
-    entry.note = `port ${spec.port} is already in use by another process; not started`;
-    entry.log.push(`[control] ${entry.note}\n`);
-    return;
+async function startIfStopped(name: MemberName): Promise<void> {
+  const stack = runningStack(cfg);
+  if (stack?.members.some((m) => m.name === name)) return;
+  const port = memberSpec(cfg, name).port;
+  if (port !== undefined && (await portOpen(port))) {
+    throw new Error(`port ${port} for the ${name} is in use by another process`);
   }
-  entry.note = null;
-  entry.log.push(`[control] starting: ${spec.command} ${spec.args.join(" ")}\n`);
-  // Its own process group, so stopping it also stops what pnpm and the scripts spawn.
-  const child = spawn(spec.command, spec.args, {
-    cwd: spec.cwd,
-    env: { ...process.env, ...spec.env },
-    detached: true,
-    stdio: ["ignore", "pipe", "pipe"],
-  });
-  entry.child = child;
-  child.stdout?.on("data", (chunk: Buffer) => entry.log.push(chunk.toString()));
-  child.stderr?.on("data", (chunk: Buffer) => entry.log.push(chunk.toString()));
-  child.on("error", (error) => entry.log.push(`[control] could not start: ${error.message}\n`));
-  child.on("exit", (code, signal) => {
-    entry.log.push(`[control] exited (${code ?? signal})\n`);
-    if (entry.child === child) entry.child = null;
-  });
+  startMember(cfg, "demo:control", name);
 }
 
-async function stop(name: Name): Promise<void> {
-  const entry = proc(name);
-  const child = entry.child;
-  if (!child || child.pid === undefined) return;
-  const exited = new Promise<void>((done) => child.once("exit", () => done()));
-  const signal = (sig: NodeJS.Signals) => {
-    try {
-      process.kill(-(child.pid as number), sig);
-    } catch {
-      // The group is already gone.
-    }
-  };
-  signal("SIGTERM");
-  const timer = setTimeout(() => signal("SIGKILL"), STOP_GRACE_MS);
-  await exited;
-  clearTimeout(timer);
-  entry.child = null;
-}
-
-async function waitFor(check: () => boolean | Promise<boolean>, ms: number): Promise<boolean> {
-  const until = Date.now() + ms;
-  while (Date.now() < until) {
-    if (await check()) return true;
-    await new Promise((done) => setTimeout(done, 300));
+async function startDemo(body: Record<string, unknown>): Promise<string> {
+  const stack = runningStack(cfg);
+  const tunnel = body.tunnel !== false;
+  if (!stack) await startStack(cfg, { owner: "demo:control", tunnel });
+  if (body.plugin !== false || body.simulator !== false) {
+    await startIfStopped("plugin");
+    await waitFor("The plugin's Vite server", () => portOpen(cfg.pluginPort), 15_000);
   }
-  return false;
+  if (body.simulator !== false) await startIfStopped("simulator");
+  const already = stack ? `The stack ${stack.owner.by} started was already running. ` : "";
+  if (!tunnel) return `${already}Demo is up without a tunnel.`;
+  return tunnelOf(cfg).webhookSet
+    ? `${already}Demo is up; Sentry sends to the tunnel.`
+    : `${already}Demo is up, but the tunnel has not pointed Sentry at itself yet; see its log.`;
 }
 
-async function healthy(): Promise<boolean> {
-  try {
-    return (await fetch(`${SERVER}/healthz`, { signal: AbortSignal.timeout(1_000) })).ok;
-  } catch {
-    return false;
-  }
-}
-
-async function startStack(withSimulator: boolean): Promise<string> {
-  await start("app");
-  await start("server");
-  if (!(await waitFor(healthy, 30_000))) throw new Error("the server did not come up in 30 s");
-  await start("tunnel");
-  await start("plugin");
-  const tunnelReady = await waitFor(
-    () => tunnelState(proc("tunnel").log.lines()).webhookSet,
-    45_000,
-  );
-  if (withSimulator) {
-    await waitFor(() => portOpen(PLUGIN_PORT), 15_000);
-    await start("simulator");
-  }
-  return tunnelReady
-    ? "Demo is up; Sentry sends to the new tunnel."
-    : "Demo is up, but the tunnel has not pointed Sentry at itself yet; see its log.";
-}
-
-async function stopStack(): Promise<string> {
-  for (const name of ["simulator", "plugin", "tunnel", "server", "app"] as const) await stop(name);
+async function stopDemo(): Promise<string> {
+  await stopStack(cfg);
   timeline.clear();
-  return "Everything the panel started is stopped.";
+  return "The demo stack is stopped.";
 }
 
 function runReset(): Promise<number> {
-  resetLog.push(`[control] ${new Date().toLocaleTimeString()} pnpm demo:reset\n`);
-  const child = spawn("pnpm", ["--filter", "@oncall-hud/server", "demo:reset"], {
-    cwd: ROOT,
+  mkdirSync(cfg.logDir, { recursive: true });
+  const log = openSync(logPath(cfg, "reset"), "w");
+  const child = spawn(memberSpec(cfg, "server").command, ["scripts/demo-reset.ts"], {
+    cwd: memberSpec(cfg, "server").cwd,
     env: process.env,
-    stdio: ["ignore", "pipe", "pipe"],
+    stdio: ["ignore", log, log],
   });
-  child.stdout.on("data", (chunk: Buffer) => resetLog.push(chunk.toString()));
-  child.stderr.on("data", (chunk: Buffer) => resetLog.push(chunk.toString()));
+  closeSync(log);
   return new Promise((done) => {
     child.on("exit", (code) => done(code ?? 1));
     child.on("error", () => done(1));
@@ -219,33 +86,38 @@ function runReset(): Promise<number> {
 }
 
 async function resetDemo(): Promise<string> {
-  // The server keeps the open incident in memory, so it restarts around the reset.
-  const restart = proc("server").child !== null;
-  if (restart) await stop("server");
+  // The server forgets an incident only when it closes; one still open would swallow the next
+  // crash as a duplicate, so the server restarts around the reset only then.
+  const open =
+    (snapshot as { type?: string } | null)?.type === "INCIDENT_UPDATE" &&
+    runningStack(cfg)?.members.some((m) => m.name === "server") === true;
+  if (open) await stopMember(cfg, "server");
   const code = await runReset();
   timeline.clear();
-  if (restart) {
-    await start("server");
-    if (!(await waitFor(healthy, 30_000))) throw new Error("the server did not come back in 30 s");
+  if (open) {
+    startMember(cfg, "demo:control", "server");
+    await waitFor("The server", () => healthy(`${SERVER}/healthz`), STARTUP_TIMEOUT_MS);
   }
   if (code !== 0) throw new Error(`demo:reset failed (exit ${code}); see the reset log`);
-  return restart
-    ? "Repo back at the buggy release, PRs closed, Sentry issue resolved, server restarted."
+  return open
+    ? "Repo back at the buggy release, PRs closed, Sentry issue resolved, server restarted to drop the open incident."
     : "Repo back at the buggy release, PRs closed, Sentry issue resolved.";
 }
 
 async function triggerCrash(): Promise<string> {
-  if (!(await healthy())) throw new Error("the server is not running; start the demo first");
+  if (!(await healthy(`${SERVER}/healthz`)))
+    throw new Error("the server is not running; start the demo first");
   timeline.trigger(Date.now());
   const response = await fetch(`${SERVER}/api/demo/trigger-crash`, { method: "POST" });
-  const body = (await response.json()) as { crashes?: number; error?: string };
+  const body = (await response.json()) as { mode?: string; crashes?: number; error?: string };
   if (!response.ok) throw new Error(body.error ?? `the server answered ${response.status}`);
-  return `${body.crashes} crashing checkouts sent; Sentry's alert usually arrives in 15–25 s.`;
+  if (body.mode === "fake")
+    return "The server has no demo app configured; it opened a fake incident.";
+  return `${body.crashes} crashing checkouts sent; Sentry's alert usually arrives in 16–25 s.`;
 }
 
 async function poll(): Promise<void> {
-  serverHealthy = await healthy();
-  if (!serverHealthy) {
+  if (!(await healthy(`${SERVER}/healthz`, 1000))) {
     snapshot = null;
     return;
   }
@@ -262,35 +134,16 @@ async function poll(): Promise<void> {
 }
 
 async function status() {
-  const processes = await Promise.all(
-    SPECS.map(async (spec) => {
-      const entry = proc(spec.name);
-      let state = entry.child ? "running" : "stopped";
-      if (spec.name === "server" && entry.child) state = serverHealthy ? "running" : "starting";
-      if (spec.name === "tunnel" && entry.child) {
-        state = tunnelState(entry.log.lines()).webhookSet ? "running" : "starting";
-      }
-      if (!entry.child && spec.port !== undefined && (await portOpen(spec.port))) {
-        state = "external";
-      }
-      return {
-        name: spec.name,
-        label: spec.label,
-        port: spec.port ?? null,
-        state,
-        note: entry.note,
-        log: entry.log.lines().slice(-60),
-      };
-    }),
-  );
+  const stack = await stackStatus(cfg);
   return {
     busy,
     lastAction,
-    processes,
-    tunnel: tunnelState(proc("tunnel").log.lines()),
+    owner: stack.owner,
+    processes: stack.members,
+    tunnel: stack.tunnel,
     snapshot,
     timeline: timeline.snapshot(),
-    resetLog: resetLog.lines().slice(-30),
+    resetLog: tailFile(logPath(cfg, "reset"), 30),
     now: Date.now(),
   };
 }
@@ -311,12 +164,12 @@ async function readJson(req: IncomingMessage): Promise<Record<string, unknown>> 
 }
 
 const ACTIONS: Record<string, (body: Record<string, unknown>) => Promise<string>> = {
-  start: (body) => startStack(body.simulator !== false),
-  stop: () => stopStack(),
+  start: (body) => startDemo(body),
+  stop: () => stopDemo(),
   reset: () => resetDemo(),
   trigger: () => triggerCrash(),
   simulator: async () => {
-    await start("simulator");
+    await startIfStopped("simulator");
     return "Simulator opened.";
   },
 };
@@ -342,6 +195,14 @@ function runAction(action: string, body: Record<string, unknown>): string | null
 }
 
 const http = createServer(async (req, res) => {
+  // Bound to 127.0.0.1; a Host header naming anything else is a DNS-rebinding attempt.
+  if (
+    req.headers.host !== `127.0.0.1:${CONTROL_PORT}` &&
+    req.headers.host !== `localhost:${CONTROL_PORT}`
+  ) {
+    json(res, 403, { error: "the control panel answers only on 127.0.0.1" });
+    return;
+  }
   const url = new URL(req.url ?? "/", `http://127.0.0.1:${CONTROL_PORT}`);
   if (req.method === "GET" && url.pathname === "/") {
     res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
@@ -372,8 +233,11 @@ async function shutdown(): Promise<void> {
   if (closing) return;
   closing = true;
   clearInterval(poller);
-  console.log("Stopping everything the panel started…");
-  await stopStack();
+  // A stack demo:up started belongs to its terminal; only one this panel started stops with it.
+  if (runningStack(cfg)?.owner.pid === process.pid) {
+    console.log("Stopping the demo stack this panel started…");
+    await stopStack(cfg);
+  }
   http.close();
   process.exit(0);
 }
@@ -381,5 +245,5 @@ for (const signal of ["SIGINT", "SIGTERM"] as const) process.on(signal, () => vo
 
 http.listen(CONTROL_PORT, "127.0.0.1", () => {
   console.log(`Demo control panel: http://127.0.0.1:${CONTROL_PORT}`);
-  console.log("Ctrl-C stops the panel and everything it started.");
+  console.log("Ctrl-C stops the panel and the stack it started.");
 });

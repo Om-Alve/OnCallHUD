@@ -1,25 +1,5 @@
-// Pure pieces of the demo control panel (scripts/demo-control.ts): log tails, the tunnel's state
-// from its output, and the timeline of one crash from trigger to the incident's phases.
-
-/** The last `max` lines a process printed, joining chunks that split a line. */
-export class LogTail {
-  private readonly done: string[] = [];
-  private partial = "";
-
-  constructor(private readonly max = 200) {}
-
-  push(chunk: string): void {
-    const parts = (this.partial + chunk).split(/\r?\n/);
-    this.partial = parts.pop() ?? "";
-    this.done.push(...parts);
-    if (this.done.length > this.max) this.done.splice(0, this.done.length - this.max);
-  }
-
-  lines(): string[] {
-    const all = this.partial === "" ? [...this.done] : [...this.done, this.partial];
-    return all.slice(-this.max);
-  }
-}
+// Pure pieces of the demo control panel (scripts/demo-control.ts): the tunnel's state from its
+// output, and the timeline of one crash from trigger to the incident's phases.
 
 export interface TunnelState {
   url: string | null;

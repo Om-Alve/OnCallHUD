@@ -1,20 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { CrashTimeline, LogTail, tunnelState } from "./demo-control";
-
-describe("LogTail", () => {
-  it("joins lines split across chunks and keeps the unfinished last line", () => {
-    const tail = new LogTail();
-    tail.push("first li");
-    tail.push("ne\r\nsecond\nthi");
-    expect(tail.lines()).toEqual(["first line", "second", "thi"]);
-  });
-
-  it("keeps only the last lines", () => {
-    const tail = new LogTail(3);
-    tail.push("1\n2\n3\n4\n5\n");
-    expect(tail.lines()).toEqual(["3", "4", "5"]);
-  });
-});
+import { CrashTimeline, tunnelState } from "./demo-control";
 
 describe("tunnelState", () => {
   it("reads the URL and whether Sentry was pointed at it", () => {
