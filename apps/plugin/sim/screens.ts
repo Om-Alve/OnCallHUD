@@ -15,6 +15,7 @@ import {
   readyTweaked,
   readyWithDetail,
   resolved,
+  SERIES,
   STANDBY,
   triaging,
   tweaking,
@@ -131,11 +132,23 @@ await runScenario("sim:screens", { snapshot: STANDBY }, async (rig) => {
   );
   await shot(rig, "2-cockpit-empty-series", "cockpit before the error series arrives");
   const full = await show(rig, update(ready()), "cockpit", "cockpit with the full series", (p) =>
-    has(p, "42 err/m"),
+    has(p, "peak 42/min ▲ · "),
   );
   if (full.via !== "patch") fail(`the series update applied via ${full.via}, expected patch`);
   rig.pass("the series update patched the cockpit in place");
   sparklineVisible(await shot(rig, "2-cockpit", "cockpit with sparkline, cursor on ACCEPT"));
+  // A minute after the burst the latest value is 0; the legend still leads with the peak.
+  await show(
+    rig,
+    update(ready({ errorRateSeries: [...SERIES.slice(1), 0] })),
+    "cockpit",
+    "the cockpit after the burst",
+    (p) => has(p, "peak 42/min · "),
+  );
+  sparklineVisible(await shot(rig, "2-cockpit-after-burst", "cockpit once the burst has passed"));
+  await show(rig, update(ready()), "cockpit", "the cockpit with the full series again", (p) =>
+    has(p, "peak 42/min ▲ · "),
+  );
 
   const moves = await rig.mark();
   await input(rig, "down", "cockpit", "cursor on VOICE", menuIs("voice"));
@@ -387,7 +400,8 @@ await runScenario("sim:screens", { snapshot: STANDBY }, async (rig) => {
   await rig.waitForPage(
     "the cockpit back online with the new series",
     startMark,
-    (p) => p.screen === "cockpit" && has(p, "57 err/m") && hint(p).endsWith(CONNECTION_MARK.online),
+    (p) =>
+      p.screen === "cockpit" && has(p, "peak 57/min ▲") && hint(p).endsWith(CONNECTION_MARK.online),
   );
   sparklineVisible(await shot(rig, "10-cockpit-reconnected", "cockpit after the hub restart"));
   rig.pass("after the restart the cockpit came back with the hub's snapshot and its sparkline");

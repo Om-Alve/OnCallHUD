@@ -136,7 +136,7 @@ await runLiveScenario(`sim:live${REJECT ? " --reject" : ""}`, SERVER, HUD_TOKEN,
     "the cockpit with a real PR and the error rate",
     crashMark,
     TO_COCKPIT_MS,
-    (p) => p.screen === "cockpit" && /PR #\d+/.test(flat(p)) && has(p, "err/m"),
+    (p) => p.screen === "cockpit" && /PR #\d+/.test(flat(p)) && has(p, "/min"),
   );
   const cockpitAt = since();
   const prNumber = Number(/PR #(\d+)/.exec(flat(cockpit))?.[1]);

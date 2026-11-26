@@ -39,7 +39,7 @@ await runServerScenario("sim:e2e", { port: SERVER_PORT, env }, async (rig) => {
   const cockpit = await rig.waitForPage(
     "the cockpit with PR #412",
     crashMark,
-    (p) => p.screen === "cockpit" && has(p, "PR #412") && has(p, "err/m ▲"),
+    (p) => p.screen === "cockpit" && has(p, "PR #412") && has(p, "/min ▲"),
   );
   rig.pass(`the lens went to the cockpit: ${JSON.stringify(cockpit.texts.slice(3, 6))}`);
   await sleep(300);

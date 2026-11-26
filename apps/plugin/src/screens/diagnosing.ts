@@ -4,7 +4,7 @@ import type { Page } from "../page";
 import type { AppState } from "../state";
 import { fitWidth, glassText } from "../text";
 import { BODY_TOP, chrome, LEFT, quietHint, RIGHT, text } from "./chrome";
-import { currentRate } from "./cockpit";
+import { peakRate } from "./cockpit";
 
 export const DIAGNOSIS_ROWS = 5;
 const MARK_WIDTH = 30;
@@ -20,7 +20,7 @@ export function renderDiagnosing(state: AppState, incident: IncidentIn<"triaging
   const steps = incident.steps.slice(-DIAGNOSIS_ROWS);
   const labelX = LEFT + MARK_WIDTH;
   const waiting = steps.length === 0;
-  const rate = currentRate(incident.errorRateSeries);
+  const rate = peakRate(incident.errorRateSeries);
   return chrome(
     "diagnosing",
     state,

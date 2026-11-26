@@ -2,6 +2,8 @@ import { GLASS_HEIGHT, GLASS_WIDTH, TEXT_CONTAINER_MAX_BYTES } from "@oncall-hud
 import { describe, expect, it } from "vitest";
 import { type Container, textContents } from "./page";
 import { nextTickIn, reduce, render } from "./reduce";
+import { LEFT } from "./screens/chrome";
+import { SPARK } from "./screens/cockpit";
 import { type AppState, initialState } from "./state";
 import {
   at,
@@ -21,6 +23,7 @@ import {
   undoWindow,
   update,
 } from "./test-fixtures";
+import { textWidth } from "./text";
 import { initialView, type View } from "./view";
 
 const NOW = at(19, 20);
@@ -47,7 +50,7 @@ const CASES: { screen: string; view: View; texts: string[] }[] = [
       "",
       "√\n√\n▶",
       "Pulled stack trace (checkout.ts:84)\nMatched Notion Runbook #4 (Null Cart Guard)\nClaude drafting fix & running test suite...",
-      "INC-204 · opened 19:14 · 42 err/m ▲",
+      "INC-204 · opened 19:14 · peak 42/min ▲",
       "Claude is on it · nothing to do yet                           19:20   WS √",
     ],
   },
@@ -58,7 +61,7 @@ const CASES: { screen: string; view: View; texts: string[] }[] = [
       "[P1] checkout-api · INC-204",
       " ",
       "",
-      "42 err/m ▲ · 19:00–19:14",
+      "peak 42/min ▲ · 19:00–19:14",
       "Null cart.items in v2.14.3",
       "PR #412 · Tests 18/18 √\nGuard empty cart →\nreturn 400",
       "     ACCEPT             VOICE        ▶ REJECT             RUNBOOK",
@@ -247,14 +250,32 @@ describe("cockpit", () => {
 
   it("waits for the error series without a number or a time range", () => {
     expect(textOf(readyState({ ...ready, errorRateSeries: [] }), "legend")).toBe(
-      "… err/m · loading the error rate",
+      "… loading the error rate",
     );
   });
 
-  it("drops the rising mark once the rate stops rising", () => {
+  it("keeps the peak and drops the rising mark once the rate stops rising", () => {
     expect(textOf(readyState({ ...ready, errorRateSeries: [40, 42, 30] }), "legend")).toBe(
-      "30 err/m · 19:12–19:14",
+      "peak 42/min · 19:12–19:14",
     );
+  });
+
+  it("still leads with the peak a minute after the burst, when the latest minute is 0", () => {
+    expect(textOf(readyState({ ...ready, errorRateSeries: [0, 3, 12, 0] }), "legend")).toBe(
+      "peak 12/min · 19:11–19:14",
+    );
+  });
+
+  it("marks a rise in the latest minute even below the peak", () => {
+    expect(textOf(readyState({ ...ready, errorRateSeries: [0, 12, 2, 5] }), "legend")).toBe(
+      "peak 12/min ▲ · 19:11–19:14",
+    );
+  });
+
+  it("fits a four-digit peak with the time range in the legend's width", () => {
+    const legend = textOf(readyState({ ...ready, errorRateSeries: [40, 1234, 1500] }), "legend");
+    expect(legend).toBe("peak 1.5k/min ▲ · 19:12–19:14");
+    expect(textWidth(legend)).toBeLessThanOrEqual(SPARK.x + SPARK.width - LEFT);
   });
 
   it("wraps the longest legal cause and fix at phrase boundaries with no stray fragment", () => {

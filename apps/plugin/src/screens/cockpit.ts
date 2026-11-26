@@ -37,18 +37,24 @@ export function testsBadge(pr: PullRequest): string {
   return `PR #${pr.number} · Tests ${pr.testsPassed}/${pr.testsTotal} ${mark}`;
 }
 
-/** The latest error rate, "42 err/m", with "▲" when it is still rising; null before data arrives. */
-export function currentRate(series: number[]): string | null {
+function perMinute(value: number): string {
+  return value >= 1000 ? `${(value / 1000).toFixed(1)}k/min` : `${Math.round(value)}/min`;
+}
+
+/** The window's peak, "peak 42/min", with "▲" only while the latest minute is above the one
+ * before; null before data arrives. The peak, not the latest minute, leads: a minute after a burst
+ * the latest value is 0 while the incident is still open. */
+export function peakRate(series: number[]): string | null {
   const last = series.at(-1);
   if (last === undefined) return null;
   const previous = series.at(-2);
   const trend = previous !== undefined && last > previous ? " ▲" : "";
-  return `${Math.round(last)} err/m${trend}`;
+  return `peak ${perMinute(Math.max(...series))}${trend}`;
 }
 
 export function rateLegend(series: number[], openedAt: number): string {
-  const rate = currentRate(series);
-  if (rate === null) return "… err/m · loading the error rate";
+  const rate = peakRate(series);
+  if (rate === null) return "… loading the error rate";
   const start = openedAt - (series.length - 1) * SERIES_STEP_MS;
   return `${rate} · ${formatClock(start)}–${formatClock(openedAt)}`;
 }

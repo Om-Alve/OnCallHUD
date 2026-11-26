@@ -135,7 +135,7 @@ Advance widths in px, measured by drawing each character 20 times (`src/text.ts`
 ### Real server (`sim:e2e`)
 
 - `apps/server` runs from source with its own `tsx` in a process group, with only `PATH`, `HOME`, `PORT`, `SENTRY_WEBHOOK_SECRET` and `FAKE_AGENT_STEP_MS` in its environment, so every adapter is fake. `tsx` starts the server as a child process: stopping only the parent leaves port 8796 held, so the rig kills the group.
-- The fake metrics adapter delivers the error series while the incident is still triaging, so the diagnosing screen already shows `42 err/m ▲`.
+- The fake metrics adapter delivers the error series while the incident is still triaging, so the diagnosing screen already shows `peak 42/min ▲`.
 
 ## P11 findings (voice, 2026-11-25)
 
