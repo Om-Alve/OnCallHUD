@@ -60,20 +60,17 @@ const posted: PostedMessage[] = [];
 const slack = new SlackChannel({ config, onPosted: (message) => posted.push(message) });
 try {
   const { threadRef } = await slack.post({
-    channel: "incidents",
+    audience: "incidents",
     text: triageText(incident, alert),
   });
   await slack.post({
-    channel: "incidents",
+    audience: "incidents",
     text: readyText(incident, FAKE_DIAGNOSIS, handles),
     threadRef,
   });
-  // Sent together, as the incident service does, so a shared channel shows one broadcast reply.
+  // A shared channel shows one broadcast reply; separate channels get a reply and a status post.
   const resolved = resolvedText(FAKE_DIAGNOSIS, handles);
-  await Promise.all([
-    slack.post({ channel: "incidents", text: resolved, threadRef }),
-    slack.post({ channel: "status", text: resolved }),
-  ]);
+  await slack.post({ audience: "incidents+status", text: resolved, threadRef });
 } finally {
   writeFileSync(STATE_PATH, JSON.stringify(posted));
 }

@@ -17,7 +17,7 @@ import {
   triageText,
   tweakedText,
 } from "./chat-text";
-import type { Alert, ChatTarget, NeedsHumanReason, Ports } from "./ports";
+import type { Alert, ChatAudience, NeedsHumanReason, Ports } from "./ports";
 import { NOT_ACTIVE, refusal } from "./refusals";
 import type { StateStore } from "./state";
 
@@ -255,7 +255,7 @@ export class IncidentService {
       const text = triageText(incident, active.alert);
       active.threads = Promise.all(
         chat.map((channel) =>
-          channel.post({ channel: "incidents", text }).then(
+          channel.post({ audience: "incidents", text }).then(
             ({ threadRef }) => threadRef,
             (error) => {
               this.options.log(`Chat triage post failed for ${incident.incidentId}`, error);
@@ -321,8 +321,7 @@ export class IncidentService {
     },
     resolved: (incident, active) => {
       const text = resolvedText(incident.diagnosis, this.options.handles);
-      this.postToChat(active, "incidents", text);
-      this.postToChat(active, "status", text);
+      this.postToChat(active, "incidents+status", text);
       this.options.ports.incidentLog
         .writePostMortem(incident, {
           mttrMs: incident.resolvedAt - incident.openedAt,
@@ -376,14 +375,14 @@ export class IncidentService {
       );
   }
 
-  private postToChat(active: Active, channel: ChatTarget, text: string): void {
+  private postToChat(active: Active, audience: ChatAudience, text: string): void {
     const incidentId = active.incident.incidentId;
     void active.threads.then((threads) =>
       Promise.all(
         this.options.ports.chat.map((chat, index) => {
-          const threadRef = channel === "incidents" ? threads[index] : undefined;
+          const threadRef = threads[index];
           return chat
-            .post(threadRef === undefined ? { channel, text } : { channel, text, threadRef })
+            .post(threadRef === undefined ? { audience, text } : { audience, text, threadRef })
             .catch((error) => this.options.log(`Chat post failed for ${incidentId}`, error));
         }),
       ),

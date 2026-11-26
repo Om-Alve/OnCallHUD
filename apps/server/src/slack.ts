@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { ChatChannel, ChatPost, ChatTarget } from "./ports";
+import type { ChatChannel, ChatPost } from "./ports";
 
 const BASE_URL = "https://slack.com/api";
 
@@ -91,22 +91,15 @@ export interface SlackChannelOptions {
   onPosted?: (message: PostedMessage) => void;
 }
 
-interface PendingReply {
-  broadcast: boolean;
-  result: Promise<{ threadRef: string }>;
-}
-
 /**
  * Posts with chat.postMessage. A thread is named by the ts of its root message.
  *
- * When incidents and status are one channel, the incident service's threaded "incidents" post
- * and its top-level "status" post of the same text would show the update twice. Here the
- * threaded reply is sent with reply_broadcast instead, so the channel shows it once at top level
- * and once in the thread, and the status post is dropped.
+ * A message for the thread and status goes, when incidents and status are one channel, as one
+ * threaded reply with reply_broadcast, which the channel shows at top level too. With two
+ * channels it is a threaded reply plus a top-level post in the status channel.
  */
 export class SlackChannel implements ChatChannel {
   private readonly client: SlackClient;
-  private readonly pendingReplies = new Map<string, PendingReply>();
 
   constructor(private readonly options: SlackChannelOptions) {
     this.client = new SlackClient({
@@ -116,46 +109,25 @@ export class SlackChannel implements ChatChannel {
     });
   }
 
-  private get sameChannel(): boolean {
-    return this.options.config.incidentsChannel === this.options.config.statusChannel;
-  }
-
-  async post({ channel, text, threadRef }: ChatPost): Promise<{ threadRef: string }> {
-    if (this.sameChannel && channel === "status") {
-      const pending = this.pendingReplies.get(text);
-      if (pending) {
-        pending.broadcast = true;
-        return pending.result;
-      }
+  async post({ audience, text, threadRef }: ChatPost): Promise<{ threadRef: string }> {
+    const { incidentsChannel, statusChannel } = this.options.config;
+    if (audience === "incidents" || incidentsChannel === statusChannel) {
+      const broadcast = audience === "incidents+status" && threadRef !== undefined;
+      return this.send(incidentsChannel, text, threadRef, broadcast);
     }
-    if (this.sameChannel && threadRef !== undefined) return this.deferReply(text, threadRef);
-    return this.send(channel, text, threadRef, false);
-  }
-
-  // The incident service sends the status post in the same tick as the threaded reply, so one
-  // macrotask is enough for it to arrive and mark the reply as a broadcast.
-  private deferReply(text: string, threadRef: string): Promise<{ threadRef: string }> {
-    const pending: PendingReply = {
-      broadcast: false,
-      result: new Promise<void>((resolve) => setImmediate(resolve)).then(() => {
-        this.pendingReplies.delete(text);
-        return this.send("incidents", text, threadRef, pending.broadcast);
-      }),
-    };
-    this.pendingReplies.set(text, pending);
-    return pending.result;
+    const [reply] = await Promise.all([
+      this.send(incidentsChannel, text, threadRef, false),
+      this.send(statusChannel, text, undefined, false),
+    ]);
+    return reply;
   }
 
   private async send(
-    target: ChatTarget,
+    channel: string,
     text: string,
     threadTs: string | undefined,
     broadcast: boolean,
   ): Promise<{ threadRef: string }> {
-    const channel =
-      target === "incidents"
-        ? this.options.config.incidentsChannel
-        : this.options.config.statusChannel;
     const params: Record<string, string> = {
       channel,
       text,

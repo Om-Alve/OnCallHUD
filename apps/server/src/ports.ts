@@ -41,11 +41,16 @@ export interface SourceControl {
   closePullRequest(pullRequest: PullRequest, note: string): Promise<void>;
 }
 
-export type ChatTarget = "incidents" | "status";
+/**
+ * Who a message is for: the incident's thread, or the thread and the status channel too. An
+ * adapter decides how; one whose two channels are the same may post once.
+ */
+export type ChatAudience = "incidents" | "incidents+status";
 
 export interface ChatPost {
-  channel: ChatTarget;
+  audience: ChatAudience;
   text: string;
+  /** The incident's thread, from the first post's answer; absent for the first post. */
   threadRef?: string;
 }
 

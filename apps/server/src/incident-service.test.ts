@@ -69,7 +69,7 @@ function phase(service: IncidentService): string {
 }
 
 function chatTexts(ports: FakePorts): string[] {
-  return ports.chat.flatMap((chat) => chat.posts.map((post) => `${post.channel}: ${post.text}`));
+  return ports.chat.flatMap((chat) => chat.posts.map((post) => `${post.audience}: ${post.text}`));
 }
 
 async function openReady() {
@@ -174,8 +174,7 @@ describe("IncidentService", () => {
 
     expect(ports.sourceControl.mergeCalls.map((pr) => pr.number)).toEqual([412]);
     expect(chatTexts(ports).slice(2)).toEqual([
-      "incidents: ✅ @om approved Claude fix (PR #412) via Even G2 — deploying.\nhttps://github.com/acme/checkout-api/pull/412",
-      "status: ✅ @om approved Claude fix (PR #412) via Even G2 — deploying.\nhttps://github.com/acme/checkout-api/pull/412",
+      "incidents+status: ✅ @om approved Claude fix (PR #412) via Even G2 — deploying.\nhttps://github.com/acme/checkout-api/pull/412",
     ]);
     const final = messages.at(-1);
     expect(final?.type === "INCIDENT_UPDATE" && final.incident).toMatchObject({

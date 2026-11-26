@@ -35,10 +35,10 @@ describe("SlackChannel", () => {
     const { fetch, calls } = scriptedFetch([posted("C1", "100.1"), posted("C1", "100.2")]);
     const slack = new SlackChannel({ config: SPLIT, fetch });
 
-    expect(await slack.post({ channel: "incidents", text: "root" })).toEqual({
+    expect(await slack.post({ audience: "incidents", text: "root" })).toEqual({
       threadRef: "100.1",
     });
-    expect(await slack.post({ channel: "incidents", text: "reply", threadRef: "100.1" })).toEqual({
+    expect(await slack.post({ audience: "incidents", text: "reply", threadRef: "100.1" })).toEqual({
       threadRef: "100.1",
     });
     expect(calls).toEqual([
@@ -61,35 +61,21 @@ describe("SlackChannel", () => {
     ]);
   });
 
-  it("sends incidents and status posts to their configured channels", async () => {
-    const { fetch, calls } = scriptedFetch([posted("C1", "1.1"), posted("C2", "2.1")]);
-    const slack = new SlackChannel({ config: SPLIT, fetch });
-    await slack.post({ channel: "incidents", text: "a" });
-    await slack.post({ channel: "status", text: "b" });
-    expect(calls.map((call) => call.params.channel)).toEqual(["C1", "C2"]);
-  });
-
   it("rejects with Slack's error code when the answer is ok:false", async () => {
     const { fetch } = scriptedFetch([Response.json({ ok: false, error: "channel_not_found" })]);
     const slack = new SlackChannel({ config: SPLIT, fetch });
-    await expect(slack.post({ channel: "incidents", text: "a" })).rejects.toThrow(
+    await expect(slack.post({ audience: "incidents", text: "a" })).rejects.toThrow(
       "Slack chat.postMessage failed: channel_not_found",
     );
   });
 
-  it("broadcasts the threaded reply and drops the status post when both share a channel", async () => {
-    const { fetch, calls } = scriptedFetch([posted("C1", "100.1"), posted("C1", "100.5")]);
+  it("sends a thread-and-status message as one broadcast reply when both share a channel", async () => {
+    const { fetch, calls } = scriptedFetch([posted("C1", "100.5")]);
     const slack = new SlackChannel({ config: SAME, fetch });
-    await slack.post({ channel: "incidents", text: "triage" });
-
-    const results = await Promise.all([
-      slack.post({ channel: "incidents", text: "resolved", threadRef: "100.1" }),
-      slack.post({ channel: "status", text: "resolved" }),
-    ]);
-
-    expect(results).toEqual([{ threadRef: "100.1" }, { threadRef: "100.1" }]);
+    expect(
+      await slack.post({ audience: "incidents+status", text: "resolved", threadRef: "100.1" }),
+    ).toEqual({ threadRef: "100.1" });
     expect(calls.map((call) => call.params)).toEqual([
-      { channel: "C1", text: "triage", unfurl_links: "false", unfurl_media: "false" },
       {
         channel: "C1",
         text: "resolved",
@@ -101,20 +87,30 @@ describe("SlackChannel", () => {
     ]);
   });
 
-  it("keeps a threaded reply out of the channel when no status post follows", async () => {
+  it("keeps a thread-only reply out of the shared channel", async () => {
     const { fetch, calls } = scriptedFetch([posted("C1", "100.2")]);
     const slack = new SlackChannel({ config: SAME, fetch });
-    await slack.post({ channel: "incidents", text: "ready", threadRef: "100.1" });
+    await slack.post({ audience: "incidents", text: "ready", threadRef: "100.1" });
     expect(calls.map((call) => call.params.reply_broadcast)).toEqual([undefined]);
   });
 
-  it("posts the threaded reply and the status line separately when the channels differ", async () => {
+  it("posts once at top level in the shared channel when there is no thread", async () => {
+    const { fetch, calls } = scriptedFetch([posted("C1", "100.9")]);
+    const slack = new SlackChannel({ config: SAME, fetch });
+    expect(await slack.post({ audience: "incidents+status", text: "resolved" })).toEqual({
+      threadRef: "100.9",
+    });
+    expect(calls.map((call) => call.params)).toEqual([
+      { channel: "C1", text: "resolved", unfurl_links: "false", unfurl_media: "false" },
+    ]);
+  });
+
+  it("posts a threaded reply and a status line when the channels differ", async () => {
     const { fetch, calls } = scriptedFetch([posted("C1", "100.5"), posted("C2", "200.1")]);
     const slack = new SlackChannel({ config: SPLIT, fetch });
-    await Promise.all([
-      slack.post({ channel: "incidents", text: "resolved", threadRef: "100.1" }),
-      slack.post({ channel: "status", text: "resolved" }),
-    ]);
+    expect(
+      await slack.post({ audience: "incidents+status", text: "resolved", threadRef: "100.1" }),
+    ).toEqual({ threadRef: "100.1" });
     expect(calls.map((call) => call.params)).toEqual([
       {
         channel: "C1",
@@ -138,7 +134,7 @@ describe("SlackChannel", () => {
         slept.push(ms);
       },
     });
-    expect(await slack.post({ channel: "incidents", text: "a" })).toEqual({ threadRef: "100.1" });
+    expect(await slack.post({ audience: "incidents", text: "a" })).toEqual({ threadRef: "100.1" });
     expect(slept).toEqual([3000]);
     expect(calls).toHaveLength(2);
   });
@@ -147,7 +143,7 @@ describe("SlackChannel", () => {
     const limited = () => new Response("", { status: 429, headers: { "Retry-After": "1" } });
     const { fetch, calls } = scriptedFetch([limited(), limited()]);
     const slack = new SlackChannel({ config: SPLIT, fetch, sleep: async () => {} });
-    await expect(slack.post({ channel: "incidents", text: "a" })).rejects.toThrow(
+    await expect(slack.post({ audience: "incidents", text: "a" })).rejects.toThrow(
       "Slack chat.postMessage failed: ratelimited",
     );
     expect(calls).toHaveLength(2);
