@@ -198,7 +198,7 @@ pnpm demo:down      # from another terminal: stops the stack
 With the stack up, `pnpm sim:live` drives the real plugin in the simulator against it (`--server <url>`, default `http://localhost:8787`). It reads only `HUD_TOKEN` from `.env` (or the environment). It never starts, stops or resets the stack. It checks, with a screenshot per step in `artifacts/sim/live-<run>-<step>.png` and the seconds since the trigger:
 
 1. standby shows the live server's status;
-2. after `POST /api/demo/trigger-crash`, the lens reaches diagnosing within 90 s and then, within 60 s more, the cockpit with a real PR number and a sparkline;
+2. after `POST /api/demo/trigger-crash`, the lens reaches diagnosing and then the cockpit with a real PR number and a sparkline, both within one deadline counted from the trigger: 60 s, PLAN.md's definition of done, or `--cockpit-deadline <seconds>`. A late cockpit fails the run with the seconds that had passed. The sparkline's box must have more lit pixels than a bare baseline and fewer than half its area;
 3. a spoken tweak: the rig synthesizes the sentence with macOS `say` and sends it as a `VOICE_TWEAK` itself, because the simulator records from the Mac's microphone, which hears no speech in an automated run; the lens shows revising with the transcript and then the cockpit with a changed fix line;
 4. the accept screen, the PR screen and one page down, and back;
 5. a 2.3 s hold, the undo bar, resolved, and a tap back to standby.

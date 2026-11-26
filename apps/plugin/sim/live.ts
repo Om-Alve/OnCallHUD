@@ -4,6 +4,7 @@
 // stops or resets the stack.
 //
 // Usage: pnpm sim:live [--server http://localhost:8787] [--reject] [--skip-voice]
+//                      [--cockpit-deadline <seconds>]   (crash to cockpit, default 60, PLAN.md)
 import { readFileSync } from "node:fs";
 import {
   bearer,
@@ -26,6 +27,12 @@ const serverAt = args.indexOf("--server");
 const SERVER = (serverAt >= 0 ? args[serverAt + 1] : undefined) ?? "http://localhost:8787";
 const REJECT = args.includes("--reject");
 const SKIP_VOICE = REJECT || args.includes("--skip-voice");
+const deadlineAt = args.indexOf("--cockpit-deadline");
+const COCKPIT_DEADLINE_S = deadlineAt >= 0 ? Number(args[deadlineAt + 1]) : 60;
+if (!Number.isFinite(COCKPIT_DEADLINE_S) || COCKPIT_DEADLINE_S <= 0) {
+  console.error("--cockpit-deadline takes a number of seconds, e.g. --cockpit-deadline 60");
+  process.exit(1);
+}
 // Only HUD_TOKEN is read from .env, so no other credential enters this process or Vite.
 const HUD_TOKEN = process.env.HUD_TOKEN || readEnvValue(ENV_FILE, "HUD_TOKEN");
 if (!HUD_TOKEN) {
@@ -38,8 +45,6 @@ const now = new Date();
 // Local time, so the screenshots sort by run and match the console's clock.
 const RUN = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
 
-const TO_DIAGNOSING_MS = 90_000;
-const TO_COCKPIT_MS = 60_000;
 const TWEAK_MS = 240_000;
 const TO_RESOLVED_MS = 90_000;
 
@@ -122,29 +127,40 @@ await runLiveScenario(`sim:live${REJECT ? " --reject" : ""}`, SERVER, HUD_TOKEN,
     );
   }
   step(`2 POST /api/demo/trigger-crash sent ${trigger.crashes} crashing checkouts`);
+  // One deadline from the trigger to the cockpit, the definition of done's 60 s by default.
+  const deadline = triggeredAt + COCKPIT_DEADLINE_S * 1000;
+  const late = (what: string): never =>
+    fail(
+      `${what} within ${COCKPIT_DEADLINE_S} s of the crash: ${since()} had passed (--cockpit-deadline ${COCKPIT_DEADLINE_S})`,
+    );
   await page(
     rig,
     "the diagnosing screen",
     crashMark,
-    TO_DIAGNOSING_MS,
+    Math.max(0, deadline - Date.now()),
     (p) => p.screen === "diagnosing",
-  );
+  ).catch(() => late("the lens did not reach diagnosing"));
   step("2 the lens shows diagnosing (Sentry's alert reached the server)");
   await shot("2-diagnosing");
   const cockpit = await page(
     rig,
     "the cockpit with a real PR and the error rate",
     crashMark,
-    TO_COCKPIT_MS,
+    Math.max(0, deadline - Date.now()),
     (p) => p.screen === "cockpit" && /PR #\d+/.test(flat(p)) && has(p, "/min"),
-  );
+  ).catch(() => late("the cockpit with a PR and the error rate did not show"));
+  if (Date.now() > deadline) late("the cockpit showed, but not");
   const cockpitAt = since();
   const prNumber = Number(/PR #(\d+)/.exec(flat(cockpit))?.[1]);
   if (prNumber === 412)
     fail("the cockpit shows PR #412, the fake adapter's PR; the stack is not live");
   const cockpitFile = await shot("2-cockpit");
+  // Above the 269 pixels of a bare baseline, and below half the box: a broken image or a flat
+  // full-scale series lights most of it.
   const lit = litPixels(decodePng(readFileSync(cockpitFile)), SPARK);
+  const box = SPARK.width * SPARK.height;
   if (lit < 500) fail(`no sparkline on the cockpit (${lit} lit pixels in its box)`);
+  if (lit > box / 2) fail(`the sparkline box is mostly lit (${lit} of ${box} pixels)`);
   const opened = await active();
   if (opened.type !== "INCIDENT_UPDATE" || opened.incident.phase !== "ready") {
     fail(
@@ -154,7 +170,7 @@ await runLiveScenario(`sim:live${REJECT ? " --reject" : ""}`, SERVER, HUD_TOKEN,
   const incident = opened.incident;
   const prUrl = incident.diagnosis.pullRequest.url;
   step(
-    `2 cockpit: ${incident.incidentId} · PR #${prNumber} · sparkline ${lit} lit pixels · ${prUrl}`,
+    `2 cockpit at ${cockpitAt} (deadline ${COCKPIT_DEADLINE_S} s): ${incident.incidentId} · PR #${prNumber} · sparkline ${lit} of ${box} pixels lit · ${prUrl}`,
   );
   const fixBefore = incident.diagnosis.proposedFixOneLiner;
 
