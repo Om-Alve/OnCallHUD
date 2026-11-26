@@ -9,6 +9,7 @@ import {
   type Effect,
   isInputEvent,
   isLive,
+  NOT_LIVE,
   type Step,
   serverNow,
 } from "./state";
@@ -47,9 +48,6 @@ function receive(state: AppState, raw: ServerMessage): Step {
 
 /** How long after the socket opens the plugin waits for a snapshot before asking over HTTP. */
 export const HYDRATE_AFTER_OPEN_MS = 1000;
-
-/** The hint after an input that would have sent a command while the plugin is not live. */
-export const NOT_LIVE = "Not live · nothing sent";
 
 /** Whether this input result would send a command other than SYNC, or start something that ends
  * in one: an accept hold or a voice recording. */
@@ -95,7 +93,9 @@ function apply(previous: AppState, event: AppEvent, now: number): Step {
     if (!isLive(state) && startsCommand(state.view, nav)) {
       return { state: { ...state, error: NOT_LIVE }, effects: [] };
     }
-    return { state: { ...state, view: nav.view, error: null }, effects: nav.effects };
+    // Releasing the ring ends the press that raised the hint; only a new input answers it.
+    const error = event.type === "hold_end" ? state.error : null;
+    return { state: { ...state, view: nav.view, error }, effects: nav.effects };
   }
   switch (event.type) {
     case "socket_opened":

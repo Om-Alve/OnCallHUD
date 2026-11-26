@@ -5,16 +5,26 @@ import { parseConfig } from "./config";
 import { GlassDriver } from "./glass";
 import { toAppEvent } from "./input";
 import { textContents } from "./page";
-import { encodeSaved, readSaved, SNAPSHOT_KEY } from "./persist";
+import { readSaved, type WebStorage, writeSaved } from "./persist";
 import { nextTickIn, reduce, render } from "./reduce";
 import { HudSocket } from "./socket";
 import { type AppEvent, type Effect, initialState } from "./state";
 
 const RESTORE_TIMEOUT_MS = 500;
 
+/** The WebView's localStorage, or null where touching it throws (storage disabled). */
+function webStorage(): WebStorage | null {
+  try {
+    return window.localStorage;
+  } catch {
+    return null;
+  }
+}
+
 async function main(): Promise<void> {
   const config = parseConfig(import.meta.env.VITE_SERVER_URL);
   const bridge = await waitForEvenAppBridge();
+  const web = webStorage();
 
   const glass = new GlassDriver(bridge, {
     onApplied: (page, via) => {
@@ -127,12 +137,7 @@ async function main(): Promise<void> {
         sendVoice(effect.incidentId);
         break;
       case "persist":
-        bridge.setLocalStorage(SNAPSHOT_KEY, encodeSaved(effect.message, Date.now())).then(
-          (ok) => {
-            if (!ok) console.warn("[persist] setLocalStorage refused the snapshot");
-          },
-          (error) => console.warn(`[persist] setLocalStorage threw: ${String(error)}`),
-        );
+        writeSaved(bridge, web, effect.message, Date.now(), (m) => console.warn(`[persist] ${m}`));
         break;
     }
   }
@@ -155,15 +160,16 @@ async function main(): Promise<void> {
 
   // The saved snapshot goes on the lens before the socket starts, so a cold start shows the last
   // incident at once instead of a connecting screen.
-  const saved = await readSaved(bridge, RESTORE_TIMEOUT_MS, (m) => console.warn(`[restore] ${m}`));
+  const saved = await readSaved(bridge, web, RESTORE_TIMEOUT_MS, (m) =>
+    console.warn(`[restore] ${m}`),
+  );
   if (saved === null) {
     glass.submit(render(state));
     scheduleTick();
   } else {
     if (import.meta.env.DEV) {
-      console.log(
-        `[restore] ${JSON.stringify({ savedAt: saved.savedAt, type: saved.message.type })}`,
-      );
+      const { source, savedAt, message } = saved;
+      console.log(`[restore] ${JSON.stringify({ source, savedAt, type: message.type })}`);
     }
     dispatch({ type: "restored", message: saved.message, savedAt: saved.savedAt });
   }

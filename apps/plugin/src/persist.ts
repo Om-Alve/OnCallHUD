@@ -36,13 +36,24 @@ export interface StorageBridge {
   setLocalStorage(key: string, value: string): Promise<boolean>;
 }
 
-/** Reads the saved snapshot, giving up after `timeoutMs` so a host that never answers cannot hold
- * the first frame back. */
+/** The WebView's own storage, where the page has one. */
+export type WebStorage = Pick<Storage, "getItem" | "setItem">;
+
+export type SavedSource = "bridge" | "webview";
+
+/**
+ * Reads the saved snapshot from the bridge and from the WebView's localStorage and returns the
+ * newer one. The simulator keeps bridge storage only for the life of its process, while the
+ * WebView's localStorage survives a relaunch; hardware may differ, so both are written and read.
+ * The bridge read gives up after `timeoutMs`, so a host that never answers cannot hold the first
+ * frame back.
+ */
 export async function readSaved(
   bridge: StorageBridge,
+  web: WebStorage | null,
   timeoutMs: number,
   onWarning: (message: string) => void = () => {},
-): Promise<Saved | null> {
+): Promise<(Saved & { source: SavedSource }) | null> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<null>((resolve) => {
     timer = setTimeout(() => {
@@ -50,13 +61,44 @@ export async function readSaved(
       resolve(null);
     }, timeoutMs);
   });
+  let fromBridge: Saved | null = null;
   try {
-    const raw = await Promise.race([bridge.getLocalStorage(SNAPSHOT_KEY), timeout]);
-    return decodeSaved(raw);
+    fromBridge = decodeSaved(await Promise.race([bridge.getLocalStorage(SNAPSHOT_KEY), timeout]));
   } catch (error) {
     onWarning(`getLocalStorage threw: ${String(error)}`);
-    return null;
   } finally {
     clearTimeout(timer);
   }
+  let fromWeb: Saved | null = null;
+  try {
+    fromWeb = decodeSaved(web?.getItem(SNAPSHOT_KEY));
+  } catch (error) {
+    onWarning(`localStorage.getItem threw: ${String(error)}`);
+  }
+  if (fromWeb !== null && (fromBridge === null || fromWeb.savedAt > fromBridge.savedAt)) {
+    return { ...fromWeb, source: "webview" };
+  }
+  return fromBridge === null ? null : { ...fromBridge, source: "bridge" };
+}
+
+/** Writes the snapshot to both stores; a store that fails is reported and the other still holds it. */
+export function writeSaved(
+  bridge: StorageBridge,
+  web: WebStorage | null,
+  message: Snapshot,
+  savedAt: number,
+  onWarning: (message: string) => void = () => {},
+): void {
+  const value = encodeSaved(message, savedAt);
+  try {
+    web?.setItem(SNAPSHOT_KEY, value);
+  } catch (error) {
+    onWarning(`localStorage.setItem threw: ${String(error)}`);
+  }
+  bridge.setLocalStorage(SNAPSHOT_KEY, value).then(
+    (ok) => {
+      if (!ok) onWarning("setLocalStorage refused the snapshot");
+    },
+    (error) => onWarning(`setLocalStorage threw: ${String(error)}`),
+  );
 }

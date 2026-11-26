@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { decodeSaved, encodeSaved, readSaved, SNAPSHOT_KEY } from "./persist";
-import { HYDRATE_AFTER_OPEN_MS, NOT_LIVE, nextTickIn, reduce, render } from "./reduce";
-import { type AppEvent, type AppState, type Effect, initialState } from "./state";
+import { decodeSaved, encodeSaved, readSaved, SNAPSHOT_KEY, writeSaved } from "./persist";
+import { HYDRATE_AFTER_OPEN_MS, nextTickIn, reduce, render } from "./reduce";
+import { type AppEvent, type AppState, type Effect, initialState, NOT_LIVE } from "./state";
 import { at, executing, ready, standby, tweaking, undoWindow, update } from "./test-fixtures";
 
 const T0 = at(19, 20);
@@ -50,25 +50,63 @@ describe("saved snapshot codec", () => {
     expect(decodeSaved(JSON.stringify({ v: 1, savedAt: 1, message: broken }))).toBe(null);
   });
 
-  it("reads the snapshot key and gives up on a host that never answers", async () => {
-    const keys: string[] = [];
-    const answering = {
-      getLocalStorage: async (key: string) => {
-        keys.push(key);
-        return encodeSaved(standby, SAVED_AT);
+  /** An in-memory stand-in for one store, keyed like the real ones. */
+  const memory = (initial: Record<string, string> = {}) => {
+    const items = new Map(Object.entries(initial));
+    return {
+      items,
+      getItem: (key: string) => items.get(key) ?? null,
+      setItem: (key: string, value: string) => void items.set(key, value),
+      getLocalStorage: async (key: string) => items.get(key) ?? "",
+      setLocalStorage: async (key: string, value: string) => {
+        items.set(key, value);
+        return true;
       },
-      setLocalStorage: async () => true,
     };
-    expect(await readSaved(answering, 50)).toEqual({ message: standby, savedAt: SAVED_AT });
-    expect(keys).toEqual(["oncall-hud.snapshot"]);
-    expect(SNAPSHOT_KEY).toBe("oncall-hud.snapshot");
+  };
 
+  it("writes both stores under one key", async () => {
+    const bridge = memory();
+    const web = memory();
+    writeSaved(bridge, web, update(ready), SAVED_AT);
+    await Promise.resolve();
+    expect(SNAPSHOT_KEY).toBe("oncall-hud.snapshot");
+    expect([...bridge.items.keys()]).toEqual(["oncall-hud.snapshot"]);
+    expect(web.items.get(SNAPSHOT_KEY)).toBe(encodeSaved(update(ready), SAVED_AT));
+    expect(bridge.items.get(SNAPSHOT_KEY)).toBe(encodeSaved(update(ready), SAVED_AT));
+  });
+
+  it("restores the newer copy and says where it came from", async () => {
+    const older = encodeSaved(standby, SAVED_AT);
+    const newer = encodeSaved(update(ready), SAVED_AT + 1000);
+    const bridgeNewer = await readSaved(
+      memory({ [SNAPSHOT_KEY]: newer }),
+      memory({ [SNAPSHOT_KEY]: older }),
+      50,
+    );
+    expect(bridgeNewer).toEqual({
+      message: update(ready),
+      savedAt: SAVED_AT + 1000,
+      source: "bridge",
+    });
+    // The simulator's case: the bridge forgot everything when its process restarted.
+    const webOnly = await readSaved(memory(), memory({ [SNAPSHOT_KEY]: older }), 50);
+    expect(webOnly).toEqual({ message: standby, savedAt: SAVED_AT, source: "webview" });
+    expect(await readSaved(memory(), null, 50)).toBe(null);
+  });
+
+  it("gives up on a bridge that never answers and still reads the WebView copy", async () => {
     const warnings: string[] = [];
     const silent = {
       getLocalStorage: () => new Promise<string>(() => {}),
       setLocalStorage: async () => true,
     };
-    expect(await readSaved(silent, 20, (m) => warnings.push(m))).toBe(null);
+    const web = memory({ [SNAPSHOT_KEY]: encodeSaved(standby, SAVED_AT) });
+    expect(await readSaved(silent, web, 20, (m) => warnings.push(m))).toEqual({
+      message: standby,
+      savedAt: SAVED_AT,
+      source: "webview",
+    });
     expect(warnings).toEqual(["getLocalStorage gave no answer in 20 ms"]);
   });
 });
@@ -132,6 +170,7 @@ describe("a restored snapshot", () => {
       ...coldStart().view,
       nav: { open: "accept", cursor: "accept", hold: { kind: "idle" } },
     });
+    expect(step.state.error).toBe(NOT_LIVE);
     expect(hintOf(reduce(coldStart("offline"), { type: "hold_start" }, T0).state)).toBe(
       "× Not live · nothing sent                                           19:20   WS ×",
     );

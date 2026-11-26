@@ -92,6 +92,9 @@ const INPUT_TYPES: ReadonlySet<AppEvent["type"]> = new Set([
   "hold_end",
 ]);
 
+/** The hint after an input that would have sent a command while the plugin is not live. */
+export const NOT_LIVE = "Not live · nothing sent";
+
 /** Commands other than SYNC go out only on an open socket, from a snapshot this session received;
  * a saved snapshot may describe an incident the server has long moved on from. */
 export function isLive(state: AppState): boolean {
