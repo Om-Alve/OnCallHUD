@@ -1,10 +1,14 @@
-import { createServer } from "node:http";
+import { createHash, timingSafeEqual } from "node:crypto";
+import { createServer, type IncomingMessage } from "node:http";
 import type { AddressInfo } from "node:net";
 import { getRequestListener } from "@hono/node-server";
 import {
   CLIENT_FRAME_MAX_BYTES,
+  HUD_SUBPROTOCOL,
   parseClientMessage,
   type ServerMessage,
+  tokenFromAuthorization,
+  tokenFromProtocols,
 } from "@oncall-hud/protocol";
 import { Hono } from "hono";
 import { cors } from "hono/cors";
@@ -16,11 +20,36 @@ import { loadFixtureAlert, parseSentryEventAlert, verifySentrySignature } from "
 
 const HUD_PATH = "/ws/hud";
 
+const digest = (value: string) => createHash("sha256").update(value).digest();
+
+/** Compares in constant time; hashing first makes the lengths equal. */
+export function tokenMatches(offered: string | undefined, expected: string): boolean {
+  return offered !== undefined && timingSafeEqual(digest(offered), digest(expected));
+}
+
+/** Whether an upgrade request offers the HUD subprotocol and the right token. */
+function upgradeAllowed(request: IncomingMessage, token: string): boolean {
+  const header = request.headers["sec-websocket-protocol"];
+  const offered = header?.split(",").map((entry) => entry.trim()) ?? [];
+  return offered.includes(HUD_SUBPROTOCOL) && tokenMatches(tokenFromProtocols(header), token);
+}
+
 export function createApp(service: IncidentService, config: Config, log: Logger = () => {}): Hono {
   // The recorded event's time is days old; a fake incident has no real first sighting.
   const { firstSeenAt: _, ...fixtureAlert } = loadFixtureAlert();
   const app = new Hono();
-  app.use(cors());
+  // Any origin: the phone WebView's origin is not known without hardware, and no browser sends
+  // the bearer token on its own, so a page elsewhere gains nothing from reading these answers.
+  app.use(
+    "/api/*",
+    cors({ origin: "*", allowMethods: ["GET", "POST"], allowHeaders: ["Authorization"] }),
+  );
+  app.use("/api/*", async (c, next) => {
+    if (!tokenMatches(tokenFromAuthorization(c.req.header("authorization")), config.hudToken)) {
+      return c.json({ error: "missing or wrong HUD token" }, 401);
+    }
+    await next();
+  });
 
   app.get("/healthz", (c) => c.json({ ok: true }));
 
@@ -121,12 +150,21 @@ export function startServer(
   const app = createApp(service, config, options.log);
   const server = createServer(getRequestListener(app.fetch));
   // ws defaults to 100 MiB; the largest legal frame is a VOICE_TWEAK at its cap.
-  const wss = new WebSocketServer({ noServer: true, maxPayload: CLIENT_FRAME_MAX_BYTES });
+  const wss = new WebSocketServer({
+    noServer: true,
+    maxPayload: CLIENT_FRAME_MAX_BYTES,
+    // Only HUD_SUBPROTOCOL is answered, so the token never comes back in a response header.
+    handleProtocols: (offered) => (offered.has(HUD_SUBPROTOCOL) ? HUD_SUBPROTOCOL : false),
+  });
   attachHud(wss, service);
 
   server.on("upgrade", (request, socket, head) => {
     if (new URL(request.url ?? "/", "http://localhost").pathname !== HUD_PATH) {
       socket.destroy();
+      return;
+    }
+    if (!upgradeAllowed(request, config.hudToken)) {
+      socket.end("HTTP/1.1 401 Unauthorized\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
       return;
     }
     wss.handleUpgrade(request, socket, head, (ws) => wss.emit("connection", ws, request));

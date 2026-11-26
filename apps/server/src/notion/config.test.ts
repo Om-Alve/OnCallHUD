@@ -6,7 +6,13 @@ import { NotionRunbooks } from "./runbooks";
 
 describe("the notion config group", () => {
   it("is absent when neither variable is set", () => {
-    expect(loadConfig({ SENTRY_WEBHOOK_SECRET: "x", NOTION_TOKEN: "" }).notion).toBeUndefined();
+    expect(
+      loadConfig({
+        SENTRY_WEBHOOK_SECRET: "x",
+        HUD_TOKEN: "0123456789abcdef0123456789abcdef",
+        NOTION_TOKEN: "",
+      }).notion,
+    ).toBeUndefined();
   });
 
   it.each([
@@ -16,13 +22,20 @@ describe("the notion config group", () => {
       "NOTION_TOKEN is required when NOTION_PARENT_PAGE_ID is set.",
     ],
   ])("names the missing variable for %j", (env, message) => {
-    expect(() => loadConfig({ SENTRY_WEBHOOK_SECRET: "x", ...env })).toThrow(message);
+    expect(() =>
+      loadConfig({
+        SENTRY_WEBHOOK_SECRET: "x",
+        HUD_TOKEN: "0123456789abcdef0123456789abcdef",
+        ...env,
+      }),
+    ).toThrow(message);
   });
 
   it("picks the notion adapters when the group is complete", () => {
     const logged: string[] = [];
     const config = loadConfig({
       SENTRY_WEBHOOK_SECRET: "x",
+      HUD_TOKEN: "0123456789abcdef0123456789abcdef",
       NOTION_TOKEN: "secret",
       NOTION_PARENT_PAGE_ID: "page",
     });
@@ -45,6 +58,7 @@ describe("the notion config group", () => {
   it("fails the readiness check with the notion:setup hint when a database is missing", async () => {
     const config = loadConfig({
       SENTRY_WEBHOOK_SECRET: "x",
+      HUD_TOKEN: "0123456789abcdef0123456789abcdef",
       NOTION_TOKEN: "secret",
       NOTION_PARENT_PAGE_ID: "page",
     });
@@ -67,7 +81,10 @@ describe("the notion config group", () => {
 
   it("passes the readiness check with only fake adapters", async () => {
     await expect(
-      buildPorts(loadConfig({ SENTRY_WEBHOOK_SECRET: "x" }), () => {}).ready(),
+      buildPorts(
+        loadConfig({ SENTRY_WEBHOOK_SECRET: "x", HUD_TOKEN: "0123456789abcdef0123456789abcdef" }),
+        () => {},
+      ).ready(),
     ).resolves.toBeUndefined();
   });
 });

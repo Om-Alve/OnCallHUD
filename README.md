@@ -41,6 +41,10 @@ This is what the code enforces, with the file that enforces it.
 - The alert, stack trace, file contents and commit messages go into the prompt inside tags labelled untrusted, and the system prompt tells the model not to follow instructions in them (`apps/server/src/fixer/prompt.ts`). This is an instruction to the model, not an enforced boundary.
 - The test run is not sandboxed. `npm ci` runs with `--ignore-scripts`, and both install and tests run with an environment stripped to `PATH`, `HOME`, `TMPDIR` and `LANG` plus `CI=1`, so no token or key reaches the code under test (`workspace.ts`, `sandboxEnv`). The tests can still read the file system and use the network.
 - Every string the server sends, including the PR diff from the repository the agent wrote to, is mapped to glyphs the lens draws before it is shown (`packages/protocol/src/glass.ts`, `apps/plugin/src/lens-text.ts`). Diff lines keep their indentation, tabs become two spaces, and a glyph the lens cannot draw becomes `?`.
+- Only the paired plugin can drive or read an incident. The server refuses to start without `HUD_TOKEN`. Unless a request presents that token, `/ws/hud` answers the upgrade with 401 before it sends or reads a frame, and every `/api/*` route answers 401; the comparison is constant-time (`apps/server/src/server.ts`). `/webhooks/sentry` keeps its own signature check and `/healthz` stays open. So the public tunnel address that `demo:up` gives Sentry no longer lets anyone accept, undo, reject, tweak, check a runbook step, read the incident or fire the demo crash.
+- How the plugin presents the token: the browser WebSocket API cannot set headers, so the plugin offers it as a second WebSocket subprotocol (`oncall-hud`, `oncall-hud-token.<token>`) and the server answers with `oncall-hud` alone, never echoing the token. HTTP requests carry `Authorization: Bearer <token>`. Neither puts the token in a URL, so it stays out of the request lines the tunnel and proxies log, and no server error message includes it. The trade-off: a subprotocol header is not meant for secrets, and a proxy that logs request headers would record it, where a query parameter would have been simpler but lands in every access log. The token is compiled into the plugin (`VITE_HUD_TOKEN`), so anyone holding the `.ehpk` or the page from the dev server can read it (`packages/protocol/src/hud-auth.ts`, `apps/plugin/src/config.ts`).
+- What the token does not protect: it identifies the paired plugin build, not the person wearing the glasses. The 2-second hold is measured by the plugin; the server cannot verify that a hold happened, only that `ACCEPT_FIX` arrived over an authenticated socket. The 3-second undo window is the server's own timer.
+- CORS on `/api/*` allows `GET` and `POST` with the `Authorization` header from any origin. The phone WebView's origin cannot be known without hardware, so the origin stays open; no browser attaches the bearer token by itself, so a page on another site gains nothing from it.
 - Every incident change goes through one pure function, `transition(incident, event)`. A command that the current phase does not accept returns an error and changes nothing (`packages/protocol/src/transition.ts`).
 - The plugin sends no command other than `SYNC` unless its socket is open and it holds a snapshot the server sent in this session. A snapshot restored from storage after a restart is shown, marked `Saved HH:MM`, but accept, reject, undo, runbook checks and voice are refused until the server confirms it (`apps/plugin/src/reduce.ts`).
 
@@ -133,7 +137,7 @@ cp .env.example .env
 
 `.env.example` describes every variable. The groups are all-or-nothing:
 
-- Server: `PORT`, `SENTRY_WEBHOOK_SECRET` (required even in fake mode; any value works there), `SERVICES`, `STATE_FILE`. The server keeps the next incident number in `.data/state.json` (or `STATE_FILE`), so a restart continues the numbering instead of starting again at INC-204. The file belongs to one checkout; another checkout starts at INC-204.
+- Server: `PORT`, `SENTRY_WEBHOOK_SECRET` (required even in fake mode; any value works there), `HUD_TOKEN` (required; generate it with `openssl rand -hex 32`), `SERVICES`, `STATE_FILE`. The server keeps the next incident number in `.data/state.json` (or `STATE_FILE`), so a restart continues the numbering instead of starting again at INC-204. The file belongs to one checkout; another checkout starts at INC-204.
 - GitHub: `GITHUB_REPO` (owner/name of the demo repository) and `GITHUB_TOKEN` with contents and pull request write access. `ACCEPT_MODE` is `merge` or `ready`.
 - Claude: `ANTHROPIC_API_KEY` and `ANTHROPIC_MODEL`; `ANTHROPIC_BASE_URL` and `ANTHROPIC_EFFORT` are optional. The agent also needs the GitHub group.
 - Slack: `SLACK_BOT_TOKEN` (scopes `chat:write`, `chat:write.public`), `SLACK_INCIDENTS_CHANNEL`, `SLACK_STATUS_CHANNEL`. `ONCALL_HANDLE` and `BACKUP_HANDLE` are the names the messages mention.
@@ -153,7 +157,7 @@ pnpm demo:reset                                  # pushes the buggy 2.14.3 histo
 
 ### Fake mode, no credentials
 
-With only `SENTRY_WEBHOOK_SECRET` set, every adapter is its fake: a scripted agent, an in-memory PR, a fake transcriber that always hears one sentence.
+With only `SENTRY_WEBHOOK_SECRET` and `HUD_TOKEN` set, every adapter is its fake: a scripted agent, an in-memory PR, a fake transcriber that always hears one sentence.
 
 ```
 pnpm check                    # typecheck, lint, unit and integration tests; no network
@@ -163,13 +167,13 @@ pnpm --filter @oncall-hud/server send-fake-sentry   # posts a signed fixture ale
 
 `pnpm check` includes a test that posts a signed webhook and follows the incident to `resolved` over a real WebSocket (`apps/server/src/server.test.ts`).
 
-The plugin against that server, in the simulator: run `pnpm dev:plugin` and open `http://127.0.0.1:5183` with `apps/plugin/node_modules/.bin/evenhub-simulator`.
+The plugin against that server, in the simulator: run `VITE_HUD_TOKEN=$(sed -n 's/^HUD_TOKEN=//p' .env) pnpm dev:plugin` and open `http://127.0.0.1:5183` with `apps/plugin/node_modules/.bin/evenhub-simulator`.
 
-The simulator scenarios start their own processes and need no credentials, except `sim:live`. Run them from `oncall-hud/` as `pnpm <script>`:
+The simulator scenarios start their own processes and need no credentials, except `sim:live`. Each run makes a fresh HUD token for its hub or server and builds the plugin with it; the scripted hub refuses a socket or `/api` request without it, like the server, and each scenario ends by checking that nothing was refused. Run them from `oncall-hud/` as `pnpm <script>`:
 
 | Script | Checks |
 | --- | --- |
-| `sim:standby` | Standby, `SYNC` on tap, offline and reconnect, exit on double tap |
+| `sim:standby` | Standby, `SYNC` on tap, offline and reconnect, a hydrate over HTTP with the token when the system panel opens, exit on double tap |
 | `sim:screens` | Every screen against a scripted hub, the 2 s hold, undo, reject, runbook, voice, and the PR screen: open it from the accept screen, page forward and back, return, and a 2.3 s hold sends one `ACCEPT_FIX` |
 | `sim:e2e` | The real server with fake adapters, from `trigger-crash` to resolved, with a voice tweak |
 | `sim:restore` | Kills and relaunches the simulator with the hub down, checks the saved cockpit and that a hold sends nothing until the hub is back |
@@ -190,7 +194,7 @@ pnpm demo:down      # from another terminal: stops the stack
 
 `demo:up`, `demo:down` and the panel share one module, `apps/server/scripts/demo-stack.ts`. It runs each member in its own process group with its output in `.data/demo-logs/<name>.log`, records the process that started the stack and each member's process group in `.data/demo-up.json`, and stops only those process ids. So the panel shows a stack that `demo:up` started and can stop it, and `demo:down` stops a stack the panel started. Stopping a stack that `demo:up` started asks `demo:up` to stop it, so its terminal says so and it exits.
 
-With the stack up, `pnpm sim:live` drives the real plugin in the simulator against it (`--server <url>`, default `http://localhost:8787`). It never starts, stops or resets the stack. It checks, with a screenshot per step in `artifacts/sim/live-<run>-<step>.png` and the seconds since the trigger:
+With the stack up, `pnpm sim:live` drives the real plugin in the simulator against it (`--server <url>`, default `http://localhost:8787`). It reads only `HUD_TOKEN` from `.env` (or the environment). It never starts, stops or resets the stack. It checks, with a screenshot per step in `artifacts/sim/live-<run>-<step>.png` and the seconds since the trigger:
 
 1. standby shows the live server's status;
 2. after `POST /api/demo/trigger-crash`, the lens reaches diagnosing within 90 s and then, within 60 s more, the cockpit with a real PR number and a sparkline;
@@ -203,10 +207,10 @@ With the stack up, `pnpm sim:live` drives the real plugin in the simulator again
 ### Packaging the plugin
 
 ```
-VITE_SERVER_URL=https://your-server.example pnpm --filter @oncall-hud/plugin run pack
+VITE_SERVER_URL=https://your-server.example VITE_HUD_TOKEN=<the server's HUD_TOKEN> pnpm --filter @oncall-hud/plugin run pack
 ```
 
-This builds the plugin with that server URL, checks the build holds no probe page and no development logging, writes `apps/plugin/pkg/app.json` with that server's origin as the only network whitelist entry, and runs `evenhub pack` into `apps/plugin/pkg/oncall-hud-0.1.0.ehpk`. Packing needs no Even Hub login. Use `run pack`: `pnpm pack` alone is pnpm's own tarball command. The package has been built and its build checked in the simulator; it has not been installed on a phone.
+This refuses to run without a valid `VITE_HUD_TOKEN`, builds the plugin with that server URL and token, checks the build holds no probe page and no development logging, writes `apps/plugin/pkg/app.json` with that server's origin as the only network whitelist entry, and runs `evenhub pack` into `apps/plugin/pkg/oncall-hud-0.1.0.ehpk`. Packing needs no Even Hub login. Use `run pack`: `pnpm pack` alone is pnpm's own tarball command. The package has been built and its build checked in the simulator; it has not been installed on a phone.
 
 ## Simulator limits and what was not verified
 

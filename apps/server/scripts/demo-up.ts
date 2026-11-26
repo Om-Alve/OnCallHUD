@@ -75,7 +75,7 @@ console.log(
     `Demo app:  ${appUrl(cfg)}`,
     `Server:    ${serverUrl(cfg)}`,
     `Tunnel:    ${withTunnel ? `${tunnelUrl} (Sentry's webhook points here)` : "off (--no-tunnel)"}`,
-    `Crash:     curl -X POST ${crashTarget}/api/demo/trigger-crash`,
+    `Crash:     curl -X POST -H "Authorization: Bearer $(sed -n 's/^HUD_TOKEN=//p' .env)" ${crashTarget}/api/demo/trigger-crash`,
     "Stop:      Ctrl-C here, `pnpm demo:down`, or Stop in `pnpm demo:control`",
     "",
   ].join("\n"),

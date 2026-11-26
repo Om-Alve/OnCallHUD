@@ -20,6 +20,7 @@ import {
 import { connect } from "node:net";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { bearer } from "@oncall-hud/protocol";
 import { type TunnelState, tunnelState } from "../src/demo-control";
 
 const SERVER_DIR = fileURLToPath(new URL("../", import.meta.url));
@@ -78,6 +79,8 @@ const localOnly = (env: NodeJS.ProcessEnv) => ({ PATH: env.PATH, HOME: env.HOME 
 export const serverUrl = (cfg: StackConfig) => `http://localhost:${cfg.serverPort}`;
 export const appUrl = (cfg: StackConfig) => `http://localhost:${cfg.appPort}`;
 export const pluginUrl = (cfg: StackConfig) => `http://127.0.0.1:${cfg.pluginPort}/`;
+/** The header the server's /api routes require, from HUD_TOKEN in the stack's environment. */
+export const serverAuth = (cfg: StackConfig) => bearer(cfg.env.HUD_TOKEN ?? "");
 
 export function memberSpec(cfg: StackConfig, name: MemberName): MemberSpec {
   switch (name) {
@@ -113,7 +116,11 @@ export function memberSpec(cfg: StackConfig, name: MemberName): MemberSpec {
         command: join(PLUGIN_DIR, "node_modules/.bin/vite"),
         args: ["--port", String(cfg.pluginPort), "--strictPort"],
         cwd: PLUGIN_DIR,
-        env: { ...localOnly(cfg.env), VITE_SERVER_URL: `http://127.0.0.1:${cfg.serverPort}` },
+        env: {
+          ...localOnly(cfg.env),
+          VITE_SERVER_URL: `http://127.0.0.1:${cfg.serverPort}`,
+          VITE_HUD_TOKEN: cfg.env.HUD_TOKEN,
+        },
         port: cfg.pluginPort,
       };
     case "simulator":
@@ -315,9 +322,13 @@ export function portOpen(port: number): Promise<boolean> {
   });
 }
 
-export async function healthy(url: string, timeoutMs = 3000): Promise<boolean> {
+export async function healthy(
+  url: string,
+  timeoutMs = 3000,
+  headers: Record<string, string> = {},
+): Promise<boolean> {
   try {
-    return (await fetch(url, { signal: AbortSignal.timeout(timeoutMs) })).ok;
+    return (await fetch(url, { headers, signal: AbortSignal.timeout(timeoutMs) })).ok;
   } catch {
     return false;
   }
@@ -463,6 +474,11 @@ export interface StartOptions {
  * when a stack is already running or a port is taken. On failure it stops what it started.
  */
 export async function startStack(cfg: StackConfig, options: StartOptions): Promise<void> {
+  if (!cfg.env.HUD_TOKEN) {
+    throw new Error(
+      "HUD_TOKEN is not set in oncall-hud/.env. Generate one with `openssl rand -hex 32`; the server and the plugin both need it.",
+    );
+  }
   const say = options.say ?? (() => {});
   const existing = runningStack(cfg);
   if (existing) {
@@ -486,7 +502,12 @@ export async function startStack(cfg: StackConfig, options: StartOptions): Promi
     start("app");
     start("server");
     await waitFor("The demo app", () => healthy(`${appUrl(cfg)}/healthz`), STARTUP_TIMEOUT_MS);
-    await waitFor("The server", () => healthy(`${serverUrl(cfg)}/healthz`), STARTUP_TIMEOUT_MS);
+    // An /api route, so a server that refuses the stack's own HUD_TOKEN fails here.
+    await waitFor(
+      "The server",
+      () => healthy(`${serverUrl(cfg)}/api/incidents/active`, 3000, serverAuth(cfg)),
+      STARTUP_TIMEOUT_MS,
+    );
     if (options.tunnel) {
       start("tunnel");
       await waitFor(

@@ -35,8 +35,8 @@ export interface SocketLike {
   close(): void;
 }
 
-function browserSocket(url: string, handlers: SocketHandlers): SocketLike {
-  const ws = new WebSocket(url);
+function browserSocket(url: string, handlers: SocketHandlers, protocols: string[]): SocketLike {
+  const ws = new WebSocket(url, protocols);
   ws.onopen = () => handlers.open();
   ws.onclose = () => handlers.close();
   ws.onmessage = (event) => handlers.message(event.data);
@@ -49,9 +49,11 @@ function browserSocket(url: string, handlers: SocketHandlers): SocketLike {
 
 export interface HudSocketOptions {
   url: string;
+  /** WebSocket subprotocols to offer; the HUD token travels as one (packages/protocol). */
+  protocols?: string[];
   onEvent: (event: SocketEvent) => void;
   onWarning?: (message: string) => void;
-  createSocket?: (url: string, handlers: SocketHandlers) => SocketLike;
+  createSocket?: (url: string, handlers: SocketHandlers, protocols: string[]) => SocketLike;
   schedule?: (fn: () => void, ms: number) => unknown;
   cancel?: (handle: unknown) => void;
   backoff?: Backoff;
@@ -62,7 +64,11 @@ export class HudSocket {
   private timer: unknown = null;
   private stopped = false;
   private readonly backoff: Backoff;
-  private readonly createSocket: (url: string, handlers: SocketHandlers) => SocketLike;
+  private readonly createSocket: (
+    url: string,
+    handlers: SocketHandlers,
+    protocols: string[],
+  ) => SocketLike;
   private readonly schedule: (fn: () => void, ms: number) => unknown;
   private readonly cancel: (handle: unknown) => void;
 
@@ -96,20 +102,24 @@ export class HudSocket {
 
   private connect(): void {
     this.timer = null;
-    const socket: SocketLike = this.createSocket(this.options.url, {
-      open: () => {
-        this.backoff.reset();
-        this.options.onEvent({ type: "socket_opened" });
+    const socket: SocketLike = this.createSocket(
+      this.options.url,
+      {
+        open: () => {
+          this.backoff.reset();
+          this.options.onEvent({ type: "socket_opened" });
+        },
+        message: (data) => this.receive(data),
+        close: () => {
+          // A socket this client already let go of (close(), or replaced) reports nothing.
+          if (this.socket !== socket) return;
+          this.socket = null;
+          this.options.onEvent({ type: "socket_closed" });
+          if (!this.stopped) this.timer = this.schedule(() => this.connect(), this.backoff.next());
+        },
       },
-      message: (data) => this.receive(data),
-      close: () => {
-        // A socket this client already let go of (close(), or replaced) reports nothing.
-        if (this.socket !== socket) return;
-        this.socket = null;
-        this.options.onEvent({ type: "socket_closed" });
-        if (!this.stopped) this.timer = this.schedule(() => this.connect(), this.backoff.next());
-      },
-    });
+      this.options.protocols ?? [],
+    );
     this.socket = socket;
   }
 

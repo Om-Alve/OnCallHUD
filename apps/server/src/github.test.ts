@@ -191,7 +191,7 @@ describe("GitHubSourceControl.openDraftPullRequest", () => {
 });
 
 describe("GitHub wiring", () => {
-  const base = { SENTRY_WEBHOOK_SECRET: "x" };
+  const base = { SENTRY_WEBHOOK_SECRET: "x", HUD_TOKEN: "0123456789abcdef0123456789abcdef" };
 
   it("uses GitHub for source control when the whole group is set", () => {
     const logged: string[] = [];

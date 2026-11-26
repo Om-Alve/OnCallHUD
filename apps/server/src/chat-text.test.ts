@@ -76,13 +76,20 @@ describe("chat texts", () => {
   });
 
   it("reads the handles from ONCALL_HANDLE and BACKUP_HANDLE", () => {
-    expect(loadConfig({ SENTRY_WEBHOOK_SECRET: "x" }).handles).toEqual({
+    expect(
+      loadConfig({ SENTRY_WEBHOOK_SECRET: "x", HUD_TOKEN: "0123456789abcdef0123456789abcdef" })
+        .handles,
+    ).toEqual({
       onCall: "@om",
       backup: "@maya",
     });
     expect(
-      loadConfig({ SENTRY_WEBHOOK_SECRET: "x", ONCALL_HANDLE: "<@U0ONCALL>", BACKUP_HANDLE: "" })
-        .handles,
+      loadConfig({
+        SENTRY_WEBHOOK_SECRET: "x",
+        HUD_TOKEN: "0123456789abcdef0123456789abcdef",
+        ONCALL_HANDLE: "<@U0ONCALL>",
+        BACKUP_HANDLE: "",
+      }).handles,
     ).toEqual({ onCall: "<@U0ONCALL>", backup: "@maya" });
   });
 });

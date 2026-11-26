@@ -73,6 +73,21 @@ await runScenario("sim:standby", { snapshot }, async (rig) => {
   rig.pass(`hub restarted: page shows "${CONNECTION_MARK.online}" again with no input`);
   rig.pass(`saved ${await rig.screenshot("standby-reconnected")}`);
 
+  // The system panel sends FOREGROUND_ENTER, and the plugin hydrates over HTTP: a cross-origin GET
+  // with the bearer header, so the WebView must pass the CORS preflight.
+  const apiBefore = rig.hub.authorized.api;
+  const panelMark = await rig.mark();
+  await rig.input("context_menu");
+  await rig.waitFor("an authorized GET /api/incidents/active", () =>
+    rig.hub.authorized.api > apiBefore ? true : undefined,
+  );
+  const failed = (await rig.console(panelMark)).filter((e) => e.message.startsWith("[hydrate]"));
+  if (failed.length > 0) throw new Error(`hydrate warned: ${failed[0]?.message}`);
+  // A double click closes the panel without reaching the app.
+  await rig.input("double_click");
+  await new Promise((r) => setTimeout(r, 500));
+  rig.pass("the system panel made the plugin hydrate with the HUD token over HTTP");
+
   const exitMark = await rig.mark();
   await rig.input("double_click");
   await rig.waitFor("the exit effect", async () =>

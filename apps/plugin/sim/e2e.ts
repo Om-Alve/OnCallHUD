@@ -23,7 +23,10 @@ await runServerScenario("sim:e2e", { port: SERVER_PORT, env }, async (rig) => {
   rig.pass(`saved ${await rig.screenshot("e2e-1-standby")}`);
 
   const crashMark = await rig.mark();
-  const response = await fetch(`${rig.serverUrl}/api/demo/trigger-crash`, { method: "POST" });
+  const response = await fetch(`${rig.serverUrl}/api/demo/trigger-crash`, {
+    method: "POST",
+    headers: rig.apiHeaders,
+  });
   if (response.status !== 202) throw new Error(`trigger-crash answered ${response.status}`);
   const { incidentId } = (await response.json()) as { incidentId: string };
   rig.pass(`POST /api/demo/trigger-crash opened ${incidentId}`);

@@ -6,12 +6,15 @@
 // Usage: pnpm sim:live [--server http://localhost:8787] [--reject] [--skip-voice]
 import { readFileSync } from "node:fs";
 import {
+  bearer,
+  hudSocketProtocols,
   type Incident,
   parseServerMessage,
   type ServerMessage,
   VOICE_SAMPLE_RATE,
 } from "@oncall-hud/protocol";
 import { WebSocket } from "ws";
+import { ENV_FILE, readEnvValue } from "../../server/scripts/env-file";
 import { SPOKEN_INSTRUCTION, spokenPcm } from "../../server/scripts/spoken-pcm";
 import { CONNECTION_MARK } from "../src/screens/chrome";
 import { SPARK } from "../src/screens/cockpit";
@@ -23,6 +26,13 @@ const serverAt = args.indexOf("--server");
 const SERVER = (serverAt >= 0 ? args[serverAt + 1] : undefined) ?? "http://localhost:8787";
 const REJECT = args.includes("--reject");
 const SKIP_VOICE = REJECT || args.includes("--skip-voice");
+// Only HUD_TOKEN is read from .env, so no other credential enters this process or Vite.
+const HUD_TOKEN = process.env.HUD_TOKEN || readEnvValue(ENV_FILE, "HUD_TOKEN");
+if (!HUD_TOKEN) {
+  console.error("sim:live needs HUD_TOKEN, from the environment or oncall-hud/.env");
+  process.exit(1);
+}
+const AUTH = bearer(HUD_TOKEN);
 const pad = (n: number) => String(n).padStart(2, "0");
 const now = new Date();
 // Local time, so the screenshots sort by run and match the console's clock.
@@ -43,7 +53,9 @@ function fail(message: string): never {
 }
 
 async function active(): Promise<ServerMessage> {
-  const parsed = parseServerMessage(await (await fetch(`${SERVER}/api/incidents/active`)).json());
+  const parsed = parseServerMessage(
+    await (await fetch(`${SERVER}/api/incidents/active`, { headers: AUTH })).json(),
+  );
   if (!parsed.ok) fail(`the server's snapshot does not parse: ${parsed.error}`);
   return parsed.message;
 }
@@ -62,7 +74,7 @@ async function page(
   });
 }
 
-await runLiveScenario(`sim:live${REJECT ? " --reject" : ""}`, SERVER, async (rig) => {
+await runLiveScenario(`sim:live${REJECT ? " --reject" : ""}`, SERVER, HUD_TOKEN, async (rig) => {
   let triggeredAt = 0;
   const since = () =>
     triggeredAt === 0
@@ -99,7 +111,10 @@ await runLiveScenario(`sim:live${REJECT ? " --reject" : ""}`, SERVER, async (rig
   // 2. The crash, Sentry's alert, the agent's PR on the cockpit.
   const crashMark = await rig.mark();
   triggeredAt = Date.now();
-  const response = await fetch(`${SERVER}/api/demo/trigger-crash`, { method: "POST" });
+  const response = await fetch(`${SERVER}/api/demo/trigger-crash`, {
+    method: "POST",
+    headers: AUTH,
+  });
   const trigger = (await response.json()) as { mode?: string; crashes?: number; error?: string };
   if (response.status !== 202 || trigger.mode !== "live") {
     fail(
@@ -178,7 +193,7 @@ await runLiveScenario(`sim:live${REJECT ? " --reject" : ""}`, SERVER, async (rig
     const pcm = spokenPcm();
     const socketUrl = new URL("/ws/hud", SERVER);
     socketUrl.protocol = socketUrl.protocol === "https:" ? "wss:" : "ws:";
-    const socket = new WebSocket(socketUrl);
+    const socket = new WebSocket(socketUrl, hudSocketProtocols(HUD_TOKEN));
     await new Promise<void>((resolve, reject) => {
       socket.once("open", () => resolve());
       socket.once("error", reject);

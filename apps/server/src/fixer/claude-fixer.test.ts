@@ -339,7 +339,12 @@ describe("Claude fixer wiring", () => {
   it("uses the Claude fixer when the anthropic and github groups are set", () => {
     const logged: string[] = [];
     const ports = buildPorts(
-      loadConfig({ SENTRY_WEBHOOK_SECRET: "x", ...github, ...anthropic }),
+      loadConfig({
+        SENTRY_WEBHOOK_SECRET: "x",
+        HUD_TOKEN: "0123456789abcdef0123456789abcdef",
+        ...github,
+        ...anthropic,
+      }),
       (message) => logged.push(message),
     );
     expect(ports.fixer).toBeInstanceOf(ClaudeFixer);
@@ -347,13 +352,24 @@ describe("Claude fixer wiring", () => {
   });
 
   it("keeps the fake fixer without GitHub, since the agent needs somewhere to open the PR", () => {
-    const ports = buildPorts(loadConfig({ SENTRY_WEBHOOK_SECRET: "x", ...anthropic }), () => {});
+    const ports = buildPorts(
+      loadConfig({
+        SENTRY_WEBHOOK_SECRET: "x",
+        HUD_TOKEN: "0123456789abcdef0123456789abcdef",
+        ...anthropic,
+      }),
+      () => {},
+    );
     expect(ports.fixer).toBeInstanceOf(FakeFixer);
   });
 
   it("refuses to start with half the anthropic group, naming the missing variable", () => {
     expect(() =>
-      loadConfig({ SENTRY_WEBHOOK_SECRET: "x", ANTHROPIC_MODEL: "claude-opus-5-5" }),
+      loadConfig({
+        SENTRY_WEBHOOK_SECRET: "x",
+        HUD_TOKEN: "0123456789abcdef0123456789abcdef",
+        ANTHROPIC_MODEL: "claude-opus-5-5",
+      }),
     ).toThrow("ANTHROPIC_API_KEY is required when ANTHROPIC_MODEL is set.");
   });
 });

@@ -1,7 +1,15 @@
+import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { type IncidentIn, parseServerMessage, type ServerMessage } from "@oncall-hud/protocol";
+import { fileURLToPath } from "node:url";
+import {
+  bearer,
+  hudSocketProtocols,
+  type IncidentIn,
+  parseServerMessage,
+  type ServerMessage,
+} from "@oncall-hud/protocol";
 import { afterEach, describe, expect, it } from "vitest";
 import { WebSocket } from "ws";
 import { loadConfig } from "./config";
@@ -11,6 +19,8 @@ import { type RunningServer, startServer } from "./server";
 import { MemoryStateStore } from "./state";
 
 const SECRET = "test-secret";
+const TOKEN = "0123456789abcdef0123456789abcdef";
+const AUTH = bearer(TOKEN);
 const fixture = readFileSync(FIXTURE_PATH, "utf8");
 
 let running: RunningServer | undefined;
@@ -57,6 +67,7 @@ async function start(
 ): Promise<{ url: string; ports: FakePorts; logged: string[] }> {
   const config = loadConfig({
     SENTRY_WEBHOOK_SECRET: SECRET,
+    HUD_TOKEN: TOKEN,
     PORT: "0",
     FAKE_AGENT_STEP_MS: String(stepMs),
     SERVICES: "checkout-api, auth-api",
@@ -91,7 +102,7 @@ class HudClient {
   }
 
   static async connect(url: string): Promise<HudClient> {
-    const socket = new WebSocket(`${url.replace("http", "ws")}/ws/hud`);
+    const socket = new WebSocket(`${url.replace("http", "ws")}/ws/hud`, hudSocketProtocols(TOKEN));
     sockets.push(socket);
     const client = new HudClient(socket);
     await new Promise((resolve, reject) => {
@@ -165,7 +176,7 @@ function postWebhook(
 }
 
 async function getActive(url: string): Promise<unknown> {
-  return (await fetch(`${url}/api/incidents/active`)).json();
+  return (await fetch(`${url}/api/incidents/active`, { headers: AUTH })).json();
 }
 
 /** The active snapshot with its serverTime left open, since each response stamps its own. */
@@ -181,6 +192,110 @@ async function openToReady(url: string): Promise<HudClient> {
   await client.waitForPhase("ready");
   return client;
 }
+
+/** The HTTP status an upgrade gets and every frame that arrives within 300 ms of it. */
+async function tryUpgrade(
+  url: string,
+  protocols?: string[],
+): Promise<{ status: number; frames: string[] }> {
+  const socket = new WebSocket(`${url.replace("http", "ws")}/ws/hud`, protocols);
+  sockets.push(socket);
+  const frames: string[] = [];
+  socket.on("message", (data) => frames.push(String(data)));
+  const status = await new Promise<number>((resolve) => {
+    socket.once("open", () => resolve(101));
+    socket.once("unexpected-response", (_request, response) => resolve(response.statusCode ?? 0));
+    socket.once("error", () => resolve(0));
+  });
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  return { status, frames };
+}
+
+describe("HUD token", () => {
+  it("refuses an upgrade without the token or with a wrong one, before any frame", async () => {
+    const { url } = await start();
+    expect(await tryUpgrade(url)).toEqual({ status: 401, frames: [] });
+    expect(await tryUpgrade(url, ["oncall-hud"])).toEqual({ status: 401, frames: [] });
+    expect(await tryUpgrade(url, hudSocketProtocols("fedcba9876543210fedcba9876543210"))).toEqual({
+      status: 401,
+      frames: [],
+    });
+  });
+
+  it("opens the socket with the right token and answers with the protocol name alone", async () => {
+    const { url } = await start();
+    const socket = new WebSocket(`${url.replace("http", "ws")}/ws/hud`, hudSocketProtocols(TOKEN));
+    sockets.push(socket);
+    const first = await new Promise<string>((resolve) =>
+      socket.once("message", (data) => resolve(String(data))),
+    );
+    expect(socket.protocol).toBe("oncall-hud");
+    expect(JSON.parse(first)).toMatchObject({ type: "STANDBY" });
+  });
+
+  it("refuses every /api route without the token or with a wrong one", async () => {
+    const { url, ports } = await start();
+    const routes = [
+      { method: "GET", path: "/api/incidents/active" },
+      { method: "POST", path: "/api/demo/trigger-crash" },
+    ];
+    for (const headers of [
+      {},
+      bearer("fedcba9876543210fedcba9876543210"),
+      { Authorization: TOKEN },
+    ]) {
+      for (const { method, path } of routes) {
+        const response = await fetch(`${url}${path}`, { method, headers });
+        expect([path, response.status, await response.json()]).toEqual([
+          path,
+          401,
+          { error: "missing or wrong HUD token" },
+        ]);
+      }
+    }
+    expect(ports.fixer.diagnoseCalls).toEqual([]);
+    expect(await getActive(url)).toMatchObject({ type: "STANDBY" });
+  });
+
+  it("answers the plugin's preflight without the token and keeps /healthz open", async () => {
+    const { url } = await start();
+    const preflight = await fetch(`${url}/api/incidents/active`, {
+      method: "OPTIONS",
+      headers: {
+        Origin: "http://127.0.0.1:5183",
+        "Access-Control-Request-Method": "GET",
+        "Access-Control-Request-Headers": "authorization",
+      },
+    });
+    expect(preflight.status).toBe(204);
+    expect(preflight.headers.get("access-control-allow-headers")).toBe("Authorization");
+    expect(preflight.headers.get("access-control-allow-methods")).toBe("GET,POST");
+    expect((await fetch(`${url}/healthz`)).status).toBe(200);
+  });
+
+  it("is required at startup", () => {
+    const serverDir = fileURLToPath(new URL("../", import.meta.url));
+    const started = spawnSync(`${serverDir}node_modules/.bin/tsx`, ["src/main.ts"], {
+      cwd: serverDir,
+      env: {
+        PATH: process.env.PATH,
+        HOME: process.env.HOME,
+        SENTRY_WEBHOOK_SECRET: SECRET,
+        PORT: "0",
+      },
+      encoding: "utf8",
+      timeout: 20_000,
+    });
+    expect([started.status, started.stdout]).toEqual([1, ""]);
+    expect(started.stderr).toContain("HUD_TOKEN is required");
+    expect(() => loadConfig({ SENTRY_WEBHOOK_SECRET: SECRET })).toThrow(
+      "HUD_TOKEN is required: the secret the glasses plugin presents on /ws/hud and /api. Generate one with `openssl rand -hex 32` and set it in .env.",
+    );
+    expect(() => loadConfig({ SENTRY_WEBHOOK_SECRET: SECRET, HUD_TOKEN: "short" })).toThrow(
+      "HUD_TOKEN must be at least 32 letters, digits, - or _. Generate one with `openssl rand -hex 32`.",
+    );
+  });
+});
 
 describe("server", () => {
   it("greets a new client with the standby snapshot", async () => {
@@ -352,7 +467,10 @@ describe("server", () => {
 
   it("opens the fixture incident from the fake demo trigger", async () => {
     const { url } = await start();
-    const response = await fetch(`${url}/api/demo/trigger-crash`, { method: "POST" });
+    const response = await fetch(`${url}/api/demo/trigger-crash`, {
+      method: "POST",
+      headers: AUTH,
+    });
     expect(response.status).toBe(202);
     expect(await response.json()).toEqual({ mode: "fake", incidentId: "INC-204" });
   });
@@ -364,7 +482,10 @@ describe("server", () => {
       DEMO_CRASH_COUNT: "3",
       DEMO_CRASH_SPREAD_MS: "0",
     });
-    const response = await fetch(`${url}/api/demo/trigger-crash`, { method: "POST" });
+    const response = await fetch(`${url}/api/demo/trigger-crash`, {
+      method: "POST",
+      headers: AUTH,
+    });
     expect(response.status).toBe(202);
     expect(await response.json()).toEqual({ mode: "live", crashes: 3 });
     expect([...demo.requests].sort()).toEqual([
@@ -384,7 +505,10 @@ describe("server", () => {
       DEMO_CRASH_COUNT: "2",
       DEMO_CRASH_SPREAD_MS: "0",
     });
-    const response = await fetch(`${url}/api/demo/trigger-crash`, { method: "POST" });
+    const response = await fetch(`${url}/api/demo/trigger-crash`, {
+      method: "POST",
+      headers: AUTH,
+    });
     expect(response.status).toBe(502);
     expect(await response.json()).toEqual({
       mode: "live",

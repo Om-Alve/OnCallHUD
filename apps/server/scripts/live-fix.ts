@@ -4,7 +4,11 @@ import { FakeRunbooks } from "../src/fakes";
 import { createClaudeFixer } from "../src/fixer";
 import { loadFixtureAlert } from "../src/sentry";
 
-const config = loadConfig({ SENTRY_WEBHOOK_SECRET: "unused", ...process.env });
+const config = loadConfig({
+  SENTRY_WEBHOOK_SECRET: "unused",
+  HUD_TOKEN: "unused-by-live-fix-0123456789abcdef",
+  ...process.env,
+});
 if (!config.anthropic || !config.github) {
   console.error("live-fix needs the ANTHROPIC_* and GITHUB_* groups in oncall-hud/.env.");
   process.exit(1);

@@ -16,6 +16,7 @@ import {
   portOpen,
   runningStack,
   STARTUP_TIMEOUT_MS,
+  serverAuth,
   serverUrl,
   stackConfig,
   stackStatus,
@@ -108,7 +109,10 @@ async function triggerCrash(): Promise<string> {
   if (!(await healthy(`${SERVER}/healthz`)))
     throw new Error("the server is not running; start the demo first");
   timeline.trigger(Date.now());
-  const response = await fetch(`${SERVER}/api/demo/trigger-crash`, { method: "POST" });
+  const response = await fetch(`${SERVER}/api/demo/trigger-crash`, {
+    method: "POST",
+    headers: serverAuth(cfg),
+  });
   const body = (await response.json()) as { mode?: string; crashes?: number; error?: string };
   if (!response.ok) throw new Error(body.error ?? `the server answered ${response.status}`);
   if (body.mode === "fake")
@@ -123,9 +127,10 @@ async function poll(): Promise<void> {
   }
   try {
     const response = await fetch(`${SERVER}/api/incidents/active`, {
+      headers: serverAuth(cfg),
       signal: AbortSignal.timeout(1_000),
     });
-    snapshot = await response.json();
+    snapshot = response.ok ? await response.json() : null;
     const incident = (snapshot as { incident?: { incidentId: string; phase: string } }).incident;
     timeline.observe(incident ?? null, Date.now());
   } catch {

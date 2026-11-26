@@ -154,6 +154,7 @@ describe("the slack config group", () => {
     const logged: string[] = [];
     const config = loadConfig({
       SENTRY_WEBHOOK_SECRET: "x",
+      HUD_TOKEN: "0123456789abcdef0123456789abcdef",
       SLACK_BOT_TOKEN: "xoxb-test",
       SLACK_INCIDENTS_CHANNEL: "C1",
       SLACK_STATUS_CHANNEL: "C1",
@@ -168,8 +169,12 @@ describe("the slack config group", () => {
 
   it("is absent when every variable is blank", () => {
     expect(
-      loadConfig({ SENTRY_WEBHOOK_SECRET: "x", SLACK_BOT_TOKEN: "", SLACK_STATUS_CHANNEL: " " })
-        .slack,
+      loadConfig({
+        SENTRY_WEBHOOK_SECRET: "x",
+        HUD_TOKEN: "0123456789abcdef0123456789abcdef",
+        SLACK_BOT_TOKEN: "",
+        SLACK_STATUS_CHANNEL: " ",
+      }).slack,
     ).toBeUndefined();
   });
 
@@ -187,6 +192,12 @@ describe("the slack config group", () => {
       "SLACK_BOT_TOKEN is required when SLACK_INCIDENTS_CHANNEL and SLACK_STATUS_CHANNEL are set.",
     ],
   ])("names the missing variable for %j", (env, message) => {
-    expect(() => loadConfig({ SENTRY_WEBHOOK_SECRET: "x", ...env })).toThrow(message);
+    expect(() =>
+      loadConfig({
+        SENTRY_WEBHOOK_SECRET: "x",
+        HUD_TOKEN: "0123456789abcdef0123456789abcdef",
+        ...env,
+      }),
+    ).toThrow(message);
   });
 });

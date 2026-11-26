@@ -3,18 +3,25 @@ import { Backoff, HudSocket, type SocketHandlers } from "./socket";
 import type { SocketEvent } from "./state";
 
 function harness() {
-  const sockets: { url: string; handlers: SocketHandlers; sent: string[]; open: boolean }[] = [];
+  const sockets: {
+    url: string;
+    protocols: string[];
+    handlers: SocketHandlers;
+    sent: string[];
+    open: boolean;
+  }[] = [];
   const delays: number[] = [];
   let pending: (() => void) | null = null;
   const events: SocketEvent[] = [];
   const warnings: string[] = [];
   const client = new HudSocket({
     url: "ws://hub/ws/hud",
+    protocols: ["oncall-hud", "oncall-hud-token.0123456789abcdef0123456789abcdef"],
     onEvent: (e) => events.push(e),
     onWarning: (w) => warnings.push(w),
     backoff: new Backoff(null),
-    createSocket: (url, handlers) => {
-      const socket = { url, handlers, sent: [] as string[], open: false };
+    createSocket: (url, handlers, protocols) => {
+      const socket = { url, protocols, handlers, sent: [] as string[], open: false };
       sockets.push(socket);
       return {
         isOpen: () => socket.open,
@@ -56,6 +63,17 @@ function harness() {
 }
 
 describe("HudSocket", () => {
+  it("offers the HUD token as a subprotocol on every connect", () => {
+    const h = harness();
+    h.client.start();
+    h.drop();
+    h.fire();
+    expect(h.sockets.map((socket) => [socket.url, socket.protocols])).toEqual([
+      ["ws://hub/ws/hud", ["oncall-hud", "oncall-hud-token.0123456789abcdef0123456789abcdef"]],
+      ["ws://hub/ws/hud", ["oncall-hud", "oncall-hud-token.0123456789abcdef0123456789abcdef"]],
+    ]);
+  });
+
   it("backs off 1 s, 2 s, 4 s, 8 s, 15 s, 15 s and resets after a successful open", () => {
     const h = harness();
     h.client.start();

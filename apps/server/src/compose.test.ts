@@ -17,8 +17,9 @@ import { SentryMetrics } from "./sentry-api";
 describe("buildPorts", () => {
   it("uses every fake and says so in one line when no credentials are set", () => {
     const logged: string[] = [];
-    const ports = buildPorts(loadConfig({ SENTRY_WEBHOOK_SECRET: "x" }), (message) =>
-      logged.push(message),
+    const ports = buildPorts(
+      loadConfig({ SENTRY_WEBHOOK_SECRET: "x", HUD_TOKEN: "0123456789abcdef0123456789abcdef" }),
+      (message) => logged.push(message),
     );
     expect(ports.fixer).toBeInstanceOf(FakeFixer);
     expect(ports.sourceControl).toBeInstanceOf(FakeSourceControl);
@@ -39,6 +40,7 @@ describe("Sentry config", () => {
     const ports = buildPorts(
       loadConfig({
         SENTRY_WEBHOOK_SECRET: "x",
+        HUD_TOKEN: "0123456789abcdef0123456789abcdef",
         SENTRY_AUTH_TOKEN: "t",
         SENTRY_ORG: "none-w04",
         SENTRY_PROJECT: "checkout-api",
@@ -52,6 +54,7 @@ describe("Sentry config", () => {
   it("mints tokens from the installation when no static token is set", () => {
     const config = loadConfig({
       SENTRY_WEBHOOK_SECRET: "client-secret",
+      HUD_TOKEN: "0123456789abcdef0123456789abcdef",
       SENTRY_CLIENT_ID: "client-1",
       SENTRY_INSTALLATION_ID: "inst-1",
       SENTRY_ORG: "none-w04",
@@ -66,12 +69,22 @@ describe("Sentry config", () => {
 
   it("refuses a partial group and names the missing variable", () => {
     expect(() =>
-      loadConfig({ SENTRY_WEBHOOK_SECRET: "x", SENTRY_ORG: "none-w04", SENTRY_PROJECT: "p" }),
+      loadConfig({
+        SENTRY_WEBHOOK_SECRET: "x",
+        HUD_TOKEN: "0123456789abcdef0123456789abcdef",
+        SENTRY_ORG: "none-w04",
+        SENTRY_PROJECT: "p",
+      }),
     ).toThrow(
       "SENTRY_CLIENT_ID and SENTRY_INSTALLATION_ID are required when SENTRY_ORG and SENTRY_PROJECT are set.",
     );
     expect(() =>
-      loadConfig({ SENTRY_WEBHOOK_SECRET: "x", SENTRY_AUTH_TOKEN: "t", SENTRY_ORG: "none-w04" }),
+      loadConfig({
+        SENTRY_WEBHOOK_SECRET: "x",
+        HUD_TOKEN: "0123456789abcdef0123456789abcdef",
+        SENTRY_AUTH_TOKEN: "t",
+        SENTRY_ORG: "none-w04",
+      }),
     ).toThrow("SENTRY_PROJECT is required when SENTRY_AUTH_TOKEN and SENTRY_ORG are set.");
   });
 });
@@ -103,7 +116,11 @@ describe("the voice group", () => {
   it("picks Deepgram when DEEPGRAM_API_KEY is set and names it in the adapters line", () => {
     const logged: string[] = [];
     const ports = buildPorts(
-      loadConfig({ SENTRY_WEBHOOK_SECRET: "x", DEEPGRAM_API_KEY: "dg" }),
+      loadConfig({
+        SENTRY_WEBHOOK_SECRET: "x",
+        HUD_TOKEN: "0123456789abcdef0123456789abcdef",
+        DEEPGRAM_API_KEY: "dg",
+      }),
       (message) => logged.push(message),
     );
     expect(ports.transcriber).toBeInstanceOf(DeepgramTranscriber);
@@ -111,15 +128,26 @@ describe("the voice group", () => {
   });
 
   it("refuses DEEPGRAM_MODEL without a key", () => {
-    expect(() => loadConfig({ SENTRY_WEBHOOK_SECRET: "x", DEEPGRAM_MODEL: "nova-3" })).toThrow(
-      "DEEPGRAM_API_KEY is required when DEEPGRAM_MODEL is set.",
-    );
+    expect(() =>
+      loadConfig({
+        SENTRY_WEBHOOK_SECRET: "x",
+        HUD_TOKEN: "0123456789abcdef0123456789abcdef",
+        DEEPGRAM_MODEL: "nova-3",
+      }),
+    ).toThrow("DEEPGRAM_API_KEY is required when DEEPGRAM_MODEL is set.");
   });
 
   it("hears FAKE_TRANSCRIPT, the default sentence, or fails when it is empty", async () => {
     const pcm = new Uint8Array(4);
     const fake = (env: Record<string, string>) =>
-      buildPorts(loadConfig({ SENTRY_WEBHOOK_SECRET: "x", ...env }), () => {}).transcriber;
+      buildPorts(
+        loadConfig({
+          SENTRY_WEBHOOK_SECRET: "x",
+          HUD_TOKEN: "0123456789abcdef0123456789abcdef",
+          ...env,
+        }),
+        () => {},
+      ).transcriber;
     expect(fake({})).toBeInstanceOf(FakeTranscriber);
     expect(await fake({}).transcribe(pcm, 16000)).toBe("Also log a warning before returning 400");
     expect(await fake({ FAKE_TRANSCRIPT: "Return 422 instead" }).transcribe(pcm, 16000)).toBe(
@@ -146,6 +174,7 @@ describe("credential groups", () => {
   it("treats blank and whitespace values as unset in every group", () => {
     const config = loadConfig({
       SENTRY_WEBHOOK_SECRET: "x",
+      HUD_TOKEN: "0123456789abcdef0123456789abcdef",
       ANTHROPIC_API_KEY: " ",
       ANTHROPIC_MODEL: "",
       GITHUB_REPO: "",
@@ -166,7 +195,13 @@ describe("credential groups", () => {
   });
 
   it("lists three missing variables with commas", () => {
-    expect(() => loadConfig({ SENTRY_WEBHOOK_SECRET: "x", SENTRY_CLIENT_ID: "c" })).toThrow(
+    expect(() =>
+      loadConfig({
+        SENTRY_WEBHOOK_SECRET: "x",
+        HUD_TOKEN: "0123456789abcdef0123456789abcdef",
+        SENTRY_CLIENT_ID: "c",
+      }),
+    ).toThrow(
       "SENTRY_INSTALLATION_ID, SENTRY_ORG and SENTRY_PROJECT are required when SENTRY_CLIENT_ID is set.",
     );
   });

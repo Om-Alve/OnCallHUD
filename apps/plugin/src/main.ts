@@ -22,7 +22,8 @@ function webStorage(): WebStorage | null {
 }
 
 async function main(): Promise<void> {
-  const config = parseConfig(import.meta.env.VITE_SERVER_URL);
+  const config = parseConfig(import.meta.env.VITE_SERVER_URL, import.meta.env.VITE_HUD_TOKEN);
+  if (!import.meta.env.VITE_HUD_TOKEN) console.warn("[config] VITE_HUD_TOKEN is not set");
   const bridge = await waitForEvenAppBridge();
   const web = webStorage();
 
@@ -56,13 +57,16 @@ async function main(): Promise<void> {
 
   const socket = new HudSocket({
     url: config.socketUrl,
+    protocols: config.socketProtocols,
     onEvent: dispatch,
     onWarning: (message) => console.warn(`[socket] ${message}`),
   });
 
   const hydrate = async (): Promise<void> => {
     try {
-      const response = await fetch(`${config.httpBase}/api/incidents/active`);
+      const response = await fetch(`${config.httpBase}/api/incidents/active`, {
+        headers: config.apiHeaders,
+      });
       const parsed = parseServerMessage(await response.json());
       if (parsed.ok) dispatch({ type: "hydrated", message: parsed.message });
       else console.warn(`[hydrate] unexpected body: ${parsed.error}`);

@@ -64,6 +64,7 @@ beforeEach(async () => {
     PATH: process.env.PATH,
     HOME: process.env.HOME,
     SENTRY_WEBHOOK_SECRET: "demo-stack-test",
+    HUD_TOKEN: "0123456789abcdef0123456789abcdef",
     PORT: String(await freePort()),
     DEMO_APP_PORT: String(await freePort()),
     DEMO_PLUGIN_PORT: String(await freePort()),
@@ -139,7 +140,7 @@ describe.skipIf(!installed)("the demo stack", () => {
       "Adapters:  fixer=fake sourceControl=fake chat=fake incidentLog=fake runbooks=fake metrics=fake transcriber=fake",
     );
     expect(up.output()).toContain(
-      `Crash:     curl -X POST http://localhost:${cfg.serverPort}/api/demo/trigger-crash`,
+      `Crash:     curl -X POST -H "Authorization: Bearer $(sed -n 's/^HUD_TOKEN=//p' .env)" http://localhost:${cfg.serverPort}/api/demo/trigger-crash`,
     );
     expect(up.output()).toMatch(/^\[server\] adapters: fixer=fake/m);
     expect(readStack(cfg)?.owner.by).toBe("demo:up");
@@ -163,6 +164,7 @@ describe.skipIf(!installed)("the demo stack", () => {
         lastAction: { action: string; ok: boolean; message: string } | null;
         owner: { by: string } | null;
         processes: { name: string; state: string }[];
+        snapshot: { type: string } | null;
       };
     const post = (action: string, body: unknown = {}, headers = { "x-demo-control": "1" }) =>
       fetch(`${base}/api/${action}`, { method: "POST", headers, body: JSON.stringify(body) });
@@ -194,6 +196,18 @@ describe.skipIf(!installed)("the demo stack", () => {
       tunnel: "stopped",
       plugin: "stopped",
       simulator: "stopped",
+    });
+
+    // The panel reads the snapshot and fires the crash through /api, which needs the HUD token.
+    await until("the panel's snapshot", async () =>
+      (await status()).snapshot?.type === "STANDBY" ? true : undefined,
+    );
+    expect((await post("trigger")).status).toBe(202);
+    expect((await settled("trigger")).lastAction).toEqual({
+      action: "trigger",
+      ok: true,
+      message: "12 crashing checkouts sent; Sentry's alert usually arrives in 16–25 s.",
+      at: expect.any(Number),
     });
 
     expect((await post("stop")).status).toBe(202);

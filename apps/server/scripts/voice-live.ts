@@ -2,12 +2,14 @@
 // sends the stt-smoke sentence as a VOICE_TWEAK, and reports what the server heard and did.
 // Usage: pnpm --filter @oncall-hud/server voice:live http://localhost:8787
 import {
+  hudSocketProtocols,
   type IncidentIn,
   parseServerMessage,
   type ServerMessage,
   VOICE_SAMPLE_RATE,
 } from "@oncall-hud/protocol";
 import { WebSocket } from "ws";
+import { ENV_FILE, readEnvValue } from "./env-file";
 import { SPOKEN_INSTRUCTION, spokenPcm } from "./spoken-pcm";
 
 const WAIT_FOR_READY_MS = 180_000;
@@ -18,6 +20,12 @@ if (!serverUrl) {
   console.error("Usage: voice:live <server-url>, e.g. http://localhost:8787");
   process.exit(1);
 }
+// Only HUD_TOKEN is read from .env, so no other credential enters this process.
+const hudToken = process.env.HUD_TOKEN || readEnvValue(ENV_FILE, "HUD_TOKEN");
+if (!hudToken) {
+  console.error("voice:live needs HUD_TOKEN, from the environment or oncall-hud/.env.");
+  process.exit(1);
+}
 const socketUrl = new URL("/ws/hud", serverUrl);
 socketUrl.protocol = socketUrl.protocol === "https:" ? "wss:" : "ws:";
 
@@ -25,7 +33,7 @@ type Update = Extract<ServerMessage, { type: "INCIDENT_UPDATE" }>;
 
 const frames: ServerMessage[] = [];
 let wake: (() => void) | null = null;
-const socket = new WebSocket(socketUrl);
+const socket = new WebSocket(socketUrl, hudSocketProtocols(hudToken));
 socket.on("message", (data) => {
   const parsed = parseServerMessage(JSON.parse(String(data)));
   if (!parsed.ok) {

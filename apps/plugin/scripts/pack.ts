@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
+import { HUD_TOKEN_PATTERN } from "@oncall-hud/protocol";
 import { parseConfig } from "../src/config";
 
 // Builds the plugin for one server and packs it into an .ehpk whose network whitelist is exactly
@@ -48,9 +49,18 @@ const serverUrl = process.env.VITE_SERVER_URL;
 if (serverUrl === undefined || serverUrl === "") {
   fail("set VITE_SERVER_URL to the server the glasses will reach, e.g. https://hud.example.com");
 }
-const { httpBase } = parseConfig(serverUrl);
+const hudToken = process.env.VITE_HUD_TOKEN;
+if (hudToken === undefined || !HUD_TOKEN_PATTERN.test(hudToken)) {
+  fail(
+    "set VITE_HUD_TOKEN to the server's HUD_TOKEN (32 or more letters, digits, - or _); the server refuses the plugin without it",
+  );
+}
+const { httpBase } = parseConfig(serverUrl, hudToken);
 
-run(join(PLUGIN_DIR, "node_modules/.bin/vite"), ["build"], { VITE_SERVER_URL: serverUrl });
+run(join(PLUGIN_DIR, "node_modules/.bin/vite"), ["build"], {
+  VITE_SERVER_URL: serverUrl,
+  VITE_HUD_TOKEN: hudToken,
+});
 
 const built = files(DIST).map((f) => relative(DIST, f));
 if (built.some((f) => f.includes("probe"))) fail(`the build contains the probe page: ${built}`);

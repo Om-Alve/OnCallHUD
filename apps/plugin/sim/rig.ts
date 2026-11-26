@@ -1,7 +1,9 @@
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { createWriteStream, mkdirSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { join, resolve } from "node:path";
+import { bearer } from "@oncall-hud/protocol";
 import { type ExtraRoute, ScriptedHub, type Snapshot } from "./hub";
 
 const PLUGIN_DIR = resolve(import.meta.dirname, "..");
@@ -69,6 +71,10 @@ export interface ServerRigOptions {
 export interface BaseRig {
   /** Where the plugin connects: the scripted hub or the real server. */
   serverUrl: string;
+  /** The HUD token the plugin was built with and the backend requires. */
+  hudToken: string;
+  /** The Authorization header for the backend's /api routes. */
+  apiHeaders: Record<string, string>;
   input(action: InputAction): Promise<void>;
   screenshot(name: string): Promise<string>;
   /** The id of the newest console entry, to pass as `since` later. */
@@ -242,7 +248,11 @@ function parseLine<T>(entry: ConsoleEntry, prefix: string): T | null {
   }
 }
 
-function makeRig(serverUrl: string, relaunchSimulator: () => Promise<void>): BaseRig {
+function makeRig(
+  serverUrl: string,
+  hudToken: string,
+  relaunchSimulator: () => Promise<void>,
+): BaseRig {
   const consoleSince = async (since = -1): Promise<ConsoleEntry[]> => {
     const query = since >= 0 ? `?since_id=${since}` : "";
     const body = (await (await automation(`/api/console${query}`)).json()) as {
@@ -267,6 +277,8 @@ function makeRig(serverUrl: string, relaunchSimulator: () => Promise<void>): Bas
 
   const rig: BaseRig = {
     serverUrl,
+    hudToken,
+    apiHeaders: bearer(hudToken),
     async input(action) {
       await automation("/api/input", {
         method: "POST",
@@ -328,9 +340,15 @@ async function saveConsole(name: string): Promise<void> {
 
 interface Backend {
   url: string;
+  hudToken: string;
   start(processes: Processes): Promise<void>;
   stop(): Promise<void>;
+  /** A last check after the body passed. */
+  verify?(): Promise<void>;
 }
+
+/** A fresh token per run, so a pass shows the plugin presented the one it was built with. */
+const runToken = () => randomBytes(24).toString("hex");
 
 const BUILD_DIR = join(ARTIFACTS_DIR, "build");
 
@@ -372,12 +390,15 @@ async function run<R>(
     if (app === "build") {
       execFileSync(vite, ["build", "--outDir", BUILD_DIR, "--emptyOutDir"], {
         cwd: PLUGIN_DIR,
-        env: { ...process.env, VITE_SERVER_URL: backend.url },
+        env: { ...process.env, VITE_SERVER_URL: backend.url, VITE_HUD_TOKEN: backend.hudToken },
         stdio: "ignore",
       });
       processes.start("vite", vite, ["preview", "--outDir", BUILD_DIR, ...listen], {});
     } else {
-      processes.start("vite", vite, listen, { VITE_SERVER_URL: backend.url });
+      processes.start("vite", vite, listen, {
+        VITE_SERVER_URL: backend.url,
+        VITE_HUD_TOKEN: backend.hudToken,
+      });
     }
     const appUrl = `http://127.0.0.1:${VITE_PORT}${path ?? "/"}`;
     await poll("the Vite server", async () => (await fetch(appUrl)).ok, { timeoutMs: 20000 });
@@ -415,7 +436,8 @@ async function run<R>(
       await launchSimulator();
     };
 
-    await body(makeBody(makeRig(backend.url, relaunch)));
+    await body(makeBody(makeRig(backend.url, backend.hudToken, relaunch)));
+    await backend.verify?.();
     console.log(`${name}: PASS`);
   } catch (error) {
     failed = true;
@@ -438,7 +460,8 @@ export async function runScenario(
   body: (rig: Rig) => Promise<void>,
 ): Promise<void> {
   const port = hubPort();
-  const hub = new ScriptedHub(port, options.snapshot, options.extraRoute);
+  const hudToken = runToken();
+  const hub = new ScriptedHub(port, options.snapshot, hudToken, options.extraRoute);
   const hubUrl = `http://127.0.0.1:${port}`;
   await run(
     name,
@@ -446,11 +469,21 @@ export async function runScenario(
     options.app ?? "dev",
     {
       url: hubUrl,
+      hudToken,
       async start() {
         await assertPortFree(port, "scripted hub");
         await hub.start();
       },
       stop: () => hub.stop(),
+      async verify() {
+        if (hub.refused.length > 0) {
+          throw new Error(`the hub refused requests without the HUD token: ${hub.refused}`);
+        }
+        if (hub.authorized.sockets === 0) throw new Error("no socket presented the HUD token");
+        console.log(
+          `  ok  every request carried the HUD token (${hub.authorized.sockets} sockets, ${hub.authorized.api} /api requests, 0 refused)`,
+        );
+      },
     },
     (base): Rig => ({ ...base, hub, hubUrl }),
     body,
@@ -465,24 +498,27 @@ export async function runServerScenario(
 ): Promise<void> {
   const url = `http://127.0.0.1:${options.port}`;
   const serverDir = resolve(PLUGIN_DIR, "../server");
+  const hudToken = runToken();
   await run(
     name,
     undefined,
     "dev",
     {
       url,
+      hudToken,
       async start(processes) {
         await assertPortFree(options.port, "server");
         processes.start(
           "server",
           join(serverDir, "node_modules/.bin/tsx"),
           ["src/main.ts"],
-          { ...options.env, PORT: String(options.port) },
+          { ...options.env, PORT: String(options.port), HUD_TOKEN: hudToken },
           { cwd: serverDir, inheritEnv: false },
         );
         await poll(
           "the OnCall server",
-          async () => (await fetch(`${url}/api/incidents/active`)).ok,
+          async () =>
+            (await fetch(`${url}/api/incidents/active`, { headers: bearer(hudToken) })).ok,
           { timeoutMs: 20000 },
         );
       },
@@ -498,6 +534,7 @@ export async function runServerScenario(
 export async function runLiveScenario(
   name: string,
   serverUrl: string,
+  hudToken: string,
   body: (rig: BaseRig) => Promise<void>,
 ): Promise<void> {
   await run(
@@ -506,17 +543,27 @@ export async function runLiveScenario(
     "dev",
     {
       url: serverUrl,
+      hudToken,
       async start() {
+        let status = 0;
         try {
           await poll(
             `the server at ${serverUrl}`,
-            async () => (await fetch(`${serverUrl}/api/incidents/active`)).ok,
+            async () => {
+              status = (
+                await fetch(`${serverUrl}/api/incidents/active`, { headers: bearer(hudToken) })
+              ).status;
+              return status === 200 || status === 401;
+            },
             { timeoutMs: 5000 },
           );
         } catch {
           throw new Error(
             `no OnCall server answers at ${serverUrl}; start the live stack first (pnpm demo:up)`,
           );
+        }
+        if (status === 401) {
+          throw new Error(`the server at ${serverUrl} refused HUD_TOKEN from oncall-hud/.env`);
         }
       },
       async stop() {},

@@ -1,3 +1,4 @@
+import { HUD_TOKEN_PATTERN } from "@oncall-hud/protocol";
 import { z } from "zod";
 import { DEFAULT_HANDLES, type Handles } from "./chat-text";
 import type { DeepgramConfig } from "./deepgram";
@@ -61,6 +62,15 @@ const EnvSchema = z.object({
       error: "SENTRY_WEBHOOK_SECRET is required. Copy .env.example to .env and set it.",
     })
     .min(1, "SENTRY_WEBHOOK_SECRET must not be empty."),
+  HUD_TOKEN: z
+    .string({
+      error:
+        "HUD_TOKEN is required: the secret the glasses plugin presents on /ws/hud and /api. Generate one with `openssl rand -hex 32` and set it in .env.",
+    })
+    .regex(
+      HUD_TOKEN_PATTERN,
+      "HUD_TOKEN must be at least 32 letters, digits, - or _. Generate one with `openssl rand -hex 32`.",
+    ),
   FAKE_AGENT_STEP_MS: z.coerce.number().int().nonnegative().default(1500),
   SERVICES: z
     .string()
@@ -95,6 +105,8 @@ const EnvSchema = z.object({
 export interface Config {
   port: number;
   sentryWebhookSecret: string;
+  /** The shared secret the paired plugin presents; required on /ws/hud and every /api route. */
+  hudToken: string;
   fakeAgentStepMs: number;
   services: string[];
   /** JSON file holding the next incident number across restarts. */
@@ -142,6 +154,7 @@ export function loadConfig(env: Env): Config {
   return {
     port: result.data.PORT,
     sentryWebhookSecret: result.data.SENTRY_WEBHOOK_SECRET,
+    hudToken: data.HUD_TOKEN,
     fakeAgentStepMs: result.data.FAKE_AGENT_STEP_MS,
     services: result.data.SERVICES,
     stateFile: data.STATE_FILE,
