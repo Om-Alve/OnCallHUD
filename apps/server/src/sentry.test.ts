@@ -13,6 +13,7 @@ describe("parseSentryEventAlert", () => {
       culprit: "POST /checkout",
       issueUrl: "https://none-w04.sentry.io/issues/7867363950/",
       level: "error",
+      firstSeenAt: Date.UTC(2026, 10, 25, 16, 59, 22, 447),
       stack: [
         { file: `${APP}/src/checkout.ts`, line: 70, function: "firstItemPromotion", inApp: true },
         { file: `${APP}/src/checkout.ts`, line: 76, function: "priceCart", inApp: true },

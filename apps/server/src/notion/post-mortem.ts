@@ -5,7 +5,6 @@ import {
   bullet,
   callout,
   code,
-  dateMention,
   heading2,
   type Inline,
   link,
@@ -47,6 +46,37 @@ function prLabel(diagnosis: Diagnosis): string {
   return `PR #${diagnosis.pullRequest.number}`;
 }
 
+export interface PostMortemDetails {
+  mttrMs: number;
+  /** When Sentry saw the error that raised the alert, if the alert said. */
+  firstSeenAt?: number;
+  /** IANA zone for the timeline's clock times; the server's own zone by default. */
+  timeZone?: string;
+}
+
+function clock(timeZone: string) {
+  const time = new Intl.DateTimeFormat("en-GB", {
+    timeZone,
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hourCycle: "h23",
+  });
+  const date = new Intl.DateTimeFormat("en-GB", {
+    timeZone,
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+  });
+  const zone = new Intl.DateTimeFormat("en-GB", { timeZone, timeZoneName: "short" });
+  return {
+    time: (ms: number) => time.format(ms),
+    date: (ms: number) => date.format(ms),
+    zone: (ms: number) =>
+      zone.formatToParts(ms).find((part) => part.type === "timeZoneName")?.value,
+  };
+}
+
 const ASKED: Record<NonNullable<AppliedTweak["via"]> | "unknown", string> = {
   voice: "asked by voice from Even G2",
   text: "asked in text from Even G2",
@@ -57,14 +87,53 @@ function asked(tweak: AppliedTweak): string {
   return `on-call engineer ${ASKED[tweak.via ?? "unknown"]}: “${tweak.instruction}”`;
 }
 
-function tweakTimeline(incident: IncidentIn<"resolved">): Block[] {
-  return (incident.appliedTweaks ?? []).map((tweak) =>
-    bullet(
-      bold("Tweaked "),
-      dateMention(tweak.appliedAt),
-      ` — ${asked(tweak)}; Claude updated ${prLabel(incident.diagnosis)}.`,
-    ),
+function timeline(
+  incident: IncidentIn<"resolved">,
+  details: PostMortemDetails,
+  mttr: string,
+): Block[] {
+  const { diagnosis, service } = incident;
+  const { time, date, zone } = clock(
+    details.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone,
   );
+  const entry = (at: number, ...parts: Inline[]) => bullet(bold(time(at)), " — ", ...parts);
+  const firstSeenAt = firstSeenBefore(incident, details);
+  const sinceFirstSeen =
+    firstSeenAt === undefined
+      ? ""
+      : `, ${formatDuration(incident.resolvedAt - firstSeenAt)} from the first error`;
+  return [
+    heading2("Timeline"),
+    paragraph(`Times are ${zone(incident.openedAt)} on ${date(incident.openedAt)}.`),
+    ...(firstSeenAt === undefined
+      ? []
+      : [entry(firstSeenAt, `Sentry first saw the error on ${service}.`)]),
+    entry(
+      incident.openedAt,
+      `Sentry alert on ${service} opened ${incident.incidentId} (`,
+      link("issue", incident.sentryIssueUrl),
+      ").",
+    ),
+    ...(incident.appliedTweaks ?? []).map((tweak) =>
+      entry(tweak.appliedAt, `${asked(tweak)}; Claude updated ${prLabel(diagnosis)}.`),
+    ),
+    entry(
+      incident.resolvedAt,
+      `fix approved from Even G2 glasses; ${prLabel(diagnosis)} ${PR_OUTCOME[diagnosis.pullRequest.status]}.`,
+    ),
+    bullet(
+      bold("Time to resolve: "),
+      firstSeenAt === undefined ? mttr : `${mttr} from the alert${sinceFirstSeen}`,
+    ),
+  ];
+}
+
+// A first-seen time after the alert would be clock skew, not information.
+function firstSeenBefore(
+  incident: IncidentIn<"resolved">,
+  { firstSeenAt }: PostMortemDetails,
+): number | undefined {
+  return firstSeenAt !== undefined && firstSeenAt < incident.openedAt ? firstSeenAt : undefined;
 }
 
 function tweakFix(incident: IncidentIn<"resolved">): Block[] {
@@ -127,37 +196,29 @@ function followUps(incident: IncidentIn<"resolved">): Block[] {
 }
 
 /** The post-mortem written into the incident page when the wearer approves the fix. */
-export function postMortemBlocks(incident: IncidentIn<"resolved">, mttrMs: number): Block[] {
+export function postMortemBlocks(
+  incident: IncidentIn<"resolved">,
+  details: PostMortemDetails,
+): Block[] {
   const { diagnosis, service, severity } = incident;
   const pr = diagnosis.pullRequest;
-  const mttr = formatDuration(mttrMs);
+  const mttr = formatDuration(details.mttrMs);
+  const firstSeenAt = firstSeenBefore(incident, details);
+  const resolvedIn =
+    firstSeenAt === undefined
+      ? `Resolved in ${mttr}. `
+      : `Resolved in ${mttr} from the alert, ${formatDuration(incident.resolvedAt - firstSeenAt)} after Sentry first saw the error. `;
   const prOutcome = PR_OUTCOME[pr.status];
   return [
     callout(
       "✅",
       "green_background",
-      bold(`Resolved in ${mttr}. `),
+      bold(resolvedIn),
       `${service} raised a ${severity} Sentry alert. Claude traced it to “${diagnosis.rootCauseOneLiner}” and proposed a fix in `,
       link(prLabel(diagnosis), pr.url),
       ` (${pr.testsPassed}/${pr.testsTotal} tests passing), which the on-call engineer approved from Even G2 glasses.`,
     ),
-    heading2("Timeline"),
-    bullet(
-      bold("Opened "),
-      dateMention(incident.openedAt),
-      " — Sentry alert on ",
-      service,
-      " (",
-      link("issue", incident.sentryIssueUrl),
-      ").",
-    ),
-    ...tweakTimeline(incident),
-    bullet(
-      bold("Resolved "),
-      dateMention(incident.resolvedAt),
-      ` — fix approved from Even G2 glasses; ${prLabel(diagnosis)} ${prOutcome}.`,
-    ),
-    bullet(bold("Time to resolve: "), mttr),
+    ...timeline(incident, details, mttr),
     heading2("Root cause"),
     paragraph(diagnosis.rootCauseOneLiner),
     heading2("Fix"),

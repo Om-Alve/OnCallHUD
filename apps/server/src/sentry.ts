@@ -64,6 +64,8 @@ const EventAlertSchema = z.object({
       level: z.enum(["fatal", "error", "warning", "info", "debug"]),
       url: z.string().regex(PROJECT_FROM_EVENT_URL, "event url does not name a project"),
       web_url: z.string().min(1),
+      // Absent or unparsable leaves the post-mortem without a first-seen time.
+      datetime: z.iso.datetime({ offset: true }).nullish().catch(undefined),
       // Optional so an alert without usable frames still opens an incident.
       exception: ExceptionSchema.nullish().catch(undefined),
     }),
@@ -86,6 +88,7 @@ export function parseSentryEventAlert(body: unknown): ParsedAlert {
       culprit: event.culprit ?? "",
       issueUrl: event.web_url.replace(/events\/[^/]+\/?$/, ""),
       level: event.level,
+      ...(event.datetime ? { firstSeenAt: Date.parse(event.datetime) } : {}),
       ...(stack.length > 0 ? { stack } : {}),
     },
   };

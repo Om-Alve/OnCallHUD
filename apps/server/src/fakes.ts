@@ -7,6 +7,8 @@ import {
   type PullRequest,
   type PullRequestStatus,
 } from "@oncall-hud/protocol";
+import { type Block, plainText } from "./notion/blocks";
+import { postMortemBlocks } from "./notion/post-mortem";
 import type {
   Alert,
   ChatChannel,
@@ -17,6 +19,7 @@ import type {
   NeedsHumanReason,
   OnProgress,
   Ports,
+  PostMortemDetails,
   RunbookMatch,
   Runbooks,
   SourceControl,
@@ -145,7 +148,10 @@ export class FakeChatChannel implements ChatChannel {
 export class FakeIncidentLog implements IncidentLog {
   readonly created: Incident[] = [];
   readonly needsHuman: { incident: Incident; reason: NeedsHumanReason }[] = [];
-  readonly postMortems: { incident: Incident; mttrMs: number }[] = [];
+  readonly postMortems: { incident: Incident; mttrMs: number; blocks: Block[] }[] = [];
+
+  /** With a log, each post-mortem is also printed as the blocks Notion would receive. */
+  constructor(private readonly options: { log?: (message: string) => void } = {}) {}
 
   async createIncident(incident: Incident): Promise<{ pageId: string }> {
     this.created.push(incident);
@@ -159,8 +165,12 @@ export class FakeIncidentLog implements IncidentLog {
     this.needsHuman.push({ incident, reason });
   }
 
-  async writePostMortem(incident: Incident, { mttrMs }: { mttrMs: number }): Promise<void> {
-    this.postMortems.push({ incident, mttrMs });
+  async writePostMortem(incident: Incident, details: PostMortemDetails): Promise<void> {
+    const blocks = incident.phase === "resolved" ? postMortemBlocks(incident, details) : [];
+    this.postMortems.push({ incident, mttrMs: details.mttrMs, blocks });
+    this.options.log?.(
+      `fake incident log: post-mortem for ${incident.incidentId}\n${blocks.map(plainText).join("\n")}`,
+    );
   }
 }
 

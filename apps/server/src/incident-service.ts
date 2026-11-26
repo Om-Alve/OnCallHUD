@@ -327,7 +327,12 @@ export class IncidentService {
       this.postToChat(active, "incidents", text);
       this.postToChat(active, "status", text);
       this.options.ports.incidentLog
-        .writePostMortem(incident, { mttrMs: incident.resolvedAt - incident.openedAt })
+        .writePostMortem(incident, {
+          mttrMs: incident.resolvedAt - incident.openedAt,
+          ...(active.alert.firstSeenAt === undefined
+            ? {}
+            : { firstSeenAt: active.alert.firstSeenAt }),
+        })
         .catch((error) => this.options.log(`Post-mortem failed for ${incident.incidentId}`, error));
     },
     escalated: (incident, active) => {

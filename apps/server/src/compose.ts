@@ -62,7 +62,7 @@ function chat(config: Config, log: Logger): Chosen<ChatChannel[]> {
 }
 
 function incidentLog(config: Config, log: Logger): Chosen<IncidentLog> {
-  if (!config.notion) return { adapter: "fake", port: new FakeIncidentLog() };
+  if (!config.notion) return { adapter: "fake", port: new FakeIncidentLog({ log }) };
   return { adapter: "notion", port: notionAdapters(config.notion, log).incidentLog };
 }
 

@@ -1,5 +1,5 @@
 import type { Incident } from "@oncall-hud/protocol";
-import type { IncidentLog, NeedsHumanReason } from "../ports";
+import type { IncidentLog, NeedsHumanReason, PostMortemDetails } from "../ports";
 import { bold, callout, dateMention, type Inline, link, rich } from "./blocks";
 import type { NotionClient } from "./client";
 import { formatDuration, postMortemBlocks } from "./post-mortem";
@@ -30,6 +30,8 @@ export class NotionIncidentLog implements IncidentLog {
       client: NotionClient;
       databases: () => Promise<Databases>;
       now?: () => number;
+      /** Zone of the post-mortem's clock times; the server's own by default. */
+      timeZone?: string;
     },
   ) {}
 
@@ -76,7 +78,7 @@ export class NotionIncidentLog implements IncidentLog {
     ]);
   }
 
-  async writePostMortem(incident: Incident, { mttrMs }: { mttrMs: number }): Promise<void> {
+  async writePostMortem(incident: Incident, details: PostMortemDetails): Promise<void> {
     if (incident.phase !== "resolved") {
       throw new Error(`${incident.incidentId} is ${incident.phase}, not resolved`);
     }
@@ -87,12 +89,15 @@ export class NotionIncidentLog implements IncidentLog {
       properties: {
         [INCIDENT.status]: property.status("Resolved"),
         [INCIDENT.resolved]: property.date(incident.resolvedAt),
-        [INCIDENT.mttr]: property.text(formatDuration(mttrMs)),
+        [INCIDENT.mttr]: property.text(formatDuration(details.mttrMs)),
         [INCIDENT.pullRequest]: property.url(incident.diagnosis.pullRequest.url),
         [INCIDENT.rootCause]: property.text(incident.diagnosis.rootCauseOneLiner),
       },
     });
-    await client.appendChildren(pageId, postMortemBlocks(incident, mttrMs));
+    await client.appendChildren(
+      pageId,
+      postMortemBlocks(incident, { ...details, timeZone: this.options.timeZone }),
+    );
   }
 
   private now(): number {

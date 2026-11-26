@@ -23,6 +23,8 @@ export interface Alert {
   culprit: string;
   issueUrl: string;
   level: AlertLevel;
+  /** When the event that raised the alert happened: the error's first sighting, or its return after a resolve. */
+  firstSeenAt?: number;
   /** Frames of the crashing exception, innermost (the throwing frame) first. */
   stack?: StackFrame[];
 }
@@ -51,12 +53,17 @@ export interface ChatChannel {
   post(message: ChatPost): Promise<{ threadRef: string }>;
 }
 
+export interface PostMortemDetails {
+  mttrMs: number;
+  firstSeenAt?: number;
+}
+
 export type NeedsHumanReason = "rejected" | "agent_failed";
 
 export interface IncidentLog {
   createIncident(incident: Incident): Promise<{ pageId: string }>;
   markNeedsHuman(incident: Incident, details: { reason: NeedsHumanReason }): Promise<void>;
-  writePostMortem(incident: Incident, details: { mttrMs: number }): Promise<void>;
+  writePostMortem(incident: Incident, details: PostMortemDetails): Promise<void>;
 }
 
 export interface RunbookMatch {

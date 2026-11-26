@@ -91,3 +91,23 @@ export function callout(emoji: string, color: string, ...parts: Inline[]): Block
 export function divider(): Block {
   return { type: "divider", divider: {} };
 }
+
+function plainInline(part: RichText): string {
+  if (part.type === "text") {
+    return part.text.link ? `[${part.text.content}](${part.text.link.url})` : part.text.content;
+  }
+  return "date" in part.mention
+    ? `@date(${part.mention.date.start})`
+    : `@page(${part.mention.page.id})`;
+}
+
+/** One line per block, such as "heading_2: Timeline" or "[x] step", for logs and tests. */
+export function plainText(block: Block): string {
+  const body = (block as Record<string, unknown>)[block.type] as {
+    rich_text?: RichText[];
+    checked?: boolean;
+  };
+  const text = (body.rich_text ?? []).map(plainInline).join("");
+  if (block.type === "to_do") return `${body.checked ? "[x]" : "[ ]"} ${text}`;
+  return `${block.type}: ${text}`;
+}
