@@ -18,6 +18,7 @@
     "sim:probe": "pnpm --filter @oncall-hud/plugin sim:probe",
     "demo:reset": "pnpm --filter @oncall-hud/server demo:reset",
     "demo:tunnel": "pnpm --filter @oncall-hud/server demo:tunnel",
+    "demo:control": "pnpm --filter @oncall-hud/server demo:control",
     "demo:app": "pnpm --filter @oncall-hud/server demo:app"
   },
   "devDependencies": {
