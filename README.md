@@ -40,7 +40,7 @@ This is what the code enforces, with the file that enforces it.
 - Accept merges only the commit the agent tested. The fixer records the SHA it pushed after its last passing test run, and again after each tweak (`headSha` on the pull request, `apps/server/src/fixer/claude-fixer.ts`). Before marking the draft ready, the server checks that the PR's head is still that SHA, and it passes the SHA to GitHub's merge call, so GitHub refuses if the branch moved in between (`apps/server/src/github.ts`). Either refusal returns the incident to ready with "PR changed after tests ran. Review it again." on the lens; nothing is posted as resolved and no post-mortem is written. A push that lands between the check and the merge leaves the PR marked ready for review but unmerged.
 - Reject closes the PR with a note, posts a Slack message that mentions the backup on-call handle (`BACKUP_HANDLE`), and marks the Notion incident as needing a human. The page is a Slack mention; nothing places a call.
 - The alert, stack trace, file contents and commit messages go into the prompt inside tags labelled untrusted, and the system prompt tells the model not to follow instructions in them (`apps/server/src/fixer/prompt.ts`). This is an instruction to the model, not an enforced boundary.
-- The test run is not sandboxed. `npm ci` runs with `--ignore-scripts`, and both install and tests run with an environment stripped to `PATH`, `HOME`, `TMPDIR` and `LANG` plus `CI=1`, so no token or key reaches the code under test (`workspace.ts`, `sandboxEnv`). The tests can still read the file system and use the network.
+- The test run is not sandboxed. `npm ci` runs with `--ignore-scripts`, and both install and tests run with environment variables stripped to `PATH`, `HOME`, `TMPDIR` and `LANG` plus `CI=1`, so no token or key reaches the code under test through its environment (`workspace.ts`, `sandboxEnv`). Files and the network are not isolated: the test process runs as the server's user and can read any file that user can, including `oncall-hud/.env` and other credential files on the host, and it can reach the network. That is acceptable only for a demo repository the operator controls, where every commit the agent tests is one the operator or the agent wrote.
 - Every string the server sends, including the PR diff from the repository the agent wrote to, is mapped to glyphs the lens draws before it is shown (`packages/protocol/src/glass.ts`, `apps/plugin/src/lens-text.ts`). Diff lines keep their indentation, tabs become two spaces, and a glyph the lens cannot draw becomes `?`.
 - Only the paired plugin can drive or read an incident. The server refuses to start without `HUD_TOKEN`. Unless a request presents that token, `/ws/hud` answers the upgrade with 401 before it sends or reads a frame, and every `/api/*` route answers 401; the comparison is constant-time (`apps/server/src/server.ts`). `/webhooks/sentry` keeps its own signature check and `/healthz` stays open. So the public tunnel address that `demo:up` gives Sentry no longer lets anyone accept, undo, reject, tweak, check a runbook step, read the incident or fire the demo crash.
 - How the plugin presents the token: the browser WebSocket API cannot set headers, so the plugin offers it as a second WebSocket subprotocol (`oncall-hud`, `oncall-hud-token.<token>`) and the server answers with `oncall-hud` alone, never echoing the token. HTTP requests carry `Authorization: Bearer <token>`. Neither puts the token in a URL, so it stays out of the request lines the tunnel and proxies log, and no server error message includes it. The trade-off: a subprotocol header is not meant for secrets, and a proxy that logs request headers would record it, where a query parameter would have been simpler but lands in every access log. The token is compiled into the plugin (`VITE_HUD_TOKEN`), so anyone holding the `.ehpk` or the page from the dev server can read it (`packages/protocol/src/hud-auth.ts`, `apps/plugin/src/config.ts`).
@@ -51,21 +51,33 @@ This is what the code enforces, with the file that enforces it.
 
 ## Measured numbers
 
-The live numbers come from the project's runs against real Sentry, Claude, GitHub, Slack, Notion and Deepgram on 2026-11-25 and 2026-11-26. One run log is kept outside version control (`artifacts/live/run1.log`, git-ignored); the other runs, including three `sim:live` runs on 2026-11-26, were read from the console and are not in this repository.
+The live numbers come from runs against real Sentry, Claude, GitHub, Slack, Notion and Deepgram on 2026-11-25 and 2026-11-26. Each row names the runs it came from:
 
-| What | Measured |
-| --- | --- |
-| Crash to Sentry alert at the webhook | about 16 to 25 s, median about 19 s (24.2 s in `run1.log`) |
-| Alert to Draft PR on the lens (agent run) | about 11 to 13 s (11.7 s in `run1.log`) |
-| Crash to cockpit card | about 30 s (35.9 s in `run1.log`). The spec hoped for about 15 s. |
-| Trigger to cockpit card on the simulator lens (`sim:live`, three runs) | 25.0, 27.0 and 32.5 s |
-| Crash to the regressed issue in Sentry's issue list, polled once a second (three runs) | 4.4, 4.9 and 4.4 s; the webhook arrived at 20.8, 13.4 and 14.9 s in the same runs. Times count from the first crash in the demo app's log, read once a second. Polling is not built. |
-| Spoken tweak sent to the changed fix line on the lens (`sim:live`, one run) | 12.4 s |
-| Undo bar to the resolved screen: the 3 s undo window, then the merge, Slack and Notion (`sim:live`, one run) | 7.9 s |
-| Voice tweak, ring release to the updated card, real model | about 12 s |
-| Deepgram transcription of one spoken sentence (`stt:smoke`) | about 1.5 s |
-| Undo window | 3.0 s (`run1.log`: `undo_window` at 69.8 s, `executing` at 72.8 s) |
-| Accept hold, press to `ACCEPT_FIX` at the hub | 2005 to 2009 ms on the simulator (`docs/even-hub-notes.md`, `sim:restore`) |
+- **Final series**: `pnpm sim:live` run from `main` on 2026-11-26, three accept runs and one `--reject` run, driven on the simulator lens. The voice audio in these runs was speech synthesized on the Mac with `say`, not a person at a microphone. Read from the console; not in this repository.
+- **run1.log**: one run on 2026-11-25 whose log is kept outside version control (`artifacts/live/run1.log`, git-ignored).
+- **Earlier console runs**: live runs on 2026-11-25 and 2026-11-26 before the final series, read from the console and not kept.
+
+| What | Measured | Runs |
+| --- | --- | --- |
+| Crash to cockpit on the lens, accept runs | 25.0, 28.0 and 30.0 s (PRs #40, #41, #42) | Final series |
+| Crash to resolved on the lens, accept runs, each with a voice tweak | 52.9, 52.9 and 58.0 s; each PR merged with two commits, the fix and the tweak | Final series |
+| Crash to cockpit, then to escalated, reject run | 27.5 s, then 30.1 s (PR #43, closed) | Final series |
+| Time to resolve from the alert, as Notion recorded it | 38, 37 and 38 s | Final series |
+| Crash to Sentry alert at the webhook | 24.2 s | run1.log |
+| Alert to Draft PR on the lens (agent run) | 11.7 s | run1.log |
+| Crash to cockpit card | 35.9 s | run1.log |
+| Undo window | 3.0 s (`undo_window` at 69.8 s, `executing` at 72.8 s) | run1.log |
+| Crash to Sentry alert at the webhook | about 16 to 25 s, median about 19 s | Earlier console runs |
+| Alert to Draft PR on the lens (agent run) | about 11 to 13 s | Earlier console runs |
+| Crash to cockpit card | about 30 s | Earlier console runs |
+| Trigger to cockpit card on the lens | 25.0, 27.0 and 32.5 s | An earlier `sim:live` series of three runs |
+| Spoken tweak sent to the changed fix line on the lens | 12.4 s | One earlier `sim:live` run |
+| Undo bar to the resolved screen: the 3 s undo window, then the merge, Slack and Notion | 7.9 s | One earlier `sim:live` run |
+| Voice tweak, ring release to the updated card, real model | about 12 s | Earlier console runs |
+| Deepgram transcription of one spoken sentence | about 1.5 s | `stt:smoke` |
+| Accept hold, press to `ACCEPT_FIX` at the hub | 2005 to 2009 ms | Simulator, `sim:restore` (`docs/even-hub-notes.md`) |
+
+The spec hoped for about 15 s from crash to cockpit; most of the gap is Sentry's alert. Polling Sentry's issue list once a second saw the crash 4.4 to 4.9 s after it happened in three samples, 8.5 to 16.4 s before the alert webhook arrived; the project does not poll today.
 
 Not yet measured: Sentry's API rate limit for one request a second, any of these on G2 hardware, Bluetooth latency between phone and glasses, and how long the phone keeps the plugin alive while locked.
 
@@ -214,6 +226,8 @@ VITE_SERVER_URL=https://your-server.example VITE_HUD_TOKEN=<the server's HUD_TOK
 This refuses to run without a valid `VITE_HUD_TOKEN`, builds the plugin with that server URL and token, checks the build holds no probe page and no development logging, writes `apps/plugin/pkg/app.json` with that server's origin as the only network whitelist entry, and runs `evenhub pack` into `apps/plugin/pkg/oncall-hud-0.1.0.ehpk`. Packing needs no Even Hub login. Use `run pack`: `pnpm pack` alone is pnpm's own tarball command. The package has been built and its build checked in the simulator; it has not been installed on a phone.
 
 ## Simulator limits and what was not verified
+
+- The glasses screenshots in `artifacts/sim/` are transparent PNGs with green ink. View them on a black background; on a white one the dim text all but disappears.
 
 - No G2 hardware or R1 ring was used. The simulator reports ring input as temple events, so every gesture here was driven through the simulator's automation API.
 - The microphone delivered all-zero PCM in the automated runs until 2026-11-25 (the built-in microphone of a closed MacBook), so the voice path in the simulator was checked for chunk timing and length, not for speech. With a live microphone the first chunk arrives about 300 ms after the microphone opens, against about 200 ms with a muted one. Speech reaches Deepgram in `stt:smoke` and in `sim:live`, both of which send a sentence synthesized by macOS `say` without the simulator's microphone.
