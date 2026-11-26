@@ -205,7 +205,7 @@ describe("GitHub wiring", () => {
 
   it("refuses to start with half the group, naming the missing variable", () => {
     expect(() => loadConfig({ ...base, GITHUB_REPO: "acme/demo" })).toThrow(
-      "Invalid server config: GITHUB_TOKEN must be set together with GITHUB_REPO.",
+      "GITHUB_TOKEN is required when GITHUB_REPO is set.",
     );
   });
 

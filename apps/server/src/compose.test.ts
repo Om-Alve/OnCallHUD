@@ -68,13 +68,11 @@ describe("Sentry config", () => {
     expect(() =>
       loadConfig({ SENTRY_WEBHOOK_SECRET: "x", SENTRY_ORG: "none-w04", SENTRY_PROJECT: "p" }),
     ).toThrow(
-      "Invalid server config: SENTRY_CLIENT_ID, SENTRY_INSTALLATION_ID must be set together with SENTRY_ORG, SENTRY_PROJECT.",
+      "SENTRY_CLIENT_ID and SENTRY_INSTALLATION_ID are required when SENTRY_ORG and SENTRY_PROJECT are set.",
     );
     expect(() =>
       loadConfig({ SENTRY_WEBHOOK_SECRET: "x", SENTRY_AUTH_TOKEN: "t", SENTRY_ORG: "none-w04" }),
-    ).toThrow(
-      "Invalid server config: SENTRY_PROJECT must be set together with SENTRY_AUTH_TOKEN, SENTRY_ORG.",
-    );
+    ).toThrow("SENTRY_PROJECT is required when SENTRY_AUTH_TOKEN and SENTRY_ORG are set.");
   });
 });
 
@@ -140,6 +138,36 @@ describe("FakeFixer tweaks", () => {
     );
     expect(tweakedFixLine("please return 422 with a clear message for an empty cart")).toBe(
       "Return 422 with a clear message for an em…",
+    );
+  });
+});
+
+describe("credential groups", () => {
+  it("treats blank and whitespace values as unset in every group", () => {
+    const config = loadConfig({
+      SENTRY_WEBHOOK_SECRET: "x",
+      ANTHROPIC_API_KEY: " ",
+      ANTHROPIC_MODEL: "",
+      GITHUB_REPO: "",
+      GITHUB_TOKEN: " ",
+      SENTRY_ORG: "",
+      NOTION_TOKEN: " ",
+      SLACK_BOT_TOKEN: "",
+      DEEPGRAM_MODEL: " ",
+    });
+    expect([config.anthropic, config.github, config.sentry, config.notion, config.slack]).toEqual([
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+    ]);
+    expect(config.voice.deepgram).toBeUndefined();
+  });
+
+  it("lists three missing variables with commas", () => {
+    expect(() => loadConfig({ SENTRY_WEBHOOK_SECRET: "x", SENTRY_CLIENT_ID: "c" })).toThrow(
+      "SENTRY_INSTALLATION_ID, SENTRY_ORG and SENTRY_PROJECT are required when SENTRY_CLIENT_ID is set.",
     );
   });
 });

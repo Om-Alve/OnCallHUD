@@ -6,6 +6,54 @@ import type { NotionConfig } from "./notion";
 import type { SlackConfig } from "./slack";
 import { DEFAULT_STATE_FILE } from "./state";
 
+type Env = Record<string, string | undefined>;
+
+// An empty value counts as unset, so a copied .env.example with blank keys stays fake.
+function trimmed(value: string | undefined): string | undefined {
+  return value?.trim() || undefined;
+}
+
+function unsetIfBlank(value: unknown): unknown {
+  return typeof value === "string" ? trimmed(value) : value;
+}
+
+function listInWords(items: readonly string[]): string {
+  return items.length <= 1
+    ? items.join("")
+    : `${items.slice(0, -1).join(", ")} and ${items.at(-1)}`;
+}
+
+function requiredWhen(missing: readonly string[], set: readonly string[]): Error {
+  const verb = (list: readonly string[]) => (list.length === 1 ? "is" : "are");
+  return new Error(
+    `Invalid server config:\n${listInWords(missing)} ${verb(missing)} required when ${listInWords(set)} ${verb(set)} set.`,
+  );
+}
+
+/**
+ * The one rule for an optional credential group: all of its variables or none of them. Returns
+ * the trimmed values, undefined when none is set, and throws naming what is missing otherwise.
+ */
+function credentialGroup<K extends string>(
+  env: Env,
+  keys: readonly K[],
+): Record<K, string> | undefined {
+  const values = Object.fromEntries(keys.map((key) => [key, trimmed(env[key])])) as Record<
+    K,
+    string | undefined
+  >;
+  const set = keys.filter((key) => values[key] !== undefined);
+  if (set.length === 0) return undefined;
+  const missing = keys.filter((key) => values[key] === undefined);
+  if (missing.length > 0) throw requiredWhen(missing, set);
+  return values as Record<K, string>;
+}
+
+/** A variable that only modifies a group, such as a model override, needs the group present. */
+function onlyWithGroup(env: Env, key: string, group: readonly string[], present: boolean): void {
+  if (trimmed(env[key]) !== undefined && !present) throw requiredWhen(group, [key]);
+}
+
 const EnvSchema = z.object({
   PORT: z.coerce.number().int().nonnegative().default(8787),
   SENTRY_WEBHOOK_SECRET: z
@@ -23,51 +71,26 @@ const EnvSchema = z.object({
         .map((service) => service.trim())
         .filter((service) => service.length > 0),
     ),
-  ANTHROPIC_API_KEY: z.string().optional(),
-  ANTHROPIC_MODEL: z.string().optional(),
-  ANTHROPIC_BASE_URL: z.string().optional(),
+  ANTHROPIC_BASE_URL: z.preprocess(unsetIfBlank, z.string().optional()),
   ANTHROPIC_EFFORT: z.enum(["low", "medium", "high"]).default("low"),
   FIXER_MAX_TURNS: z.coerce.number().int().positive().default(8),
   FIXER_BUDGET_MS: z.coerce.number().int().positive().default(90_000),
-  GITHUB_REPO: z
-    .string()
-    .regex(/^[\w.-]+\/[\w.-]+$/, "GITHUB_REPO must look like owner/name.")
-    .optional(),
-  GITHUB_TOKEN: z.string().optional(),
+  GITHUB_REPO: z.preprocess(
+    unsetIfBlank,
+    z
+      .string()
+      .regex(/^[\w.-]+\/[\w.-]+$/, "GITHUB_REPO must look like owner/name.")
+      .optional(),
+  ),
   ACCEPT_MODE: z.enum(["merge", "ready"]).default("merge"),
-  SENTRY_AUTH_TOKEN: z.string().optional(),
-  SENTRY_CLIENT_ID: z.string().optional(),
-  SENTRY_INSTALLATION_ID: z.string().optional(),
-  SENTRY_ORG: z.string().optional(),
-  SENTRY_PROJECT: z.string().optional(),
   DEMO_APP_URL: z.preprocess(
     (value) => (value === "" ? undefined : value),
     z.url("DEMO_APP_URL must be a URL such as http://localhost:8781.").optional(),
   ),
   DEMO_CRASH_COUNT: z.coerce.number().int().positive().default(12),
   DEMO_CRASH_SPREAD_MS: z.coerce.number().int().nonnegative().default(2000),
-  STATE_FILE: z.preprocess(
-    (value) => (typeof value === "string" ? value.trim() || undefined : value),
-    z.string().default(DEFAULT_STATE_FILE),
-  ),
+  STATE_FILE: z.preprocess(unsetIfBlank, z.string().default(DEFAULT_STATE_FILE)),
 });
-
-/** Returns the group when all of it is set, undefined when none is, and throws on a partial group. */
-function credentialGroup<K extends string>(
-  env: Partial<Record<K, string>>,
-  keys: readonly K[],
-): Record<K, string> | undefined {
-  const missing = keys.filter((key) => !env[key]);
-  if (missing.length === keys.length) return undefined;
-  if (missing.length > 0) {
-    throw new Error(
-      `Invalid server config: ${missing.join(", ")} must be set together with ${keys
-        .filter((key) => env[key])
-        .join(", ")}.`,
-    );
-  }
-  return env as Record<K, string>;
-}
 
 export interface Config {
   port: number;
@@ -107,15 +130,15 @@ export interface SentryConfig {
   project: string;
 }
 
-export function loadConfig(env: Record<string, string | undefined>): Config {
+export function loadConfig(env: Env): Config {
   const result = EnvSchema.safeParse(env);
   if (!result.success) {
     throw new Error(`Invalid server config:\n${z.prettifyError(result.error)}`);
   }
   const data = result.data;
-  const anthropic = credentialGroup(data, ["ANTHROPIC_API_KEY", "ANTHROPIC_MODEL"] as const);
-  const github = credentialGroup(data, ["GITHUB_REPO", "GITHUB_TOKEN"] as const);
-  const sentry = loadSentryConfig(data);
+  const anthropic = credentialGroup(env, ["ANTHROPIC_API_KEY", "ANTHROPIC_MODEL"] as const);
+  const github = credentialGroup(env, ["GITHUB_REPO", "GITHUB_TOKEN"] as const);
+  const sentry = loadSentryConfig(env);
   return {
     port: result.data.PORT,
     sentryWebhookSecret: result.data.SENTRY_WEBHOOK_SECRET,
@@ -136,6 +159,7 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
     }),
     ...(github && {
       github: {
+        // Checked against the owner/name pattern by EnvSchema.
         repo: github.GITHUB_REPO,
         token: github.GITHUB_TOKEN,
         acceptMode: data.ACCEPT_MODE,
@@ -154,23 +178,13 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
   };
 }
 
-type SentryEnvKey =
-  | "SENTRY_AUTH_TOKEN"
-  | "SENTRY_CLIENT_ID"
-  | "SENTRY_INSTALLATION_ID"
-  | "SENTRY_WEBHOOK_SECRET"
-  | "SENTRY_ORG"
-  | "SENTRY_PROJECT";
-
 /**
  * The Sentry API group: SENTRY_ORG and SENTRY_PROJECT with either SENTRY_AUTH_TOKEN or the
  * installation (SENTRY_CLIENT_ID, SENTRY_INSTALLATION_ID and the client secret in
  * SENTRY_WEBHOOK_SECRET), or none of it. demo:reset calls this too.
  */
-export function loadSentryConfig(
-  env: Partial<Record<SentryEnvKey, string>>,
-): SentryConfig | undefined {
-  if (env.SENTRY_AUTH_TOKEN) {
+export function loadSentryConfig(env: Env): SentryConfig | undefined {
+  if (trimmed(env.SENTRY_AUTH_TOKEN) !== undefined) {
     const group = credentialGroup(env, [
       "SENTRY_AUTH_TOKEN",
       "SENTRY_ORG",
@@ -190,15 +204,13 @@ export function loadSentryConfig(
     "SENTRY_PROJECT",
   ] as const);
   if (!group) return undefined;
-  if (!env.SENTRY_WEBHOOK_SECRET) {
-    throw new Error(
-      "Invalid server config: SENTRY_WEBHOOK_SECRET, the integration's client secret, must be set together with SENTRY_CLIENT_ID.",
-    );
-  }
+  // The integration's client secret, which also signs the webhooks, so the server always has it.
+  const clientSecret = trimmed(env.SENTRY_WEBHOOK_SECRET);
+  if (!clientSecret) throw requiredWhen(["SENTRY_WEBHOOK_SECRET"], ["SENTRY_CLIENT_ID"]);
   return {
     auth: {
       clientId: group.SENTRY_CLIENT_ID,
-      clientSecret: env.SENTRY_WEBHOOK_SECRET,
+      clientSecret,
       installationId: group.SENTRY_INSTALLATION_ID,
     },
     org: group.SENTRY_ORG,
@@ -206,70 +218,33 @@ export function loadSentryConfig(
   };
 }
 
-// An empty value counts as unset, so a copied .env.example with blank keys stays fake.
-const optionalVar = z
-  .string()
-  .optional()
-  .transform((value) => value?.trim() || undefined);
-const NotionEnvSchema = z.object({
-  NOTION_TOKEN: optionalVar,
-  NOTION_PARENT_PAGE_ID: optionalVar,
-});
-
 /** The Notion group: both variables or neither. Scripts that need only Notion call this. */
-export function loadNotionConfig(
-  env: Record<string, string | undefined>,
-): NotionConfig | undefined {
-  const { NOTION_TOKEN: token, NOTION_PARENT_PAGE_ID: parentPageId } = NotionEnvSchema.parse(env);
-  if (!token && !parentPageId) return undefined;
-  if (!token) {
-    throw new Error(
-      "Invalid server config:\nNOTION_TOKEN is required when NOTION_PARENT_PAGE_ID is set.",
-    );
-  }
-  if (!parentPageId) {
-    throw new Error(
-      "Invalid server config:\nNOTION_PARENT_PAGE_ID is required when NOTION_TOKEN is set.",
-    );
-  }
-  return { token, parentPageId };
+export function loadNotionConfig(env: Env): NotionConfig | undefined {
+  const group = credentialGroup(env, ["NOTION_TOKEN", "NOTION_PARENT_PAGE_ID"] as const);
+  return group && { token: group.NOTION_TOKEN, parentPageId: group.NOTION_PARENT_PAGE_ID };
 }
 
-const SlackEnvSchema = z.object({
-  SLACK_BOT_TOKEN: optionalVar,
-  SLACK_INCIDENTS_CHANNEL: optionalVar,
-  SLACK_STATUS_CHANNEL: optionalVar,
-});
-
 /** The Slack group: all three variables or none. Scripts that need only Slack call this. */
-export function loadSlackConfig(env: Record<string, string | undefined>): SlackConfig | undefined {
-  const parsed = SlackEnvSchema.parse(env);
-  const {
-    SLACK_BOT_TOKEN: botToken,
-    SLACK_INCIDENTS_CHANNEL: incidentsChannel,
-    SLACK_STATUS_CHANNEL: statusChannel,
-  } = parsed;
-  if (botToken && incidentsChannel && statusChannel) {
-    return { botToken, incidentsChannel, statusChannel };
-  }
-  const names = Object.keys(SlackEnvSchema.shape) as (keyof typeof parsed)[];
-  const set = names.filter((name) => parsed[name] !== undefined);
-  if (set.length === 0) return undefined;
-  const missing = names.filter((name) => parsed[name] === undefined);
-  const verb = (list: string[]) => (list.length === 1 ? "is" : "are");
-  throw new Error(
-    `Invalid server config:\n${missing.join(" and ")} ${verb(missing)} required when ${set.join(" and ")} ${verb(set)} set.`,
+export function loadSlackConfig(env: Env): SlackConfig | undefined {
+  const group = credentialGroup(env, [
+    "SLACK_BOT_TOKEN",
+    "SLACK_INCIDENTS_CHANNEL",
+    "SLACK_STATUS_CHANNEL",
+  ] as const);
+  return (
+    group && {
+      botToken: group.SLACK_BOT_TOKEN,
+      incidentsChannel: group.SLACK_INCIDENTS_CHANNEL,
+      statusChannel: group.SLACK_STATUS_CHANNEL,
+    }
   );
 }
 
-const HandlesEnvSchema = z.object({ ONCALL_HANDLE: optionalVar, BACKUP_HANDLE: optionalVar });
-
 /** The names chat messages use; each falls back to the spec's demo handle when unset. */
-export function loadHandles(env: Record<string, string | undefined>): Handles {
-  const { ONCALL_HANDLE, BACKUP_HANDLE } = HandlesEnvSchema.parse(env);
+export function loadHandles(env: Env): Handles {
   return {
-    onCall: ONCALL_HANDLE ?? DEFAULT_HANDLES.onCall,
-    backup: BACKUP_HANDLE ?? DEFAULT_HANDLES.backup,
+    onCall: trimmed(env.ONCALL_HANDLE) ?? DEFAULT_HANDLES.onCall,
+    backup: trimmed(env.BACKUP_HANDLE) ?? DEFAULT_HANDLES.backup,
   };
 }
 
@@ -279,20 +254,15 @@ export interface VoiceConfig {
   fakeTranscript: string;
 }
 
-const VoiceEnvSchema = z.object({ DEEPGRAM_API_KEY: optionalVar, DEEPGRAM_MODEL: optionalVar });
-
 /** The Deepgram group is DEEPGRAM_API_KEY alone; DEEPGRAM_MODEL only overrides the model. */
-export function loadVoiceConfig(env: Record<string, string | undefined>): VoiceConfig {
-  const { DEEPGRAM_API_KEY: apiKey, DEEPGRAM_MODEL: model } = VoiceEnvSchema.parse(env);
-  if (model && !apiKey) {
-    throw new Error(
-      "Invalid server config:\nDEEPGRAM_API_KEY is required when DEEPGRAM_MODEL is set.",
-    );
-  }
+export function loadVoiceConfig(env: Env): VoiceConfig {
+  const group = credentialGroup(env, ["DEEPGRAM_API_KEY"] as const);
+  onlyWithGroup(env, "DEEPGRAM_MODEL", ["DEEPGRAM_API_KEY"], group !== undefined);
+  const model = trimmed(env.DEEPGRAM_MODEL);
   // FAKE_TRANSCRIPT is read raw: set to "" it is meaningful, not unset.
   const fakeTranscript = env.FAKE_TRANSCRIPT ?? DEFAULT_FAKE_TRANSCRIPT;
   return {
-    ...(apiKey ? { deepgram: { apiKey, model: model ?? "nova-3" } } : {}),
+    ...(group ? { deepgram: { apiKey: group.DEEPGRAM_API_KEY, model: model ?? "nova-3" } } : {}),
     fakeTranscript,
   };
 }

@@ -282,8 +282,6 @@ describe("Claude fixer wiring", () => {
   it("refuses to start with half the anthropic group, naming the missing variable", () => {
     expect(() =>
       loadConfig({ SENTRY_WEBHOOK_SECRET: "x", ANTHROPIC_MODEL: "claude-opus-5-5" }),
-    ).toThrow(
-      "Invalid server config: ANTHROPIC_API_KEY must be set together with ANTHROPIC_MODEL.",
-    );
+    ).toThrow("ANTHROPIC_API_KEY is required when ANTHROPIC_MODEL is set.");
   });
 });
