@@ -1,4 +1,4 @@
-import type { Diagnosis, IncidentIn, PullRequestStatus } from "@oncall-hud/protocol";
+import type { AppliedTweak, Diagnosis, IncidentIn, PullRequestStatus } from "@oncall-hud/protocol";
 import {
   type Block,
   bold,
@@ -45,6 +45,32 @@ function listInWords(items: string[]): string {
 
 function prLabel(diagnosis: Diagnosis): string {
   return `PR #${diagnosis.pullRequest.number}`;
+}
+
+const ASKED: Record<NonNullable<AppliedTweak["via"]> | "unknown", string> = {
+  voice: "asked by voice from Even G2",
+  text: "asked in text from Even G2",
+  unknown: "asked from Even G2",
+};
+
+function asked(tweak: AppliedTweak): string {
+  return `on-call engineer ${ASKED[tweak.via ?? "unknown"]}: “${tweak.instruction}”`;
+}
+
+function tweakTimeline(incident: IncidentIn<"resolved">): Block[] {
+  return (incident.appliedTweaks ?? []).map((tweak) =>
+    bullet(
+      bold("Tweaked "),
+      dateMention(tweak.appliedAt),
+      ` — ${asked(tweak)}; Claude updated ${prLabel(incident.diagnosis)}.`,
+    ),
+  );
+}
+
+function tweakFix(incident: IncidentIn<"resolved">): Block[] {
+  return (incident.appliedTweaks ?? []).map((tweak) =>
+    bullet(`Revised after the ${asked(tweak)}.`),
+  );
 }
 
 function runbookSection(diagnosis: Diagnosis): Block[] {
@@ -125,6 +151,7 @@ export function postMortemBlocks(incident: IncidentIn<"resolved">, mttrMs: numbe
       link("issue", incident.sentryIssueUrl),
       ").",
     ),
+    ...tweakTimeline(incident),
     bullet(
       bold("Resolved "),
       dateMention(incident.resolvedAt),
@@ -135,6 +162,7 @@ export function postMortemBlocks(incident: IncidentIn<"resolved">, mttrMs: numbe
     paragraph(diagnosis.rootCauseOneLiner),
     heading2("Fix"),
     paragraph(diagnosis.proposedFixOneLiner),
+    ...tweakFix(incident),
     bullet(
       "Pull request: ",
       link(prLabel(diagnosis), pr.url),

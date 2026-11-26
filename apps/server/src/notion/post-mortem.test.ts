@@ -94,6 +94,32 @@ describe("postMortemBlocks", () => {
     ]);
   });
 
+  it("lists each applied tweak in the timeline and the fix section", () => {
+    const tweaked: IncidentIn<"resolved"> = {
+      ...INCIDENT,
+      appliedTweaks: [
+        {
+          instruction: "Also log a warning to Sentry before returning 400",
+          via: "voice",
+          appliedAt: OPENED + 40_000,
+        },
+        { instruction: "Return 422 instead", via: "text", appliedAt: OPENED + 70_000 },
+      ],
+    };
+    const lines = postMortemBlocks(tweaked, RESOLVED - OPENED).map(line);
+    expect(lines.slice(2, 6)).toEqual([
+      "bulleted_list_item: Opened @date(2026-11-28T19:14:03.000Z) — Sentry alert on checkout-api ([issue](https://sentry.io/organizations/acme/issues/6012345678/)).",
+      "bulleted_list_item: Tweaked @date(2026-11-28T19:14:43.000Z) — on-call engineer asked by voice from Even G2: “Also log a warning to Sentry before returning 400”; Claude updated PR #412.",
+      "bulleted_list_item: Tweaked @date(2026-11-28T19:15:13.000Z) — on-call engineer asked in text from Even G2: “Return 422 instead”; Claude updated PR #412.",
+      "bulleted_list_item: Resolved @date(2026-11-28T19:15:45.000Z) — fix approved from Even G2 glasses; PR #412 merged.",
+    ]);
+    expect(lines.slice(10, 13)).toEqual([
+      "paragraph: Guard empty cart -> return 400",
+      "bulleted_list_item: Revised after the on-call engineer asked by voice from Even G2: “Also log a warning to Sentry before returning 400”.",
+      "bulleted_list_item: Revised after the on-call engineer asked in text from Even G2: “Return 422 instead”.",
+    ]);
+  });
+
   it("names a fake runbook in bold and asks for a runbook when none matched", () => {
     const withFakeRunbook: IncidentIn<"resolved"> = {
       ...INCIDENT,

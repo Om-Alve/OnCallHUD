@@ -37,6 +37,18 @@ export const DiagnosisSchema = z.object({
 });
 export type Diagnosis = z.infer<typeof DiagnosisSchema>;
 
+export const TweakSourceSchema = z.enum(["voice", "text"]);
+export type TweakSource = z.infer<typeof TweakSourceSchema>;
+
+/** A revision Claude made to the fix at the wearer's request. */
+export const AppliedTweakSchema = z.strictObject({
+  instruction: z.string().min(1),
+  /** Absent when the request did not say how it was made. */
+  via: TweakSourceSchema.optional(),
+  appliedAt: z.number(),
+});
+export type AppliedTweak = z.infer<typeof AppliedTweakSchema>;
+
 const commonShape = {
   incidentId: z.string().min(1),
   service: z.string().min(1),
@@ -47,6 +59,13 @@ const commonShape = {
   notionIncidentPageId: z.string().optional(),
 };
 
+// Every phase that holds a diagnosis also carries the tweaks applied to it so far.
+const diagnosedShape = {
+  ...commonShape,
+  diagnosis: DiagnosisSchema,
+  appliedTweaks: z.array(AppliedTweakSchema).optional(),
+};
+
 // Strict objects reject fields that belong to another phase, e.g. a triaging incident with a diagnosis.
 export const IncidentSchema = z.discriminatedUnion("phase", [
   z.strictObject({
@@ -55,38 +74,33 @@ export const IncidentSchema = z.discriminatedUnion("phase", [
     steps: z.array(ProgressStepSchema),
   }),
   z.strictObject({
-    ...commonShape,
+    ...diagnosedShape,
     phase: z.literal("ready"),
-    diagnosis: DiagnosisSchema,
     notice: z.string().optional(),
   }),
   z.strictObject({
-    ...commonShape,
+    ...diagnosedShape,
     phase: z.literal("tweaking"),
-    diagnosis: DiagnosisSchema,
     instruction: z.string().min(1),
+    via: TweakSourceSchema.optional(),
   }),
   z.strictObject({
-    ...commonShape,
+    ...diagnosedShape,
     phase: z.literal("undo_window"),
-    diagnosis: DiagnosisSchema,
     undoDeadline: z.number(),
   }),
   z.strictObject({
-    ...commonShape,
+    ...diagnosedShape,
     phase: z.literal("executing"),
-    diagnosis: DiagnosisSchema,
   }),
   z.strictObject({
-    ...commonShape,
+    ...diagnosedShape,
     phase: z.literal("resolved"),
-    diagnosis: DiagnosisSchema,
     resolvedAt: z.number(),
   }),
   z.strictObject({
-    ...commonShape,
+    ...diagnosedShape,
     phase: z.literal("escalated"),
-    diagnosis: DiagnosisSchema,
     escalatedAt: z.number(),
   }),
   z.strictObject({

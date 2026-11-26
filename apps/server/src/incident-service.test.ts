@@ -199,6 +199,22 @@ describe("IncidentService", () => {
     });
   });
 
+  it("hands the post-mortem every tweak applied before the merge", async () => {
+    const { service, ports, clock } = await openReady();
+    clock.advance(5000);
+    service.command({ type: "TWEAK_TEXT", incidentId: "INC-204", instruction: "Return 422" });
+    await flush();
+    service.command({ type: "ACCEPT_FIX", incidentId: "INC-204" });
+    clock.advance(3000);
+    await flush();
+    expect(ports.incidentLog.postMortems.map((p) => p.incident)).toMatchObject([
+      {
+        phase: "resolved",
+        appliedTweaks: [{ instruction: "Return 422", via: "text", appliedAt: OPENED_AT + 5000 }],
+      },
+    ]);
+  });
+
   it("returns to ready with a notice and posts nothing when the merge fails", async () => {
     const { service, ports, clock } = setup({
       stepMs: 0,

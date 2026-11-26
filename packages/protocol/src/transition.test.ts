@@ -51,7 +51,13 @@ const samples: { [P in Phase]: IncidentIn<P> } = {
     steps: [{ id: "trace", label: "Pulled stack trace", status: "running" }],
   },
   ready: { ...common, phase: "ready", diagnosis, notice: "Merge failed: branch protected" },
-  tweaking: { ...common, phase: "tweaking", diagnosis, instruction: "Also log a warning" },
+  tweaking: {
+    ...common,
+    phase: "tweaking",
+    diagnosis,
+    instruction: "Also log a warning",
+    via: "voice",
+  },
   undo_window: { ...common, phase: "undo_window", diagnosis, undoDeadline: 1_764_000_060_000 },
   executing: { ...common, phase: "executing", diagnosis },
   resolved: { ...common, phase: "resolved", diagnosis, resolvedAt: 1_764_000_090_000 },
@@ -63,7 +69,8 @@ const events: { [T in IncidentEventType]: IncidentEventOf<T> } = {
   progress: { type: "progress", step: { id: "fix", label: "Drafting fix", status: "running" } },
   diagnosed: { type: "diagnosed", diagnosis: tweakedDiagnosis },
   agent_failed: { type: "agent_failed", reason: "No stack trace" },
-  tweak_requested: { type: "tweak_requested", instruction: "Also log a warning" },
+  tweak_requested: { type: "tweak_requested", instruction: "Also log a warning", via: "voice" },
+  tweak_applied: { type: "tweak_applied", diagnosis: tweakedDiagnosis, at: 1_764_000_040_000 },
   tweak_failed: { type: "tweak_failed", reason: "Tests failed after tweak" },
   accept: { type: "accept", at: 1_764_000_050_000 },
   undo: { type: "undo" },
@@ -82,7 +89,7 @@ const events: { [T in IncidentEventType]: IncidentEventOf<T> } = {
 const legal: Record<Phase, IncidentEventType[]> = {
   triaging: ["progress", "diagnosed", "agent_failed", "annotated"],
   ready: ["tweak_requested", "accept", "reject", "runbook_step_checked", "annotated"],
-  tweaking: ["diagnosed", "tweak_failed", "annotated"],
+  tweaking: ["tweak_applied", "tweak_failed", "annotated"],
   undo_window: ["undo", "undo_window_elapsed", "annotated"],
   executing: ["executed", "execute_failed", "annotated"],
   resolved: [],
@@ -160,14 +167,64 @@ describe("transition: legal events", () => {
   it("ready + tweak_requested moves to tweaking and drops the notice", () => {
     expect(transition(frozen(samples.ready), events.tweak_requested)).toEqual({
       ok: true,
-      incident: { ...common, phase: "tweaking", diagnosis, instruction: "Also log a warning" },
+      incident: {
+        ...common,
+        phase: "tweaking",
+        diagnosis,
+        instruction: "Also log a warning",
+        via: "voice",
+      },
     });
   });
 
-  it("tweaking + diagnosed moves to ready with the revised diagnosis", () => {
-    expect(transition(frozen(samples.tweaking), events.diagnosed)).toEqual({
+  it("tweaking + tweak_applied moves to ready with the revised diagnosis and records the tweak", () => {
+    expect(transition(frozen(samples.tweaking), events.tweak_applied)).toEqual({
       ok: true,
-      incident: { ...common, phase: "ready", diagnosis: tweakedDiagnosis },
+      incident: {
+        ...common,
+        phase: "ready",
+        diagnosis: tweakedDiagnosis,
+        appliedTweaks: [
+          { instruction: "Also log a warning", via: "voice", appliedAt: 1_764_000_040_000 },
+        ],
+      },
+    });
+  });
+
+  it("a second tweak_applied appends to the earlier tweaks", () => {
+    const tweaking = frozen<Incident>({
+      ...common,
+      phase: "tweaking",
+      diagnosis: tweakedDiagnosis,
+      instruction: "Return 422 instead",
+      via: "text",
+      appliedTweaks: [{ instruction: "Also log a warning", via: "voice", appliedAt: 1 }],
+    });
+    const result = transition(tweaking, { type: "tweak_applied", diagnosis, at: 2 });
+    expect(
+      result.ok && "appliedTweaks" in result.incident && result.incident.appliedTweaks,
+    ).toEqual([
+      { instruction: "Also log a warning", via: "voice", appliedAt: 1 },
+      { instruction: "Return 422 instead", via: "text", appliedAt: 2 },
+    ]);
+  });
+
+  it("carries the applied tweaks through accept, the undo window and the merge", () => {
+    const appliedTweaks = [
+      { instruction: "Also log a warning", via: "voice" as const, appliedAt: 1 },
+    ];
+    let incident: Incident = frozen<Incident>({ ...samples.ready, appliedTweaks });
+    for (const event of [events.accept, events.undo_window_elapsed, events.executed]) {
+      const result = transition(incident, event);
+      if (!result.ok) throw new Error(result.error.event);
+      incident = result.incident;
+    }
+    expect(incident).toEqual({
+      ...common,
+      phase: "resolved",
+      resolvedAt: 1_764_000_070_000,
+      diagnosis: { ...diagnosis, pullRequest: { ...diagnosis.pullRequest, status: "MERGED" } },
+      appliedTweaks: [{ instruction: "Also log a warning", via: "voice", appliedAt: 1 }],
     });
   });
 
@@ -361,7 +418,7 @@ describe("transition: illegal events", () => {
   );
 
   it("covers every phase and event pair outside the legal list", () => {
-    expect(illegalPairs).toHaveLength(8 * 13 - 18);
+    expect(illegalPairs).toHaveLength(8 * 14 - 18);
   });
 
   it.each(illegalPairs)("%s rejects %s and leaves the incident unchanged", (phase, type) => {

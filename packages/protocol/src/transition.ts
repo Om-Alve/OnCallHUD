@@ -5,6 +5,7 @@ import type {
   Phase,
   ProgressStep,
   PullRequestStatus,
+  TweakSource,
 } from "./incident";
 
 export const HOLD_TO_ACCEPT_MS = 2000;
@@ -14,7 +15,8 @@ export type IncidentEvent =
   | { type: "progress"; step: ProgressStep }
   | { type: "diagnosed"; diagnosis: Diagnosis }
   | { type: "agent_failed"; reason: string }
-  | { type: "tweak_requested"; instruction: string }
+  | { type: "tweak_requested"; instruction: string; via: TweakSource }
+  | { type: "tweak_applied"; diagnosis: Diagnosis; at: number }
   | { type: "tweak_failed"; reason: string }
   | { type: "accept"; at: number }
   | { type: "undo" }
@@ -66,11 +68,20 @@ function common(incident: Incident) {
   };
 }
 
-function toReady(incident: WithDiagnosis, notice?: string): Incident {
+/** The common fields, the diagnosis and the applied tweaks, which every diagnosed phase carries on. */
+function diagnosed(incident: WithDiagnosis, diagnosis: Diagnosis = incident.diagnosis) {
+  const { appliedTweaks } = incident;
   return {
     ...common(incident),
+    diagnosis,
+    ...(appliedTweaks === undefined ? {} : { appliedTweaks }),
+  };
+}
+
+function toReady(incident: WithDiagnosis, notice?: string): Incident {
+  return {
+    ...diagnosed(incident),
     phase: "ready",
-    diagnosis: incident.diagnosis,
     ...(notice === undefined ? {} : { notice }),
   };
 }
@@ -106,22 +117,20 @@ const table: { [P in Phase]: Handlers<P> } = {
   },
   ready: {
     annotated,
-    tweak_requested: (incident, { instruction }) => ({
-      ...common(incident),
+    tweak_requested: (incident, { instruction, via }) => ({
+      ...diagnosed(incident),
       phase: "tweaking",
-      diagnosis: incident.diagnosis,
       instruction,
+      via,
     }),
     accept: (incident, { at }) => ({
-      ...common(incident),
+      ...diagnosed(incident),
       phase: "undo_window",
-      diagnosis: incident.diagnosis,
       undoDeadline: at + UNDO_WINDOW_MS,
     }),
     reject: (incident, { at }) => ({
-      ...common(incident),
+      ...diagnosed(incident, withPullRequestStatus(incident.diagnosis, "CLOSED")),
       phase: "escalated",
-      diagnosis: withPullRequestStatus(incident.diagnosis, "CLOSED"),
       escalatedAt: at,
     }),
     runbook_step_checked: (incident, { stepIndex, checked }) => {
@@ -138,24 +147,27 @@ const table: { [P in Phase]: Handlers<P> } = {
   },
   tweaking: {
     annotated,
-    diagnosed: (incident, { diagnosis }) => ({ ...common(incident), phase: "ready", diagnosis }),
+    tweak_applied: (incident, { diagnosis, at }) => {
+      const { instruction, via } = incident;
+      const tweak = { instruction, ...(via === undefined ? {} : { via }), appliedAt: at };
+      return {
+        ...diagnosed(incident, diagnosis),
+        phase: "ready",
+        appliedTweaks: [...(incident.appliedTweaks ?? []), tweak],
+      };
+    },
     tweak_failed: (incident, { reason }) => toReady(incident, reason),
   },
   undo_window: {
     annotated,
     undo: (incident) => toReady(incident),
-    undo_window_elapsed: (incident) => ({
-      ...common(incident),
-      phase: "executing",
-      diagnosis: incident.diagnosis,
-    }),
+    undo_window_elapsed: (incident) => ({ ...diagnosed(incident), phase: "executing" }),
   },
   executing: {
     annotated,
     executed: (incident, { at, pullRequestStatus }) => ({
-      ...common(incident),
+      ...diagnosed(incident, withPullRequestStatus(incident.diagnosis, pullRequestStatus)),
       phase: "resolved",
-      diagnosis: withPullRequestStatus(incident.diagnosis, pullRequestStatus),
       resolvedAt: at,
     }),
     execute_failed: (incident, { reason }) => toReady(incident, reason),

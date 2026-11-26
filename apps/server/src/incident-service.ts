@@ -78,7 +78,7 @@ function toEvent(command: Command, at: number): IncidentEvent {
     case "REJECT_FIX":
       return { type: "reject", at };
     case "TWEAK_TEXT":
-      return { type: "tweak_requested", instruction: command.instruction };
+      return { type: "tweak_requested", instruction: command.instruction, via: "text" };
     case "RUNBOOK_STEP_CHECK":
       return {
         type: "runbook_step_checked",
@@ -204,7 +204,7 @@ export class IncidentService {
         message: `${command.incidentId} moved on while the tweak was transcribed`,
       };
     }
-    this.dispatch(active, { type: "tweak_requested", instruction: transcript });
+    this.dispatch(active, { type: "tweak_requested", instruction: transcript, via: "voice" });
     return { ok: true };
   }
 
@@ -293,7 +293,8 @@ export class IncidentService {
         .tweak(incident, incident.instruction, () => {})
         .then(
           (diagnosis) => {
-            if (!this.dispatch(active, { type: "diagnosed", diagnosis })) return;
+            const applied = { type: "tweak_applied", diagnosis, at: this.options.now() } as const;
+            if (!this.dispatch(active, applied)) return;
             const text = tweakedText(incident.instruction, diagnosis, this.options.handles);
             this.postToChat(active, "incidents", text);
           },
