@@ -22,6 +22,7 @@ const diagnosis: Diagnosis = {
     testsPassed: 18,
     testsTotal: 18,
     status: "DRAFT",
+    headSha: "4f6c2a1e9b0d3c5a7e8f9a0b1c2d3e4f5a6b7c8d",
   },
   matchedRunbook: {
     title: "Null Cart Guard",
@@ -41,6 +42,7 @@ const tweakedDiagnosis: Diagnosis = {
     testsPassed: 19,
     testsTotal: 19,
     status: "DRAFT",
+    headSha: "9d0e1f2a3b4c5d6e7f8091a2b3c4d5e6f7a8b9c0",
   },
 };
 
@@ -273,6 +275,7 @@ describe("transition: legal events", () => {
             testsPassed: 18,
             testsTotal: 18,
             status: "MERGED",
+            headSha: "4f6c2a1e9b0d3c5a7e8f9a0b1c2d3e4f5a6b7c8d",
           },
           matchedRunbook: {
             title: "Null Cart Guard",
@@ -309,6 +312,7 @@ describe("transition: legal events", () => {
             testsPassed: 18,
             testsTotal: 18,
             status: "CLOSED",
+            headSha: "4f6c2a1e9b0d3c5a7e8f9a0b1c2d3e4f5a6b7c8d",
           },
           matchedRunbook: {
             title: "Null Cart Guard",

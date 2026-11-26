@@ -11,21 +11,22 @@ import {
 } from "@oncall-hud/protocol";
 import { type Block, plainText } from "./notion/blocks";
 import { postMortemBlocks } from "./notion/post-mortem";
-import type {
-  Alert,
-  ChatChannel,
-  ChatPost,
-  Fixer,
-  IncidentLog,
-  Metrics,
-  NeedsHumanReason,
-  OnProgress,
-  Ports,
-  PostMortemDetails,
-  RunbookMatch,
-  Runbooks,
-  SourceControl,
-  Transcriber,
+import {
+  type Alert,
+  type ChatChannel,
+  type ChatPost,
+  type Fixer,
+  HeadMovedError,
+  type IncidentLog,
+  type Metrics,
+  type NeedsHumanReason,
+  type OnProgress,
+  type Ports,
+  type PostMortemDetails,
+  type RunbookMatch,
+  type Runbooks,
+  type SourceControl,
+  type Transcriber,
 } from "./ports";
 
 const FAKE_RUNBOOK: RunbookMatch = {
@@ -48,6 +49,7 @@ export const FAKE_DIAGNOSIS: Diagnosis = {
     testsPassed: 18,
     testsTotal: 18,
     status: "DRAFT",
+    headSha: "4f6c2a1e9b0d3c5a7e8f9a0b1c2d3e4f5a6b7c8d",
     detail: {
       title: "Guard the empty cart and return 400",
       files: [
@@ -74,6 +76,9 @@ export const FAKE_DIAGNOSIS: Diagnosis = {
   },
   matchedRunbook: { ...FAKE_RUNBOOK, checkedSteps: [] },
 };
+
+/** The fake PR's head after a revision. */
+export const FAKE_TWEAKED_HEAD = "9d0e1f2a3b4c5d6e7f8091a2b3c4d5e6f7a8b9c0";
 
 const FAKE_STEPS: Omit<ProgressStep, "status">[] = [
   { id: "trace", label: "Pulled stack trace (checkout.ts:84)" },
@@ -116,6 +121,7 @@ export class FakeFixer implements Fixer {
         ...FAKE_DIAGNOSIS.pullRequest,
         testsPassed: 19,
         testsTotal: 19,
+        headSha: FAKE_TWEAKED_HEAD,
         detail: tweakedDetail(instruction),
       },
     };
@@ -169,17 +175,27 @@ export class FakeTranscriber implements Transcriber {
 
 export class FakeSourceControl implements SourceControl {
   readonly mergeCalls: PullRequest[] = [];
-  readonly closeCalls: { pullRequest: PullRequest; note: string }[] = [];
+  readonly closeCalls: { pullRequest: Pick<PullRequest, "number">; note: string }[] = [];
+  /** Set by pushOutsideAgent: the branch head the agent did not push. */
+  private movedHead: string | undefined;
 
   constructor(private readonly options: { mergeFailsWith?: Error } = {}) {}
+
+  /** Simulates someone pushing a commit to the PR branch after the agent's tests ran. */
+  pushOutsideAgent(sha: string): void {
+    this.movedHead = sha;
+  }
 
   async mergePullRequest(pullRequest: PullRequest): Promise<PullRequestStatus> {
     this.mergeCalls.push(pullRequest);
     if (this.options.mergeFailsWith) throw this.options.mergeFailsWith;
+    if (this.movedHead !== undefined && this.movedHead !== pullRequest.headSha) {
+      throw new HeadMovedError(pullRequest.headSha, this.movedHead);
+    }
     return "MERGED";
   }
 
-  async closePullRequest(pullRequest: PullRequest, note: string): Promise<void> {
+  async closePullRequest(pullRequest: Pick<PullRequest, "number">, note: string): Promise<void> {
     this.closeCalls.push({ pullRequest, note });
   }
 }

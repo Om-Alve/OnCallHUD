@@ -39,6 +39,8 @@ export const PullRequestSchema = z.object({
   testsPassed: z.number().int().nonnegative(),
   testsTotal: z.number().int().nonnegative(),
   status: PullRequestStatusSchema,
+  /** The commit the agent ran the tests on and pushed; accept merges only this commit. */
+  headSha: z.string().regex(/^[0-9a-f]{40}$/),
   detail: PullRequestDetailSchema.optional(),
 });
 export type PullRequest = z.infer<typeof PullRequestSchema>;

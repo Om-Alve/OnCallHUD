@@ -17,7 +17,13 @@ import {
   triageText,
   tweakedText,
 } from "./chat-text";
-import type { Alert, ChatAudience, NeedsHumanReason, Ports } from "./ports";
+import {
+  type Alert,
+  type ChatAudience,
+  HeadMovedError,
+  type NeedsHumanReason,
+  type Ports,
+} from "./ports";
 import { NOT_ACTIVE, refusal } from "./refusals";
 import type { StateStore } from "./state";
 
@@ -320,11 +326,18 @@ export class IncidentService {
       this.options.ports.sourceControl.mergePullRequest(incident.diagnosis.pullRequest).then(
         (pullRequestStatus) =>
           this.dispatch(active, { type: "executed", at: this.options.now(), pullRequestStatus }),
-        (error) =>
+        (error) => {
+          if (error instanceof HeadMovedError) {
+            this.options.log(
+              `Merge refused for ${incident.incidentId}: head ${error.actual ?? "unknown"} is not the tested ${error.expected}`,
+            );
+          }
           this.dispatch(active, {
             type: "execute_failed",
-            reason: `Merge failed: ${oneLine(error)}`,
-          }),
+            reason:
+              error instanceof HeadMovedError ? error.message : `Merge failed: ${oneLine(error)}`,
+          });
+        },
       );
     },
     resolved: (incident, active) => {

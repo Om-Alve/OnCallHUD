@@ -17,6 +17,7 @@ export const DIAGNOSIS: Diagnosis = {
     testsPassed: 18,
     testsTotal: 18,
     status: "DRAFT",
+    headSha: "4f6c2a1e9b0d3c5a7e8f9a0b1c2d3e4f5a6b7c8d",
   },
   matchedRunbook: {
     title: "Null Cart Guard",

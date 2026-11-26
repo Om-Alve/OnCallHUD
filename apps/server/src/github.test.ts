@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { buildPorts } from "./compose";
 import { loadConfig } from "./config";
 import { type AcceptMode, GitHubSourceControl, type HttpFetch } from "./github";
+import { HeadMovedError } from "./ports";
 
 const PR: PullRequest = {
   number: 7,
@@ -11,6 +12,7 @@ const PR: PullRequest = {
   testsPassed: 17,
   testsTotal: 17,
   status: "DRAFT",
+  headSha: "4f6c2a1e9b0d3c5a7e8f9a0b1c2d3e4f5a6b7c8d",
 };
 
 function pull(overrides: Record<string, unknown> = {}) {
@@ -21,7 +23,7 @@ function pull(overrides: Record<string, unknown> = {}) {
     state: "open",
     draft: true,
     merged: false,
-    head: { ref: "oncall/fix-1-abc" },
+    head: { ref: "oncall/fix-1-abc", sha: "4f6c2a1e9b0d3c5a7e8f9a0b1c2d3e4f5a6b7c8d" },
     ...overrides,
   };
 }
@@ -59,7 +61,7 @@ function github(script: Record<string, Reply>, acceptMode: AcceptMode = "merge")
 const GET_PR = "GET /repos/acme/demo/pulls/7";
 
 describe("GitHubSourceControl.mergePullRequest", () => {
-  it("marks a draft ready, then squash-merges it", async () => {
+  it("marks a draft ready, then squash-merges it pinned to the tested head", async () => {
     const { client, calls, bodies } = github({
       [GET_PR]: { status: 200, body: pull() },
       "POST /graphql": { status: 200, body: { data: {} } },
@@ -68,7 +70,38 @@ describe("GitHubSourceControl.mergePullRequest", () => {
     expect(await client.mergePullRequest(PR)).toBe("MERGED");
     expect(calls).toEqual([GET_PR, "POST /graphql", "PUT /repos/acme/demo/pulls/7/merge"]);
     expect(bodies[1]).toMatchObject({ variables: { id: "PR_node7" } });
-    expect(bodies[2]).toEqual({ merge_method: "squash" });
+    expect(bodies[2]).toEqual({
+      merge_method: "squash",
+      sha: "4f6c2a1e9b0d3c5a7e8f9a0b1c2d3e4f5a6b7c8d",
+    });
+  });
+
+  it("refuses a PR whose head moved, leaving it a draft and unmerged", async () => {
+    const moved = { ref: "oncall/fix-1-abc", sha: "1111111111111111111111111111111111111111" };
+    const { client, calls } = github({ [GET_PR]: { status: 200, body: pull({ head: moved }) } });
+    const refused = await client.mergePullRequest(PR).catch((error: unknown) => error);
+    expect(refused).toBeInstanceOf(HeadMovedError);
+    expect(refused).toMatchObject({
+      message: "PR changed after tests ran. Review it again.",
+      expected: "4f6c2a1e9b0d3c5a7e8f9a0b1c2d3e4f5a6b7c8d",
+      actual: "1111111111111111111111111111111111111111",
+    });
+    expect(calls).toEqual([GET_PR]);
+  });
+
+  it("turns GitHub's 409 for a head that moved during the merge into the same refusal", async () => {
+    const { client, calls } = github({
+      [GET_PR]: { status: 200, body: pull() },
+      "POST /graphql": { status: 200, body: { data: {} } },
+      "PUT /repos/acme/demo/pulls/7/merge": {
+        status: 409,
+        body: { message: "Head branch was modified. Review and try the merge again." },
+      },
+    });
+    const refused = await client.mergePullRequest(PR).catch((error: unknown) => error);
+    expect(refused).toBeInstanceOf(HeadMovedError);
+    expect((refused as Error).message).toBe("PR changed after tests ran. Review it again.");
+    expect(calls).toEqual([GET_PR, "POST /graphql", "PUT /repos/acme/demo/pulls/7/merge"]);
   });
 
   it("changes nothing on a PR that is already merged", async () => {
@@ -76,6 +109,16 @@ describe("GitHubSourceControl.mergePullRequest", () => {
       [GET_PR]: { status: 200, body: pull({ state: "closed", merged: true, draft: false }) },
     });
     expect(await client.mergePullRequest(PR)).toBe("MERGED");
+    expect(calls).toEqual([GET_PR]);
+  });
+
+  it("does not mark a moved PR ready when ACCEPT_MODE is ready", async () => {
+    const moved = { ref: "oncall/fix-1-abc", sha: "1111111111111111111111111111111111111111" };
+    const { client, calls } = github(
+      { [GET_PR]: { status: 200, body: pull({ head: moved }) } },
+      "ready",
+    );
+    await expect(client.mergePullRequest(PR)).rejects.toBeInstanceOf(HeadMovedError);
     expect(calls).toEqual([GET_PR]);
   });
 

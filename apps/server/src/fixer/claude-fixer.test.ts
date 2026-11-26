@@ -140,6 +140,8 @@ describe("ClaudeFixer.diagnose", () => {
         testsPassed: 17,
         testsTotal: 17,
         status: "DRAFT",
+        // The commit the agent pushed, which is the tree its last run_tests passed on.
+        headSha: git(["rev-parse", "oncall/fix-7867363950-abc123"], remote).trim(),
         detail: {
           title: "Skip the first-item promotion for empty carts",
           files: [
@@ -286,6 +288,7 @@ describe("ClaudeFixer.tweak", () => {
         ...diagnosis.pullRequest,
         testsPassed: 2,
         testsTotal: 2,
+        headSha: git(["rev-parse", "oncall/fix-7867363950-abc123"], remote).trim(),
         detail: {
           title: "Skip the first-item promotion for empty carts",
           files: [
@@ -319,6 +322,7 @@ describe("ClaudeFixer.tweak", () => {
     expect(git(["rev-list", "--count", "main..oncall/fix-7867363950-abc123"], remote).trim()).toBe(
       "2",
     );
+    expect(tweaked.pullRequest.headSha).not.toBe(diagnosis.pullRequest.headSha);
     const tweakPrompt = model.requests[1]?.[0]?.content;
     expect(typeof tweakPrompt === "string" && tweakPrompt).toContain(
       'Revision requested by the on-call engineer: "Also log a warning"',

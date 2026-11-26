@@ -252,6 +252,44 @@ describe("IncidentService", () => {
     expect(ports.incidentLog.postMortems).toEqual([]);
   });
 
+  it("refuses to merge a PR whose branch moved after the tests ran", async () => {
+    const { service, ports, clock, logged } = await openReady();
+    ports.sourceControl.pushOutsideAgent("1111111111111111111111111111111111111111");
+    service.command({ type: "ACCEPT_FIX", incidentId: "INC-204" });
+    clock.advance(3000);
+    await flush();
+
+    const snapshot = service.snapshot();
+    expect(snapshot.type === "INCIDENT_UPDATE" && snapshot.incident).toMatchObject({
+      phase: "ready",
+      notice: "PR changed after tests ran. Review it again.",
+      diagnosis: { pullRequest: { status: "DRAFT" } },
+    });
+    expect(ports.sourceControl.mergeCalls.map((pr) => pr.headSha)).toEqual([
+      "4f6c2a1e9b0d3c5a7e8f9a0b1c2d3e4f5a6b7c8d",
+    ]);
+    expect(chatTexts(ports)).toHaveLength(2);
+    expect(ports.incidentLog.postMortems).toEqual([]);
+    expect(logged).toContain(
+      "Merge refused for INC-204: head 1111111111111111111111111111111111111111 is not the tested 4f6c2a1e9b0d3c5a7e8f9a0b1c2d3e4f5a6b7c8d",
+    );
+  });
+
+  it("merges the head the tweak pushed and tested", async () => {
+    const { service, ports, clock } = await openReady();
+    service.command({ type: "TWEAK_TEXT", incidentId: "INC-204", instruction: "Also log it" });
+    await flush();
+    expect(phase(service)).toBe("ready");
+    ports.sourceControl.pushOutsideAgent("9d0e1f2a3b4c5d6e7f8091a2b3c4d5e6f7a8b9c0");
+    service.command({ type: "ACCEPT_FIX", incidentId: "INC-204" });
+    clock.advance(3000);
+    await flush();
+    expect(phase(service)).toBe("STANDBY");
+    expect(ports.sourceControl.mergeCalls.map((pr) => pr.headSha)).toEqual([
+      "9d0e1f2a3b4c5d6e7f8091a2b3c4d5e6f7a8b9c0",
+    ]);
+  });
+
   it("finishes the diagnosis when chat posts fail", async () => {
     const { service, logged } = setup({ stepMs: 0, chatFailsWith: new Error("slack down") });
     service.openFromAlert(alert);

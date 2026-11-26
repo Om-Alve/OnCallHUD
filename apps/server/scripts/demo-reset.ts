@@ -42,17 +42,7 @@ if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) {
 const github = new GitHubSourceControl({ repo, token, acceptMode: "merge" });
 
 for (const pull of await github.listOpenPullRequests()) {
-  await github.closePullRequest(
-    {
-      number: pull.number,
-      url: "",
-      branch: pull.branch,
-      testsPassed: 0,
-      testsTotal: 0,
-      status: "DRAFT",
-    },
-    "Closed by `pnpm demo:reset`.",
-  );
+  await github.closePullRequest({ number: pull.number }, "Closed by `pnpm demo:reset`.");
   console.log(`closed PR #${pull.number} (${pull.branch})`);
 }
 

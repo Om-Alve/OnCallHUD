@@ -41,8 +41,23 @@ export interface Fixer {
 }
 
 export interface SourceControl {
+  /** Merges the PR only while its head is still `pullRequest.headSha`; otherwise throws
+   * HeadMovedError and leaves it unmerged. */
   mergePullRequest(pullRequest: PullRequest): Promise<PullRequestStatus>;
-  closePullRequest(pullRequest: PullRequest, note: string): Promise<void>;
+  closePullRequest(pullRequest: Pick<PullRequest, "number">, note: string): Promise<void>;
+}
+
+export const HEAD_MOVED_NOTICE = "PR changed after tests ran. Review it again.";
+
+/** The PR's branch gained a commit the agent did not test, so accept refused to merge it. */
+export class HeadMovedError extends Error {
+  constructor(
+    readonly expected: string,
+    readonly actual: string | undefined,
+  ) {
+    super(HEAD_MOVED_NOTICE);
+    this.name = "HeadMovedError";
+  }
 }
 
 /**

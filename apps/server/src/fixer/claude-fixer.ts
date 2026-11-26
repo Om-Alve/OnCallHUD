@@ -237,7 +237,8 @@ export class ClaudeFixer implements Fixer {
         }),
       );
       const branch = `oncall/fix-${alert.issueId}-${this.suffix()}`;
-      await ws.commitAndPush({
+      // The commit holds exactly the tree the last run_tests passed on; accept merges only it.
+      const headSha = await ws.commitAndPush({
         branch,
         message: `${result.submission.prTitle}\n\n${result.submission.prSummary}\n\nSentry: ${alert.issueUrl}`,
         author: BOT,
@@ -278,6 +279,7 @@ export class ClaudeFixer implements Fixer {
           testsPassed: result.tests.passed,
           testsTotal: result.tests.total,
           status: "DRAFT",
+          headSha,
           detail,
         },
         ...(runbook ? { matchedRunbook: { ...runbook, checkedSteps: [] } } : {}),
@@ -352,7 +354,7 @@ export class ClaudeFixer implements Fixer {
           onTool: (name, result) => this.logTool(name, result),
         }),
       );
-      await ws.commitAndPush({
+      const headSha = await ws.commitAndPush({
         branch: pr.branch,
         message: `${result.submission.prTitle}\n\nRequested on glass: "${instruction}"\n\n${result.submission.prSummary}`,
         author: BOT,
@@ -379,6 +381,7 @@ export class ClaudeFixer implements Fixer {
           testsPassed: result.tests.passed,
           testsTotal: result.tests.total,
           status: "DRAFT",
+          headSha,
           detail,
         },
       };

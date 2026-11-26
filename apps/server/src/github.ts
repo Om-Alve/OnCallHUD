@@ -1,6 +1,6 @@
 import type { PullRequest, PullRequestStatus } from "@oncall-hud/protocol";
 import { z } from "zod";
-import type { SourceControl } from "./ports";
+import { HeadMovedError, type SourceControl } from "./ports";
 
 export type HttpFetch = (url: string, init: RequestInit) => Promise<Response>;
 export type AcceptMode = "merge" | "ready";
@@ -27,11 +27,13 @@ const PullSchema = z.object({
   state: z.enum(["open", "closed"]),
   draft: z.boolean().default(false),
   merged: z.boolean().default(false),
-  head: z.object({ ref: z.string() }),
+  head: z.object({ ref: z.string(), sha: z.string() }),
 });
 type Pull = z.infer<typeof PullSchema>;
 
-const PullListSchema = z.array(PullSchema.pick({ number: true, head: true }));
+const PullListSchema = z.array(
+  z.object({ number: z.number().int().positive(), head: z.object({ ref: z.string() }) }),
+);
 const BranchListSchema = z.array(z.object({ name: z.string() }));
 
 const ErrorBodySchema = z.object({
@@ -94,18 +96,32 @@ export class GitHubSourceControl implements SourceControl {
     if (pull.state === "closed") {
       throw new GitHubError(`PR #${pull.number} is closed; reopen it on GitHub to merge`, 409);
     }
+    // Checked before marking it ready, so a moved head leaves the PR a draft. Should the head move
+    // between this read and the merge, GitHub refuses the pinned merge and the PR is only marked
+    // ready for review, which merges nothing.
+    if (pull.head.sha !== pullRequest.headSha) {
+      throw new HeadMovedError(pullRequest.headSha, pull.head.sha);
+    }
     if (pull.draft) await this.markReady(pull);
     if (this.options.acceptMode === "ready") return "APPROVED";
-    await this.request(
-      "PUT",
-      `/repos/${this.repo}/pulls/${pull.number}/merge`,
-      { merge_method: "squash" },
-      `merge PR #${pull.number}`,
-    );
+    try {
+      await this.request(
+        "PUT",
+        `/repos/${this.repo}/pulls/${pull.number}/merge`,
+        { merge_method: "squash", sha: pullRequest.headSha },
+        `merge PR #${pull.number}`,
+      );
+    } catch (error) {
+      // GitHub answers 409 when `sha` is no longer the PR's head.
+      if (error instanceof GitHubError && error.status === 409) {
+        throw new HeadMovedError(pullRequest.headSha, undefined);
+      }
+      throw error;
+    }
     return "MERGED";
   }
 
-  async closePullRequest(pullRequest: PullRequest, note: string): Promise<void> {
+  async closePullRequest(pullRequest: Pick<PullRequest, "number">, note: string): Promise<void> {
     const pull = await this.getPull(pullRequest.number);
     if (pull.state === "closed") return;
     await this.request(
