@@ -358,7 +358,11 @@ export class ClaudeFixer implements Fixer {
         author: BOT,
         signal: limit.signal,
       });
-      const detail = pullRequestDetail(result.submission.prTitle, await ws.diff(baseRef));
+      // A revision pushes to the open PR, whose title on GitHub stays what the first run chose.
+      const detail = pullRequestDetail(
+        pr.detail?.title ?? result.submission.prTitle,
+        await ws.diff(baseRef),
+      );
       onProgress(
         step(
           "fix",

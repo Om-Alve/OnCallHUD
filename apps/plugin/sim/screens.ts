@@ -13,6 +13,7 @@ import {
   LONGEST_FIX,
   ready,
   readyTweaked,
+  readyWithDetail,
   resolved,
   STANDBY,
   triaging,
@@ -455,10 +456,17 @@ await runScenario("sim:screens", { snapshot: STANDBY }, async (rig) => {
     console.log(
       "  warn the audio is all zeros: the input device delivers silence (a MacBook with its lid closed does, and so does a denied microphone permission). The level meter cannot move.",
     );
-  if (Math.abs(audioMs - heldMs) > 300)
-    fail(`the VOICE_TWEAK holds ${audioMs} ms of audio for a ${heldMs} ms hold`);
+  // Measured against the plugin's own microphone window, not the rig's clock: the first chunk
+  // arrives 200 to 300 ms after the microphone opens, later with a live microphone than a muted one.
+  const micAt = async (effect: string) =>
+    (await rig.console(voiceMark)).find((e) => e.message === `[effect] {"type":"${effect}"}`)?.ts;
+  const [opened, closed] = [await micAt("mic_start"), await micAt("mic_stop")];
+  if (opened === undefined || closed === undefined) fail("no mic_start and mic_stop in the log");
+  const windowMs = closed - opened;
+  if (audioMs > windowMs + 100 || audioMs < windowMs - 400)
+    fail(`the VOICE_TWEAK holds ${audioMs} ms of audio for a ${windowMs} ms microphone window`);
   rig.pass(
-    `a ${heldMs} ms hold sent exactly one VOICE_TWEAK with ${audioMs} ms of 16 kHz PCM, input level ${pcmLevel(pcm)}`,
+    `a ${heldMs} ms hold (microphone open ${windowMs} ms) sent exactly one VOICE_TWEAK with ${audioMs} ms of 16 kHz PCM, input level ${pcmLevel(pcm)}`,
   );
 
   await show(rig, update(tweaking()), "revising", "the revising screen with the instruction", (p) =>
@@ -493,4 +501,52 @@ await runScenario("sim:screens", { snapshot: STANDBY }, async (rig) => {
     fail("a 0.2 s press sent a VOICE_TWEAK");
   rig.pass("a 0.2 s press sent nothing and the cockpit says it was too short");
   await shot(rig, "11-cockpit-slip", "cockpit after a 0.2 s press");
+
+  // 12. PR detail: from the confirm, double tap to the diff, page forward and back, return, merge.
+  await show(
+    rig,
+    update(readyWithDetail()),
+    "cockpit",
+    "a cockpit whose PR carries its diff",
+    menuIs("accept"),
+  );
+  await input(rig, "click", "accept_confirm", "the accept confirm offering the PR", (p) =>
+    hint(p).includes("2×TAP PR"),
+  );
+  const firstPage = await input(rig, "double_click", "pr_detail", "the PR screen, first page");
+  // The gutter and the three diff columns sit between the rule and the hint.
+  const diffOf = (p: PageLine) => p.texts.slice(3, 7).join("|");
+  const pageOne = diffOf(firstPage);
+  await shot(rig, "12-pr-detail", `PR screen, first page: ${firstPage.texts[0]}`);
+  const secondPage = await input(
+    rig,
+    "down",
+    "pr_detail",
+    "the PR screen one page on",
+    (p) => diffOf(p) !== pageOne,
+  );
+  await shot(rig, "12-pr-detail-scrolled", `PR screen after one scroll: ${secondPage.texts[0]}`);
+  await input(
+    rig,
+    "up",
+    "pr_detail",
+    "the PR screen back on the first page",
+    (p) => diffOf(p) === pageOne,
+  );
+  rig.pass(`the PR screen paged ${firstPage.texts[0]} → ${secondPage.texts[0]} and back`);
+  const beforePrHold = rig.hub.log.length;
+  await input(rig, "click", "accept_confirm", "the accept confirm after the PR screen", (p) =>
+    hint(p).includes("2×TAP PR"),
+  );
+  const prHoldAt = Date.now();
+  await rig.input("long_press");
+  await sleep(2300 - (Date.now() - prHoldAt));
+  await rig.input("long_press_release");
+  await sleep(600);
+  const prAccepts = sentSince(rig, beforePrHold, "ACCEPT_FIX");
+  if (prAccepts.length !== 1)
+    fail(`expected one ACCEPT_FIX after returning from the PR screen, got ${prAccepts.length}`);
+  rig.pass(
+    `after the PR screen a 2.3 s hold sent exactly one ACCEPT_FIX, ${(prAccepts[0]?.at ?? 0) - prHoldAt} ms after the press`,
+  );
 });

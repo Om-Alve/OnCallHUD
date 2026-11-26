@@ -426,14 +426,30 @@ describe("server", () => {
         incident: { instruction: "Also log a warning before returning 400" },
       });
       expect(ports.transcriber.calls).toEqual([{ bytes: 336_000, sampleRate: 16000 }]);
-      expect(
-        await client.waitFor(
-          (frame) =>
-            frame.type === "INCIDENT_UPDATE" &&
-            frame.incident.phase === "ready" &&
-            frame.incident.diagnosis.proposedFixOneLiner === "Log a warning before returning 400",
-        ),
-      ).toBeDefined();
+      const revised = await client.waitFor(
+        (frame) =>
+          frame.type === "INCIDENT_UPDATE" &&
+          frame.incident.phase === "ready" &&
+          frame.incident.diagnosis.proposedFixOneLiner === "Log a warning before returning 400",
+      );
+      if (revised.type !== "INCIDENT_UPDATE" || revised.incident.phase !== "ready") {
+        throw new Error("expected a ready update");
+      }
+      expect(revised.incident.diagnosis.pullRequest.detail?.lines.slice(0, 6)).toEqual([
+        "src/checkout.ts +4 -1",
+        "@@ line 82",
+        "   const total = priceCart(cart);",
+        "-  const first = cart.items[0].price;",
+        "+  if (cart.items.length === 0) {",
+        '+    console.warn("Also log a warning before returning 400");',
+      ]);
+      expect(revised.incident.appliedTweaks).toEqual([
+        {
+          instruction: "Also log a warning before returning 400",
+          via: "voice",
+          appliedAt: expect.any(Number),
+        },
+      ]);
     });
 
     it("says it did not catch that when nothing was heard", async () => {

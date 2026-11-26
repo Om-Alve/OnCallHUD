@@ -22,22 +22,64 @@ export function fitToGlass(text: string, maxChars: number): string {
 
 // Glyphs measured to render on the lens (docs/even-hub-notes.md, "Glyphs"); everything else is blank.
 const LENS_SYMBOLS = "·•●○√×▲▼▶↑→←»›…—–°±≥─│┌┐└┘├┼━▁▄█■□◆";
-const LENS_REPLACEMENTS: [RegExp, string][] = [
+const ARROW: [RegExp, string] = [/->/g, "→"];
+
+const MARK_REPLACEMENTS: [RegExp, string][] = [
   [/[✓✔]/gu, "√"],
   [/[✗❌]/gu, "×"],
-  [/->/g, "→"],
 ];
+
+function drawable(ch: string): boolean {
+  return ch === "\n" || (ch >= " " && ch <= "~") || LENS_SYMBOLS.includes(ch);
+}
 
 /** Maps text from people and agents to glyphs the lens draws: ✓ to √, ✗ to ×, -> to →; drops the rest. */
 export function toLensGlyphs(text: string): string {
   let out = text;
-  for (const [pattern, replacement] of LENS_REPLACEMENTS) out = out.replace(pattern, replacement);
-  let kept = "";
-  for (const ch of out) {
-    if (ch === "\n" || (ch >= " " && ch <= "~") || LENS_SYMBOLS.includes(ch)) kept += ch;
+  for (const [pattern, replacement] of [...MARK_REPLACEMENTS, ARROW]) {
+    out = out.replace(pattern, replacement);
   }
+  let kept = "";
+  for (const ch of out) if (drawable(ch)) kept += ch;
   return kept
     .split("\n")
     .map((line) => line.replace(/ {2,}/g, " ").trim())
     .join("\n");
+}
+
+/**
+ * The same mapping for one line of code from a diff. Indentation and the leading diff marker are
+ * meaningful there, so spaces are kept, a tab becomes two spaces and "->" stays as written; a
+ * glyph the lens cannot draw becomes "?" so the line never silently reads as different code.
+ */
+export function toLensCode(line: string): string {
+  let out = line.replace(/[\r\n]/g, "").replace(/\t/g, "  ");
+  for (const [pattern, replacement] of MARK_REPLACEMENTS) out = out.replace(pattern, replacement);
+  let kept = "";
+  for (const ch of out) kept += drawable(ch) ? ch : "?";
+  return kept.trimEnd();
+}
+
+/** The number of bytes `text` takes as UTF-8. */
+export function utf8Length(text: string): number {
+  let bytes = 0;
+  for (const ch of text) {
+    const code = ch.codePointAt(0) ?? 0;
+    bytes += code < 0x80 ? 1 : code < 0x800 ? 2 : code < 0x10000 ? 3 : 4;
+  }
+  return bytes;
+}
+
+/** Cuts `text` to at most `maxBytes` bytes of UTF-8, ending in "…" when it had to cut. */
+export function fitToBytes(text: string, maxBytes: number): string {
+  if (utf8Length(text) <= maxBytes) return text;
+  const budget = maxBytes - utf8Length(ELLIPSIS);
+  let used = 0;
+  let out = "";
+  for (const ch of text) {
+    used += utf8Length(ch);
+    if (used > budget) break;
+    out += ch;
+  }
+  return out + ELLIPSIS;
 }

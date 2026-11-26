@@ -1,6 +1,28 @@
-import { type Incident, type ServerMessage, toLensGlyphs } from "@oncall-hud/protocol";
+import {
+  type Incident,
+  type PullRequest,
+  type ServerMessage,
+  toLensCode,
+  toLensGlyphs,
+} from "@oncall-hud/protocol";
 
 const g = toLensGlyphs;
+
+// The diff comes from a repository the agent writes to: code lines keep their spacing, but every
+// glyph still goes through the lens mapping.
+function pullRequestForLens(pr: PullRequest): PullRequest {
+  const { detail } = pr;
+  if (detail === undefined) return pr;
+  return {
+    ...pr,
+    detail: {
+      ...detail,
+      title: g(detail.title),
+      files: detail.files.map((f) => ({ ...f, path: toLensCode(f.path) })),
+      lines: detail.lines.map(toLensCode),
+    },
+  };
+}
 
 function incidentForLens(incident: Incident): Incident {
   const base = { ...incident, service: g(incident.service) };
@@ -18,6 +40,7 @@ function incidentForLens(incident: Incident): Incident {
           ...diagnosis,
           rootCauseOneLiner: g(diagnosis.rootCauseOneLiner),
           proposedFixOneLiner: g(diagnosis.proposedFixOneLiner),
+          pullRequest: pullRequestForLens(diagnosis.pullRequest),
           ...(runbook === undefined
             ? {}
             : {

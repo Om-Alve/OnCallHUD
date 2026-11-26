@@ -365,32 +365,47 @@ describe("PR detail", () => {
     );
   });
 
-  it("shows six diff lines with file headings marked and code indentation halved", () => {
-    expect(textContents(render(pr(0)))).toEqual([
-      "PR #412 · Guard the empty cart · 1–6/13",
-      " ",
-      "",
-      [
-        "■ src/checkout.ts +3 -1",
-        "@@ line 82",
-        "   const total = priceCart(cart);",
-        "-  const first = cart.items[0].price;",
-        "+  if (cart.items.length === 0) {",
-        '+   throw new HttpError(400, "Cart is empty");',
-      ].join("\n"),
-      "SCROLL page · TAP back to merge                         19:20   WS √",
+  const columns = (state: AppState) =>
+    ["gutter", "diff-bright", "diff-context", "diff-removed"].map((name) => [
+      name,
+      brightnessOf(state, name),
+      textOf(state, name).split("\n"),
     ]);
+
+  it("puts headings and added lines bright, context dimmer and removed lines dimmest", () => {
+    expect(textOf(pr(0), "title")).toBe("PR #412 · Guard the empty cart · 1–6/13");
+    expect(columns(pr(0))).toEqual([
+      ["gutter", 4, ["■", "", "", "-", "+", "+"]],
+      [
+        "diff-bright",
+        4,
+        [
+          "src/checkout.ts +3 -1",
+          "",
+          "",
+          "",
+          " if (cart.items.length === 0) {",
+          '  throw new HttpError(400, "Cart is empty");',
+        ],
+      ],
+      ["diff-context", 2, ["", "@@ line 82", " const total = priceCart(cart);", "", "", ""]],
+      ["diff-removed", 0, ["", "", "", " const first = cart.items[0].price;", "", ""]],
+    ]);
+    expect(textOf(pr(0), "hint")).toBe(
+      "SCROLL page · TAP back to merge                         19:20   WS √",
+    );
   });
 
   it("shows the last page and its position", () => {
     expect(textOf(pr(7), "title")).toBe("PR #412 · Guard the empty cart · 8–13/13");
-    expect(textOf(pr(7), "diff").split("\n")).toEqual([
-      "■ test/checkout.test.ts +4 -0",
-      "@@ line 40",
-      '+ it("rejects an empty cart with 400", () => {',
-      '+  const cart = { id: "c", items: [] };',
-      "+  assert.throws(() => checkout(cart), /Cart is empty/);",
-      "+ });",
+    expect(textOf(pr(7), "gutter").split("\n")).toEqual(["■", "", "+", "+", "+", "+"]);
+    expect(textOf(pr(7), "diff-bright").split("\n")).toEqual([
+      "test/checkout.test.ts +4 -0",
+      "",
+      'it("rejects an empty cart with 400", () => {',
+      ' const cart = { id: "c", items: [] };',
+      " assert.throws(() => checkout(cart), /Cart is empty/);",
+      "});",
     ]);
   });
 
@@ -407,7 +422,52 @@ describe("PR detail", () => {
     };
     const state = readyState(cut, { open: "pr", cursor: "accept", line: 8 });
     expect(textOf(state, "title")).toBe("PR #412 · Guard the empty cart · 9–14/14");
-    expect(textOf(state, "diff").split("\n").at(-1)).toBe("■ … 40 more lines on GitHub");
+    expect(textOf(state, "gutter").split("\n").at(-1)).toBe("");
+    expect(textOf(state, "diff-context").split("\n").at(-1)).toBe("… 40 more lines on GitHub");
+  });
+
+  it("keeps the title the same length on every page", () => {
+    const long = {
+      ...readyWithDetail,
+      diagnosis: {
+        ...readyWithDetail.diagnosis,
+        pullRequest: {
+          ...readyWithDetail.diagnosis.pullRequest,
+          detail: { ...PR_DETAIL, title: "Skip the first-item promotion for empty carts" },
+        },
+      },
+    };
+    const title = (line: number) =>
+      textOf(readyState(long, { open: "pr", cursor: "accept", line }), "title");
+    expect([title(0), title(4)]).toEqual([
+      "PR #412 · Skip the first-item promotion for emp… · 1–6/13",
+      "PR #412 · Skip the first-item promotion for emp… · 5–10/13",
+    ]);
+  });
+
+  it("shows six full rows of narrow multi-byte glyphs within the byte limit", () => {
+    for (const glyph of ["·", "√", "…", "█"]) {
+      const lines = Array.from({ length: 6 }, (_, i) => `${"+- "[i % 3]}${glyph.repeat(159)}`);
+      const wide = {
+        ...readyWithDetail,
+        diagnosis: {
+          ...readyWithDetail.diagnosis,
+          pullRequest: {
+            ...readyWithDetail.diagnosis.pullRequest,
+            detail: { ...PR_DETAIL, lines },
+          },
+        },
+      };
+      const state = readyState(wide, { open: "pr", cursor: "accept", line: 0 });
+      const page = render(state);
+      for (const content of textContents(page)) {
+        expect(utf8Bytes(content)).toBeLessThanOrEqual(TEXT_CONTAINER_MAX_BYTES);
+      }
+      expect(textOf(state, "gutter").split("\n")).toEqual(["+", "-", "", "+", "-", ""]);
+      const bright = textOf(state, "diff-bright").split("\n");
+      expect(bright[0]?.endsWith("…")).toBe(true);
+      expect(bright[0]?.startsWith(glyph.repeat(10))).toBe(true);
+    }
   });
 });
 
@@ -599,6 +659,40 @@ describe("server text", () => {
       NOW,
     ).state;
     expect(textOf(state, "steps")).toBe("Draft PR #17 · tests 17/17 √");
+  });
+
+  it("maps diff lines to lens glyphs, keeping tabs as spaces and indentation", () => {
+    const detail = {
+      ...PR_DETAIL,
+      title: "Guard ✓ the cart 🚨",
+      lines: ["src/cart.ts +1 -0", "@@ line 3", '+\tif (!cart) log("✓ 🚨 é");'],
+    };
+    const incident = {
+      ...readyWithDetail,
+      diagnosis: {
+        ...readyWithDetail.diagnosis,
+        pullRequest: { ...readyWithDetail.diagnosis.pullRequest, detail },
+      },
+    };
+    const opened = reduce(
+      reduce(
+        reduce(
+          stateWith(initialView, NOW),
+          { type: "socket_message", message: update(incident) },
+          NOW,
+        ).state,
+        { type: "tap" },
+        NOW,
+      ).state,
+      { type: "double_tap" },
+      NOW,
+    ).state;
+    expect(textOf(opened, "title")).toBe("PR #412 · Guard √ the cart · 1–3/3");
+    expect(textOf(opened, "diff-bright").split("\n")).toEqual([
+      "src/cart.ts +1 -0",
+      "",
+      ' if (!cart) log("√ ? ?");',
+    ]);
   });
 });
 

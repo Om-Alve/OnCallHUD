@@ -1,5 +1,5 @@
 import {
-  fitToGlass,
+  fitToBytes,
   GLASS_HEIGHT,
   GLASS_WIDTH,
   TEXT_CONTAINER_MAX_BYTES,
@@ -60,8 +60,8 @@ export function text(spec: TextSpec): TextContainer {
     width: spec.width,
     height: linesHeight(spec.lines),
     captures: false,
-    // A backstop: a character is at most 3 UTF-8 bytes here, and screens size text far below this.
-    content: fitToGlass(spec.content, Math.floor(TEXT_CONTAINER_MAX_BYTES / 3)),
+    // A backstop; screens size their text below this.
+    content: fitToBytes(spec.content, TEXT_CONTAINER_MAX_BYTES),
     brightness: spec.brightness,
   };
 }

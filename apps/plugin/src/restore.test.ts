@@ -2,7 +2,16 @@ import { describe, expect, it } from "vitest";
 import { decodeSaved, encodeSaved, readSaved, SNAPSHOT_KEY, writeSaved } from "./persist";
 import { HYDRATE_AFTER_OPEN_MS, nextTickIn, reduce, render } from "./reduce";
 import { type AppEvent, type AppState, type Effect, initialState, NOT_LIVE } from "./state";
-import { at, executing, ready, standby, tweaking, undoWindow, update } from "./test-fixtures";
+import {
+  at,
+  executing,
+  ready,
+  readyWithDetail,
+  standby,
+  tweaking,
+  undoWindow,
+  update,
+} from "./test-fixtures";
 
 const T0 = at(19, 20);
 const SAVED_AT = at(19, 14, 30);
@@ -255,6 +264,82 @@ describe("a restored snapshot", () => {
       T0,
     ).state;
     expect(texts(state)[3]?.split("\n")[0]).toBe("○ ALL SYSTEMS NOMINAL · last known");
+  });
+});
+
+describe("the PR detail screen", () => {
+  const coldDetail = (connection: AppState["connection"]) => ({
+    ...reduce(
+      initialState(T0),
+      { type: "restored", message: update(readyWithDetail, at(19, 14)), savedAt: SAVED_AT },
+      T0,
+    ).state,
+    connection,
+  });
+  const screenOf = (state: AppState) => render(state).screen;
+  const confirmIdle = { open: "accept", cursor: "accept", hold: { kind: "idle" } };
+
+  it("opens from a restored snapshot, but a hold after returning sends nothing until live", () => {
+    const opened = run(coldDetail("offline"), [
+      [{ type: "tap" }, T0],
+      [{ type: "double_tap" }, T0 + 100],
+      [{ type: "scroll_down" }, T0 + 200],
+    ]);
+    expect(screenOf(opened.state)).toBe("pr_detail");
+    expect(opened.state.view).toMatchObject({ nav: { open: "pr", line: 4 } });
+    expect(opened.state.error).toBe(null);
+    const held = run(opened.state, [
+      [{ type: "tap" }, T0 + 300],
+      [{ type: "hold_start" }, T0 + 400],
+      [{ type: "tick" }, T0 + 2500],
+      [{ type: "hold_end" }, T0 + 2600],
+    ]);
+    expect(held.effects).toEqual([]);
+    expect(held.state.view).toMatchObject({ nav: confirmIdle });
+    expect(held.state.error).toBe(NOT_LIVE);
+    const live = run(held.state, [
+      [{ type: "socket_opened" }, T0 + 5000],
+      [{ type: "socket_message", message: update(readyWithDetail) }, T0 + 5010],
+      [{ type: "hold_start" }, T0 + 6000],
+      [{ type: "tick" }, T0 + 8000],
+    ]);
+    expect(live.effects).toEqual([{ type: "persist", message: update(readyWithDetail) }, ACCEPT]);
+  });
+
+  const livePr = () =>
+    run(coldDetail("online"), [
+      [{ type: "socket_message", message: update(readyWithDetail) }, T0],
+      [{ type: "tap" }, T0 + 100],
+      [{ type: "double_tap" }, T0 + 200],
+    ]).state;
+
+  it("closes when a snapshot for another phase arrives", () => {
+    const next = reduce(livePr(), { type: "socket_message", message: update(tweaking) }, T0 + 300);
+    expect(screenOf(next.state)).toBe("revising");
+  });
+
+  it("returns to an idle confirm, never one with a hold in progress", () => {
+    const back = run(livePr(), [
+      [{ type: "hold_start" }, T0 + 300],
+      [{ type: "tap" }, T0 + 400],
+      [{ type: "tick" }, T0 + 2500],
+      [{ type: "hold_end" }, T0 + 2600],
+    ]);
+    expect(back.effects).toEqual([]);
+    expect(back.state.view).toMatchObject({ nav: confirmIdle });
+  });
+
+  it("does not count a hold that started on the PR screen toward accept", () => {
+    const step = run(livePr(), [
+      [{ type: "hold_start" }, T0 + 300],
+      [{ type: "tick" }, T0 + 2400],
+      [{ type: "hold_end" }, T0 + 2500],
+      [{ type: "double_tap" }, T0 + 2600],
+      [{ type: "tick" }, T0 + 5000],
+    ]);
+    expect(step.effects).toEqual([]);
+    expect(screenOf(step.state)).toBe("accept_confirm");
+    expect(step.state.view).toMatchObject({ nav: confirmIdle });
   });
 });
 

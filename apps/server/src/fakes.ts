@@ -3,8 +3,10 @@ import {
   FIX_MAX_CHARS,
   fitToGlass,
   type Incident,
+  PR_DETAIL_LINE_MAX_CHARS,
   type ProgressStep,
   type PullRequest,
+  type PullRequestDetail,
   type PullRequestStatus,
 } from "@oncall-hud/protocol";
 import { type Block, plainText } from "./notion/blocks";
@@ -110,7 +112,12 @@ export class FakeFixer implements Fixer {
     return {
       ...FAKE_DIAGNOSIS,
       proposedFixOneLiner: tweakedFixLine(instruction),
-      pullRequest: { ...FAKE_DIAGNOSIS.pullRequest, testsPassed: 19, testsTotal: 19 },
+      pullRequest: {
+        ...FAKE_DIAGNOSIS.pullRequest,
+        testsPassed: 19,
+        testsTotal: 19,
+        detail: tweakedDetail(instruction),
+      },
     };
   }
 
@@ -119,6 +126,20 @@ export class FakeFixer implements Fixer {
   }
 
   async releaseAll(): Promise<void> {}
+}
+
+/** The fake PR's diff after a revision: one more added line that quotes the instruction. */
+export function tweakedDetail(instruction: string): PullRequestDetail {
+  const detail = FAKE_DIAGNOSIS.pullRequest.detail as PullRequestDetail;
+  const added = `+    console.warn(${JSON.stringify(instruction)});`;
+  const lines = [...detail.lines];
+  lines.splice(lines.indexOf("+  if (cart.items.length === 0) {") + 1, 0, added);
+  lines[0] = "src/checkout.ts +4 -1";
+  return {
+    ...detail,
+    files: [{ path: "src/checkout.ts", additions: 4, deletions: 1 }, ...detail.files.slice(1)],
+    lines: lines.map((line) => fitToGlass(line, PR_DETAIL_LINE_MAX_CHARS)),
+  };
 }
 
 /** A fix line that visibly follows the instruction, so fake runs show the tweak on the lens. */

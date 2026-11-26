@@ -1,4 +1,10 @@
-import type { Diagnosis, Incident, IncidentIn, ProgressStep } from "@oncall-hud/protocol";
+import type {
+  Diagnosis,
+  Incident,
+  IncidentIn,
+  ProgressStep,
+  PullRequestDetail,
+} from "@oncall-hud/protocol";
 import type { Snapshot } from "./hub";
 
 export const SERIES = [2, 1, 2, 3, 2, 1, 2, 2, 3, 2, 4, 9, 18, 31, 42];
@@ -158,5 +164,40 @@ export function readyTweaked(): IncidentIn<"ready"> {
       proposedFixOneLiner: "Log a warning to Sentry, then return 400",
       pullRequest: { ...DIAGNOSIS.pullRequest, testsPassed: 19, testsTotal: 19 },
     },
+  });
+}
+
+/** The detail the real agent produced for the empty-cart fix, with its tabs and a wide test line. */
+export const PR_DETAIL: PullRequestDetail = {
+  title: "Skip the first-item promotion for empty carts",
+  files: [
+    { path: "src/checkout.ts", additions: 1, deletions: 1 },
+    { path: "test/empty-cart.test.ts", additions: 7, deletions: 0 },
+  ],
+  lines: [
+    "src/checkout.ts +1 -1",
+    "@@ line 67",
+    " export function firstItemPromotion(cart: Cart): number {",
+    "   const first = cart.items[0];",
+    "-  if (first.price < FIRST_ITEM_PROMO_MIN_PRICE) return 0;",
+    "+  if (!first || first.price < FIRST_ITEM_PROMO_MIN_PRICE) return 0;",
+    "   return Math.round((first.price * FIRST_ITEM_PROMO_PERCENT) / 100);",
+    " }",
+    "test/empty-cart.test.ts +7 -0",
+    "@@ line 1",
+    '+import assert from "node:assert/strict";',
+    '+import { it } from "node:test";',
+    '+import { priceCart } from "../src/checkout.ts";',
+    "+",
+    '+it("prices an empty cart without a promotion", () => {',
+    '+\tassert.equal(priceCart({ id: "c", items: [] }).promotion, 0); // ✓ 🚨',
+    "+});",
+  ],
+  omittedLines: 0,
+};
+
+export function readyWithDetail(): IncidentIn<"ready"> {
+  return ready({
+    diagnosis: { ...DIAGNOSIS, pullRequest: { ...DIAGNOSIS.pullRequest, detail: PR_DETAIL } },
   });
 }

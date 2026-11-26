@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { fitToGlass, toLensGlyphs } from "./glass";
+import { fitToBytes, fitToGlass, toLensCode, toLensGlyphs, utf8Length } from "./glass";
 
 describe("fitToGlass", () => {
   it("returns text that fits unchanged", () => {
@@ -46,5 +46,33 @@ describe("toLensGlyphs", () => {
     expect(toLensGlyphs("● 42 err/m ▲ · 19:00–19:14\n■ step … done")).toBe(
       "● 42 err/m ▲ · 19:00–19:14\n■ step … done",
     );
+  });
+});
+
+describe("toLensCode", () => {
+  it("keeps the diff marker and indentation, and turns tabs into two spaces", () => {
+    expect(toLensCode("+\tif (!cart) return 0;   ")).toBe("+  if (!cart) return 0;");
+    expect(toLensCode("     const a = b->c;")).toBe("     const a = b->c;");
+  });
+
+  it("swaps check marks and shows every glyph the lens cannot draw as ?", () => {
+    expect(toLensCode('+  log("✓ done 🚨 ⚠")')).toBe('+  log("√ done ? ?")');
+  });
+});
+
+describe("utf8Length", () => {
+  it("counts one to four bytes a character", () => {
+    expect(utf8Length("a·√😀")).toBe(1 + 2 + 3 + 4);
+  });
+});
+
+describe("fitToBytes", () => {
+  it("returns text within the limit unchanged", () => {
+    expect(fitToBytes("··", 4)).toBe("··");
+  });
+
+  it("cuts at a whole character and ends in an ellipsis", () => {
+    expect(fitToBytes("·····", 8)).toBe("··…");
+    expect(utf8Length(fitToBytes("√".repeat(400), 999))).toBe(999);
   });
 });
