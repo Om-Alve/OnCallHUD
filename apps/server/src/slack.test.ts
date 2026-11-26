@@ -69,7 +69,7 @@ describe("SlackChannel", () => {
     );
   });
 
-  it("sends a thread-and-status message as one broadcast reply when both share a channel", async () => {
+  it("sends a thread-and-status message as one plain reply when both share a channel", async () => {
     const { fetch, calls } = scriptedFetch([posted("C1", "100.5")]);
     const slack = new SlackChannel({ config: SAME, fetch });
     expect(
@@ -82,7 +82,6 @@ describe("SlackChannel", () => {
         unfurl_links: "false",
         unfurl_media: "false",
         thread_ts: "100.1",
-        reply_broadcast: "true",
       },
     ]);
   });

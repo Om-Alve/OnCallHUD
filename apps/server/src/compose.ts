@@ -60,10 +60,8 @@ function chat(config: Config, log: Logger): Chosen<ChatChannel[]> {
   if (!config.slack) return { adapter: "fake", port: [new FakeChatChannel({ name: "fake-chat" })] };
   const slack = new SlackChannel({
     config: config.slack,
-    onPosted: ({ channel, ts, threadTs, broadcast }) =>
-      log(
-        `slack: posted ${ts} in ${channel}${threadTs ? ` thread ${threadTs}` : ""}${broadcast ? " broadcast" : ""}`,
-      ),
+    onPosted: ({ channel, ts, threadTs }) =>
+      log(`slack: posted ${ts} in ${channel}${threadTs ? ` thread ${threadTs}` : ""}`),
   });
   return { adapter: "slack", port: [slack] };
 }

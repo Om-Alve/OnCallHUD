@@ -81,7 +81,6 @@ export interface PostedMessage {
   channel: string;
   ts: string;
   threadTs?: string;
-  broadcast: boolean;
 }
 
 export interface SlackChannelOptions {
@@ -94,9 +93,10 @@ export interface SlackChannelOptions {
 /**
  * Posts with chat.postMessage. A thread is named by the ts of its root message.
  *
- * A message for the thread and status goes, when incidents and status are one channel, as one
- * threaded reply with reply_broadcast, which the channel shows at top level too. With two
- * channels it is a threaded reply plus a top-level post in the status channel.
+ * A message for the thread and status is, when incidents and status are one channel, one plain
+ * threaded reply: the thread already lives in that channel, and reply_broadcast would show it a
+ * second time at top level. With two channels it is a threaded reply plus a top-level post in
+ * the status channel.
  */
 export class SlackChannel implements ChatChannel {
   private readonly client: SlackClient;
@@ -112,12 +112,11 @@ export class SlackChannel implements ChatChannel {
   async post({ audience, text, threadRef }: ChatPost): Promise<{ threadRef: string }> {
     const { incidentsChannel, statusChannel } = this.options.config;
     if (audience === "incidents" || incidentsChannel === statusChannel) {
-      const broadcast = audience === "incidents+status" && threadRef !== undefined;
-      return this.send(incidentsChannel, text, threadRef, broadcast);
+      return this.send(incidentsChannel, text, threadRef);
     }
     const [reply] = await Promise.all([
-      this.send(incidentsChannel, text, threadRef, false),
-      this.send(statusChannel, text, undefined, false),
+      this.send(incidentsChannel, text, threadRef),
+      this.send(statusChannel, text, undefined),
     ]);
     return reply;
   }
@@ -126,7 +125,6 @@ export class SlackChannel implements ChatChannel {
     channel: string,
     text: string,
     threadTs: string | undefined,
-    broadcast: boolean,
   ): Promise<{ threadRef: string }> {
     const params: Record<string, string> = {
       channel,
@@ -135,9 +133,8 @@ export class SlackChannel implements ChatChannel {
       unfurl_media: "false",
     };
     if (threadTs !== undefined) params.thread_ts = threadTs;
-    if (broadcast) params.reply_broadcast = "true";
     const posted = await this.client.postMessage(params);
-    this.options.onPosted?.({ channel: posted.channel, ts: posted.ts, threadTs, broadcast });
+    this.options.onPosted?.({ channel: posted.channel, ts: posted.ts, threadTs });
     return { threadRef: threadTs ?? posted.ts };
   }
 }

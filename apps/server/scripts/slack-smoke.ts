@@ -68,7 +68,7 @@ try {
     text: readyText(incident, FAKE_DIAGNOSIS, handles),
     threadRef,
   });
-  // A shared channel shows one broadcast reply; separate channels get a reply and a status post.
+  // A shared channel gets one threaded reply; separate channels get a reply and a status post.
   const resolved = resolvedText(FAKE_DIAGNOSIS, handles);
   await slack.post({ audience: "incidents+status", text: resolved, threadRef });
 } finally {
@@ -77,9 +77,8 @@ try {
 
 for (const message of posted) {
   const where = message.threadTs ? `reply in ${message.threadTs}` : "top level";
-  const broadcast = message.broadcast ? ", also sent to the channel" : "";
   console.log(
-    `${message.ts} (${where}${broadcast}): ${await client.getPermalink(message.channel, message.ts)}`,
+    `${message.ts} (${where}): ${await client.getPermalink(message.channel, message.ts)}`,
   );
 }
 console.log(`Remove them with: pnpm --filter @oncall-hud/server slack:smoke --cleanup`);
