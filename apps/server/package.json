@@ -17,7 +17,9 @@
     "slack:smoke": "tsx --env-file-if-exists=../../.env scripts/slack-smoke.ts",
     "stt:smoke": "tsx --env-file-if-exists=../../.env scripts/stt-smoke.ts",
     "voice:live": "tsx scripts/voice-live.ts",
-    "typecheck": "tsc --noEmit -p ."
+    "typecheck": "tsc --noEmit -p .",
+    "demo:up": "tsx --env-file-if-exists=../../.env scripts/demo-up.ts",
+    "demo:down": "tsx scripts/demo-down.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "1.13.0",
