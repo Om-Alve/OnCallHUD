@@ -76,7 +76,15 @@ beforeEach(async () => {
 
 afterEach(async () => {
   await stopStack(cfg);
-  for (const child of children.splice(0)) if (child.exitCode === null) child.kill("SIGKILL");
+  // tsx runs the script in a child process, so the whole group is stopped, not only tsx.
+  for (const child of children.splice(0)) {
+    if (child.pid === undefined) continue;
+    try {
+      process.kill(-child.pid, "SIGKILL");
+    } catch {
+      // Already gone.
+    }
+  }
   rmSync(dir, { recursive: true, force: true });
 });
 
@@ -85,6 +93,7 @@ function run(script: string, args: string[] = []) {
     cwd: serverDir,
     env,
     stdio: ["ignore", "pipe", "pipe"],
+    detached: true,
   });
   children.push(child);
   let output = "";
@@ -135,7 +144,7 @@ describe.skipIf(!installed)("the demo stack", () => {
     expect(up.output()).toMatch(/^\[server\] adapters: fixer=fake/m);
     expect(readStack(cfg)?.owner.by).toBe("demo:up");
 
-    up.child.kill("SIGINT");
+    process.kill(-(up.child.pid as number), "SIGINT");
     expect(await up.exited).toBe(0);
     expect(up.output()).toContain("[up] stopped.");
     expect([await listening(cfg.serverPort), await listening(cfg.appPort)]).toEqual([false, false]);
