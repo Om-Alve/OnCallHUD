@@ -492,3 +492,36 @@ export async function runServerScenario(
     body,
   );
 }
+
+/** Like runServerScenario, against a server that is already running; it is neither started,
+ * stopped nor reset here. */
+export async function runLiveScenario(
+  name: string,
+  serverUrl: string,
+  body: (rig: BaseRig) => Promise<void>,
+): Promise<void> {
+  await run(
+    name,
+    undefined,
+    "dev",
+    {
+      url: serverUrl,
+      async start() {
+        try {
+          await poll(
+            `the server at ${serverUrl}`,
+            async () => (await fetch(`${serverUrl}/api/incidents/active`)).ok,
+            { timeoutMs: 5000 },
+          );
+        } catch {
+          throw new Error(
+            `no OnCall server answers at ${serverUrl}; start the live stack first (pnpm demo:up)`,
+          );
+        }
+      },
+      async stop() {},
+    },
+    (base) => base,
+    body,
+  );
+}

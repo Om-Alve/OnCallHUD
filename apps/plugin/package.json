@@ -13,7 +13,8 @@
     "sim:screens": "node --import ./sim/register.ts sim/screens.ts",
     "sim:e2e": "node --import ./sim/register.ts sim/e2e.ts",
     "sim:restore": "node --import ./sim/register.ts sim/restore.ts",
-    "sim:build": "node --import ./sim/register.ts sim/build.ts"
+    "sim:build": "node --import ./sim/register.ts sim/build.ts",
+    "sim:live": "node --import ./sim/register.ts sim/live.ts"
   },
   "dependencies": {
     "@evenrealities/even_hub_sdk": "0.0.16",

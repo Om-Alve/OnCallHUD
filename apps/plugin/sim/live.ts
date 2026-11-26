@@ -1,0 +1,295 @@
+// The lens-driven live run: the real plugin in the simulator against a live stack that is already
+// running (pnpm demo:up). It triggers the crash, waits for Sentry's alert and the agent's PR on
+// the lens, sends a spoken tweak, opens the PR screen and accepts or rejects. It never starts,
+// stops or resets the stack.
+//
+// Usage: pnpm sim:live [--server http://localhost:8787] [--reject] [--skip-voice]
+import { readFileSync } from "node:fs";
+import {
+  type Incident,
+  parseServerMessage,
+  type ServerMessage,
+  VOICE_SAMPLE_RATE,
+} from "@oncall-hud/protocol";
+import { WebSocket } from "ws";
+import { SPOKEN_INSTRUCTION, spokenPcm } from "../../server/scripts/spoken-pcm";
+import { CONNECTION_MARK } from "../src/screens/chrome";
+import { SPARK } from "../src/screens/cockpit";
+import { decodePng, litPixels } from "./png";
+import { type BaseRig, type PageLine, runLiveScenario } from "./rig";
+
+const args = process.argv.slice(2);
+const serverAt = args.indexOf("--server");
+const SERVER = (serverAt >= 0 ? args[serverAt + 1] : undefined) ?? "http://localhost:8787";
+const REJECT = args.includes("--reject");
+const SKIP_VOICE = REJECT || args.includes("--skip-voice");
+const pad = (n: number) => String(n).padStart(2, "0");
+const now = new Date();
+// Local time, so the screenshots sort by run and match the console's clock.
+const RUN = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
+
+const TO_DIAGNOSING_MS = 90_000;
+const TO_COCKPIT_MS = 60_000;
+const TWEAK_MS = 240_000;
+const TO_RESOLVED_MS = 90_000;
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const has = (page: PageLine, fragment: string) => page.texts.some((t) => t.includes(fragment));
+const hint = (page: PageLine) => page.texts.at(-1) ?? "";
+const flat = (page: PageLine) => page.texts.join("\n").replace(/\n/g, " ");
+
+function fail(message: string): never {
+  throw new Error(message);
+}
+
+async function active(): Promise<ServerMessage> {
+  const parsed = parseServerMessage(await (await fetch(`${SERVER}/api/incidents/active`)).json());
+  if (!parsed.ok) fail(`the server's snapshot does not parse: ${parsed.error}`);
+  return parsed.message;
+}
+
+/** Waits for a page like rig.waitForPage, with a timeout of its own. */
+async function page(
+  rig: BaseRig,
+  what: string,
+  since: number,
+  timeoutMs: number,
+  match: (p: PageLine) => boolean,
+): Promise<PageLine> {
+  return rig.waitFor(what, async () => (await rig.pages(since)).filter(match).at(-1), {
+    timeoutMs,
+    intervalMs: 500,
+  });
+}
+
+await runLiveScenario(`sim:live${REJECT ? " --reject" : ""}`, SERVER, async (rig) => {
+  let triggeredAt = 0;
+  const since = () =>
+    triggeredAt === 0
+      ? "before the trigger"
+      : `${((Date.now() - triggeredAt) / 1000).toFixed(1)} s`;
+  const step = (what: string) => rig.pass(`[${since()}] ${what}`);
+  const shot = async (name: string) => {
+    await sleep(400);
+    const file = await rig.screenshot(`live-${RUN}-${name}`);
+    step(`saved ${file}`);
+    return file;
+  };
+
+  // 1. Standby with the live server's status.
+  const before = await active();
+  if (before.type !== "STANDBY") {
+    fail(
+      `the server has an open incident (${before.type === "INCIDENT_UPDATE" ? `${before.incident.incidentId} ${before.incident.phase}` : before.type}); run pnpm demo:reset and restart the stack`,
+    );
+  }
+  const firstService = before.services[0] ?? "";
+  await rig.waitForPage(
+    "standby online with the live server's services",
+    -1,
+    (p) =>
+      p.screen === "standby" &&
+      has(p, "● ALL SYSTEMS NOMINAL") &&
+      has(p, firstService) &&
+      hint(p).endsWith(CONNECTION_MARK.online),
+  );
+  step(`1 standby shows the live server's status (services: ${before.services.join(", ")})`);
+  await shot("1-standby");
+
+  // 2. The crash, Sentry's alert, the agent's PR on the cockpit.
+  const crashMark = await rig.mark();
+  triggeredAt = Date.now();
+  const response = await fetch(`${SERVER}/api/demo/trigger-crash`, { method: "POST" });
+  const trigger = (await response.json()) as { mode?: string; crashes?: number; error?: string };
+  if (response.status !== 202 || trigger.mode !== "live") {
+    fail(
+      `trigger-crash answered ${response.status} ${JSON.stringify(trigger)}; the server needs DEMO_APP_URL`,
+    );
+  }
+  step(`2 POST /api/demo/trigger-crash sent ${trigger.crashes} crashing checkouts`);
+  await page(
+    rig,
+    "the diagnosing screen",
+    crashMark,
+    TO_DIAGNOSING_MS,
+    (p) => p.screen === "diagnosing",
+  );
+  step("2 the lens shows diagnosing (Sentry's alert reached the server)");
+  await shot("2-diagnosing");
+  const cockpit = await page(
+    rig,
+    "the cockpit with a real PR and the error rate",
+    crashMark,
+    TO_COCKPIT_MS,
+    (p) => p.screen === "cockpit" && /PR #\d+/.test(flat(p)) && has(p, "err/m"),
+  );
+  const cockpitAt = since();
+  const prNumber = Number(/PR #(\d+)/.exec(flat(cockpit))?.[1]);
+  if (prNumber === 412)
+    fail("the cockpit shows PR #412, the fake adapter's PR; the stack is not live");
+  const cockpitFile = await shot("2-cockpit");
+  const lit = litPixels(decodePng(readFileSync(cockpitFile)), SPARK);
+  if (lit < 500) fail(`no sparkline on the cockpit (${lit} lit pixels in its box)`);
+  const opened = await active();
+  if (opened.type !== "INCIDENT_UPDATE" || opened.incident.phase !== "ready") {
+    fail(
+      `the server is not ready after the cockpit appeared: ${JSON.stringify(opened).slice(0, 200)}`,
+    );
+  }
+  const incident = opened.incident;
+  const prUrl = incident.diagnosis.pullRequest.url;
+  step(
+    `2 cockpit: ${incident.incidentId} · PR #${prNumber} · sparkline ${lit} lit pixels · ${prUrl}`,
+  );
+  const fixBefore = incident.diagnosis.proposedFixOneLiner;
+
+  if (REJECT) {
+    // Cursor to REJECT, open the confirm, confirm.
+    for (const _ of [1, 2]) {
+      await rig.input("down");
+      await sleep(300);
+    }
+    const rejectMark = await rig.mark();
+    await rig.input("click");
+    await rig.waitForPage("the reject confirm", rejectMark, (p) => p.screen === "reject_confirm");
+    await shot("3-reject-confirm");
+    const confirmMark = await rig.mark();
+    await rig.input("click");
+    const rejects = async () =>
+      (await rig.effects(confirmMark)).filter((e) =>
+        JSON.stringify(e.effect).includes("REJECT_FIX"),
+      );
+    await rig.waitFor("a REJECT_FIX from the plugin", async () => (await rejects()).length > 0);
+    await sleep(500);
+    if ((await rejects()).length !== 1)
+      fail(`the plugin sent ${(await rejects()).length} REJECT_FIX`);
+    step("3 the reject confirm sent REJECT_FIX");
+    await page(rig, "the escalated screen", confirmMark, 60_000, (p) => p.screen === "escalated");
+    step("3 the lens shows escalated");
+    await shot("4-escalated");
+    console.log(
+      `sim:live --reject ok: ${incident.incidentId} · PR #${prNumber} closed ${prUrl} · cockpit at ${cockpitAt}, escalated at ${since()} after the trigger`,
+    );
+    return;
+  }
+
+  // 3. A spoken tweak, sent as the plugin would send it: the simulator's microphone is silent here.
+  if (!SKIP_VOICE) {
+    const pcm = spokenPcm();
+    const socketUrl = new URL("/ws/hud", SERVER);
+    socketUrl.protocol = socketUrl.protocol === "https:" ? "wss:" : "ws:";
+    const socket = new WebSocket(socketUrl);
+    await new Promise<void>((resolve, reject) => {
+      socket.once("open", () => resolve());
+      socket.once("error", reject);
+    });
+    const voiceMark = await rig.mark();
+    socket.send(
+      JSON.stringify({
+        type: "VOICE_TWEAK",
+        incidentId: incident.incidentId,
+        sampleRate: VOICE_SAMPLE_RATE,
+        pcmBase64: Buffer.from(pcm).toString("base64"),
+      }),
+    );
+    step(`3 sent ${(pcm.length / 32000).toFixed(2)} s of speech: "${SPOKEN_INSTRUCTION}"`);
+    try {
+      const revising = await page(
+        rig,
+        "the revising screen with the transcript",
+        voiceMark,
+        30_000,
+        (p) => p.screen === "revising" && /warning/i.test(flat(p)),
+      );
+      step(`3 the lens shows revising: ${JSON.stringify(revising.texts[3])}`);
+      await shot("3-revising");
+      await page(
+        rig,
+        "the cockpit after the tweak",
+        revising.id,
+        TWEAK_MS,
+        (p) => p.screen === "cockpit",
+      );
+      const after = await active();
+      const revised: Incident | undefined =
+        after.type === "INCIDENT_UPDATE" ? after.incident : undefined;
+      if (revised?.phase !== "ready")
+        fail(`after the tweak the server is in ${revised?.phase ?? after.type}`);
+      if (revised.notice !== undefined) fail(`the tweak failed: ${revised.notice}`);
+      const fixAfter = revised.diagnosis.proposedFixOneLiner;
+      if (fixAfter === fixBefore) fail(`the fix line did not change: "${fixAfter}"`);
+      if ((revised.appliedTweaks ?? []).length === 0) fail("the server recorded no applied tweak");
+      step(`3 the cockpit shows the changed fix line: "${fixBefore}" → "${fixAfter}"`);
+      await shot("3-cockpit-tweaked");
+    } finally {
+      socket.close();
+    }
+  }
+
+  // 4. The confirm, the PR screen, one page down, back.
+  const confirmMark = await rig.mark();
+  await rig.input("click");
+  await rig.waitForPage(
+    "the accept confirm offering the PR",
+    confirmMark,
+    (p) => p.screen === "accept_confirm" && hint(p).includes("2×TAP PR"),
+  );
+  await shot("4-accept-confirm");
+  const prMark = await rig.mark();
+  await rig.input("double_click");
+  const prPage = await rig.waitForPage("the PR screen", prMark, (p) => p.screen === "pr_detail");
+  step(`4 the PR screen: ${prPage.texts[0]}`);
+  await shot("4-pr-detail");
+  const scrollMark = await rig.mark();
+  await rig.input("down");
+  const scrolled = await page(
+    rig,
+    "the PR screen one page on",
+    scrollMark,
+    10_000,
+    (p) => p.screen === "pr_detail" && p.texts[0] !== prPage.texts[0],
+  );
+  step(`4 scrolled once: ${scrolled.texts[0]}`);
+  await shot("4-pr-detail-scrolled");
+  const backMark = await rig.mark();
+  await rig.input("click");
+  await rig.waitForPage("the accept confirm again", backMark, (p) => p.screen === "accept_confirm");
+  step("4 back on the accept confirm");
+
+  // 5. Hold, undo bar, resolved, standby.
+  const holdMark = await rig.mark();
+  const pressedAt = Date.now();
+  await rig.input("long_press");
+  await sleep(2300 - (Date.now() - pressedAt));
+  await rig.input("long_press_release");
+  await rig.waitForPage("the undo bar", holdMark, (p) => p.screen === "undo");
+  const accepts = (await rig.effects(holdMark)).filter((e) =>
+    JSON.stringify(e.effect).includes("ACCEPT_FIX"),
+  );
+  if (accepts.length !== 1) fail(`the 2.3 s hold sent ${accepts.length} ACCEPT_FIX`);
+  step("5 a 2.3 s hold sent one ACCEPT_FIX and the undo bar shows");
+  await shot("5-undo");
+  const resolved = await page(
+    rig,
+    "the resolved screen",
+    holdMark,
+    TO_RESOLVED_MS,
+    (p) => p.screen === "resolved",
+  );
+  step(`5 the lens shows resolved: ${JSON.stringify(resolved.texts[3])}`);
+  await shot("5-resolved");
+  const resolvedAt = since();
+  const tapMark = await rig.mark();
+  await rig.input("click");
+  await rig.waitForPage(
+    "standby after the tap",
+    tapMark,
+    (p) =>
+      p.screen === "standby" && has(p, `${incident.incidentId} · ${incident.service} · resolved`),
+  );
+  step("5 a tap returned to standby");
+  await shot("6-standby");
+  console.log(
+    `sim:live ok: ${incident.incidentId} · PR #${prNumber} merged ${prUrl} · cockpit at ${cockpitAt}, resolved at ${resolvedAt} after the trigger`,
+  );
+});
