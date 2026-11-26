@@ -96,7 +96,9 @@ function timeline(
   const { time, date, zone } = clock(
     details.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone,
   );
-  const entry = (at: number, ...parts: Inline[]) => bullet(bold(time(at)), " — ", ...parts);
+  const day = date(incident.openedAt);
+  const stamp = (at: number) => (date(at) === day ? time(at) : `${date(at)} ${time(at)}`);
+  const entry = (at: number, ...parts: Inline[]) => bullet(bold(stamp(at)), " — ", ...parts);
   const firstSeenAt = firstSeenBefore(incident, details);
   const sinceFirstSeen =
     firstSeenAt === undefined
@@ -104,7 +106,7 @@ function timeline(
       : `, ${formatDuration(incident.resolvedAt - firstSeenAt)} from the first error`;
   return [
     heading2("Timeline"),
-    paragraph(`Times are ${zone(incident.openedAt)} on ${date(incident.openedAt)}.`),
+    paragraph(`Times are ${zone(incident.openedAt)} on ${day}.`),
     ...(firstSeenAt === undefined
       ? []
       : [entry(firstSeenAt, `Sentry first saw the error on ${service}.`)]),

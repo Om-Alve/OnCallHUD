@@ -123,6 +123,17 @@ describe("postMortemBlocks", () => {
     ]);
   });
 
+  it("dates a timeline time that falls on another day than the opening", () => {
+    const lines = postMortemBlocks(INCIDENT, {
+      mttrMs: RESOLVED - OPENED,
+      firstSeenAt: OPENED - 20 * 3_600_000,
+      timeZone: "UTC",
+    }).map(line);
+    expect(lines[3]).toBe(
+      "bulleted_list_item: 27 Nov 2026 23:14:03 — Sentry first saw the error on checkout-api.",
+    );
+  });
+
   it("ignores a first-seen time that is not before the alert", () => {
     const lines = postMortemBlocks(INCIDENT, {
       mttrMs: RESOLVED - OPENED,

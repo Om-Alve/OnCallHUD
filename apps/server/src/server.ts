@@ -17,7 +17,8 @@ import { loadFixtureAlert, parseSentryEventAlert, verifySentrySignature } from "
 const HUD_PATH = "/ws/hud";
 
 export function createApp(service: IncidentService, config: Config, log: Logger = () => {}): Hono {
-  const fixtureAlert = loadFixtureAlert();
+  // The recorded event's time is days old; a fake incident has no real first sighting.
+  const { firstSeenAt: _, ...fixtureAlert } = loadFixtureAlert();
   const app = new Hono();
   app.use(cors());
 
