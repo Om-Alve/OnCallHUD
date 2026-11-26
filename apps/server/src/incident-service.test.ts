@@ -214,6 +214,24 @@ describe("IncidentService", () => {
     ]);
   });
 
+  it("releases the fixer's workspace when the incident resolves, escalates or fails", async () => {
+    const resolved = await openReady();
+    resolved.service.command({ type: "ACCEPT_FIX", incidentId: "INC-204" });
+    expect(resolved.ports.fixer.released).toEqual([]);
+    resolved.clock.advance(3000);
+    await flush();
+    expect(resolved.ports.fixer.released).toEqual(["INC-204"]);
+
+    const escalated = await openReady();
+    escalated.service.command({ type: "REJECT_FIX", incidentId: "INC-204" });
+    expect(escalated.ports.fixer.released).toEqual(["INC-204"]);
+
+    const failed = setup({ stepMs: 0, fixerFailsWith: new Error("no fix") });
+    failed.service.openFromAlert(alert);
+    await flush();
+    expect(failed.ports.fixer.released).toEqual(["INC-204"]);
+  });
+
   it("returns to ready with a notice and posts nothing when the merge fails", async () => {
     const { service, ports, clock } = setup({
       stepMs: 0,

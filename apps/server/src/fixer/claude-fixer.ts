@@ -137,6 +137,8 @@ function within<T>(signal: AbortSignal, work: Promise<T>): Promise<T> {
 export class ClaudeFixer implements Fixer {
   /** Workspaces by PR number, kept so a tweak can reuse the checkout and installed modules. */
   private readonly workspaces = new Map<number, Workspace>();
+  /** Checkouts of diagnoses still running, so a shutdown can remove them too. */
+  private readonly inFlight = new Set<Workspace>();
 
   constructor(private readonly options: ClaudeFixerOptions) {}
 
@@ -146,18 +148,23 @@ export class ClaudeFixer implements Fixer {
 
   async diagnose(alert: Alert, onProgress: OnProgress): Promise<Diagnosis> {
     // One incident at a time: a new alert means earlier checkouts are no longer needed.
-    await this.removeWorkspaces();
+    await this.releaseAll();
     const limit = budget(this.options.budgetMs);
     let workspace: Workspace | undefined;
+    let cloning: Promise<Workspace> | undefined;
+    let kept = false;
     try {
       onProgress(step("trace", "Pulling stack trace", "running"));
       const frame = crashFrame(alert);
-      const cloning = Workspace.clone({
+      cloning = Workspace.clone({
         remoteUrl: this.options.remoteUrl,
         branch: this.base,
         base: this.base,
         options: this.options.workspace,
         signal: limit.signal,
+      }).then((ws) => {
+        this.inFlight.add(ws);
+        return ws;
       });
       // Install and count the suite while the runbook search and the first model turn run.
       const preparing = cloning.then(async (ws) => {
@@ -246,7 +253,8 @@ export class ClaudeFixer implements Fixer {
         }),
       );
       this.workspaces.set(opened.number, ws);
-      workspace = undefined;
+      this.inFlight.delete(ws);
+      kept = true;
       onProgress(
         step(
           "fix",
@@ -272,7 +280,17 @@ export class ClaudeFixer implements Fixer {
       throw limit.signal.aborted ? abortError(limit.signal) : error;
     } finally {
       limit.done();
-      await workspace?.remove();
+      if (!kept && cloning) {
+        // A clone that finishes after the failure is removed when it arrives.
+        const removal = cloning.then(
+          (ws) => {
+            this.inFlight.delete(ws);
+            return ws.remove();
+          },
+          () => {},
+        );
+        if (workspace) await removal;
+      }
     }
   }
 
@@ -363,9 +381,18 @@ export class ClaudeFixer implements Fixer {
     }
   }
 
-  async removeWorkspaces(): Promise<void> {
-    const all = [...this.workspaces.values()];
+  async release(incident: Incident): Promise<void> {
+    if (!("diagnosis" in incident)) return;
+    const number = (incident as WithDiagnosis).diagnosis.pullRequest.number;
+    const ws = this.workspaces.get(number);
+    this.workspaces.delete(number);
+    await ws?.remove();
+  }
+
+  async releaseAll(): Promise<void> {
+    const all = [...this.workspaces.values(), ...this.inFlight];
     this.workspaces.clear();
+    this.inFlight.clear();
     await Promise.all(all.map((ws) => ws.remove()));
   }
 

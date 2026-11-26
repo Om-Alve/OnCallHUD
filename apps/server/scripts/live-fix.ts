@@ -24,5 +24,5 @@ try {
   console.error(`${elapsed()}  FAILED: ${error instanceof Error ? error.message : String(error)}`);
   process.exitCode = 1;
 } finally {
-  await fixer.removeWorkspaces();
+  await fixer.releaseAll();
 }

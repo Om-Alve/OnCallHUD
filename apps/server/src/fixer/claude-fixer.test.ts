@@ -1,3 +1,6 @@
+import { mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { Incident, ProgressStep } from "@oncall-hud/protocol";
 import { afterEach, describe, expect, it } from "vitest";
 import { buildPorts } from "../compose";
@@ -46,7 +49,7 @@ class FakeOpener implements PullRequestOpener {
 
 const fixers: ClaudeFixer[] = [];
 afterEach(async () => {
-  await Promise.all(fixers.splice(0).map((fixer) => fixer.removeWorkspaces()));
+  await Promise.all(fixers.splice(0).map((fixer) => fixer.releaseAll()));
   removeTestRepos();
 });
 
@@ -55,6 +58,7 @@ function fixer(input: {
   model: ScriptedModel | ClaudeFixerModel;
   maxTurns?: number;
   budgetMs?: number;
+  parentDir?: string;
 }) {
   const opener = new FakeOpener();
   const created = new ClaudeFixer({
@@ -62,7 +66,11 @@ function fixer(input: {
     runbooks: new FakeRunbooks(),
     pullRequests: opener,
     remoteUrl: input.remote,
-    workspace: { gitEnv: {}, installArgs: OFFLINE_INSTALL },
+    workspace: {
+      gitEnv: {},
+      installArgs: OFFLINE_INSTALL,
+      ...(input.parentDir ? { parentDir: input.parentDir } : {}),
+    },
     maxTurns: input.maxTurns ?? 4,
     budgetMs: input.budgetMs ?? 60_000,
     branchSuffix: () => "abc123",
@@ -221,7 +229,8 @@ describe("ClaudeFixer.tweak", () => {
         call("submit", { ...SUBMIT.input, proposedFixOneLiner: "Warn, then default price to 0" }),
       ],
     ]);
-    const { fixer: claude } = fixer({ remote, model });
+    const parentDir = mkdtempSync(join(tmpdir(), "oncall-fixer-test-"));
+    const { fixer: claude } = fixer({ remote, model, parentDir });
     const diagnosis = await claude.diagnose(
       { ...ALERT, title: "TypeError: reading 'price'", stack: [] },
       () => {},
@@ -257,6 +266,12 @@ describe("ClaudeFixer.tweak", () => {
     expect(typeof tweakPrompt === "string" && tweakPrompt).toContain(
       'Revision requested by the on-call engineer: "Also log a warning"',
     );
+
+    expect(readdirSync(parentDir)).toHaveLength(1);
+    const { instruction: _, ...rest } = incident;
+    await claude.release({ ...rest, phase: "resolved", resolvedAt: 1, diagnosis: tweaked });
+    expect(readdirSync(parentDir)).toEqual([]);
+    rmSync(parentDir, { recursive: true, force: true });
   }, 30_000);
 });
 

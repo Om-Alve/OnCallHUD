@@ -234,6 +234,14 @@ export class IncidentService {
       this.active = null;
       active.cancelSeriesTimer?.();
       active.cancelSeriesTimer = undefined;
+      this.options.ports.fixer
+        .release(incident)
+        .catch((error) =>
+          this.options.log(
+            `Releasing the fixer's workspace failed for ${incident.incidentId}`,
+            error,
+          ),
+        );
       this.recent = [
         {
           incidentId: incident.incidentId,

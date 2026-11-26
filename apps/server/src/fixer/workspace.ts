@@ -99,6 +99,8 @@ export interface WorkspaceOptions {
   gitEnv: Record<string, string>;
   installArgs?: string[];
   testTimeoutMs?: number;
+  /** Where checkouts are made; the system temp directory by default. */
+  parentDir?: string;
 }
 
 export const DEFAULT_INSTALL_ARGS = [
@@ -123,7 +125,9 @@ export class Workspace {
     options: WorkspaceOptions;
     signal?: AbortSignal;
   }): Promise<Workspace> {
-    const root = await realpath(await mkdtemp(join(tmpdir(), "oncall-fix-")));
+    const root = await realpath(
+      await mkdtemp(join(input.options.parentDir ?? tmpdir(), "oncall-fix-")),
+    );
     const workspace = new Workspace(root, input.options);
     await workspace.git(
       ["clone", "-q", "--depth", "20", "--branch", input.branch, input.remoteUrl, root],

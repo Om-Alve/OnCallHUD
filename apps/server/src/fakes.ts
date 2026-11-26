@@ -65,6 +65,7 @@ function delay(ms: number): Promise<void> {
 export class FakeFixer implements Fixer {
   readonly diagnoseCalls: Alert[] = [];
   readonly tweakCalls: { incidentId: string; instruction: string }[] = [];
+  readonly released: string[] = [];
 
   constructor(private readonly options: { stepMs: number; failWith?: Error }) {}
 
@@ -89,6 +90,12 @@ export class FakeFixer implements Fixer {
       pullRequest: { ...FAKE_DIAGNOSIS.pullRequest, testsPassed: 19, testsTotal: 19 },
     };
   }
+
+  async release(incident: Incident): Promise<void> {
+    this.released.push(incident.incidentId);
+  }
+
+  async releaseAll(): Promise<void> {}
 }
 
 /** A fix line that visibly follows the instruction, so fake runs show the tweak on the lens. */

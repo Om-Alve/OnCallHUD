@@ -34,6 +34,10 @@ export type OnProgress = (step: ProgressStep) => void;
 export interface Fixer {
   diagnose(alert: Alert, onProgress: OnProgress): Promise<Diagnosis>;
   tweak(incident: Incident, instruction: string, onProgress: OnProgress): Promise<Diagnosis>;
+  /** Frees what the fixer keeps for this incident, such as its checkout, once it has closed. */
+  release(incident: Incident): Promise<void>;
+  /** Frees everything, including work still running; called on shutdown. */
+  releaseAll(): Promise<void>;
 }
 
 export interface SourceControl {
