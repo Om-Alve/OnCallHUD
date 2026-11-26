@@ -4,6 +4,7 @@ import type { DeepgramConfig } from "./deepgram";
 import { DEFAULT_FAKE_TRANSCRIPT } from "./fakes";
 import type { NotionConfig } from "./notion";
 import type { SlackConfig } from "./slack";
+import { DEFAULT_STATE_FILE } from "./state";
 
 const EnvSchema = z.object({
   PORT: z.coerce.number().int().nonnegative().default(8787),
@@ -45,6 +46,10 @@ const EnvSchema = z.object({
   ),
   DEMO_CRASH_COUNT: z.coerce.number().int().positive().default(12),
   DEMO_CRASH_SPREAD_MS: z.coerce.number().int().nonnegative().default(2000),
+  STATE_FILE: z.preprocess(
+    (value) => (typeof value === "string" ? value.trim() || undefined : value),
+    z.string().default(DEFAULT_STATE_FILE),
+  ),
 });
 
 /** Returns the group when all of it is set, undefined when none is, and throws on a partial group. */
@@ -69,6 +74,8 @@ export interface Config {
   sentryWebhookSecret: string;
   fakeAgentStepMs: number;
   services: string[];
+  /** JSON file holding the next incident number across restarts. */
+  stateFile: string;
   handles: Handles;
   notion?: NotionConfig;
   anthropic?: {
@@ -114,6 +121,7 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
     sentryWebhookSecret: result.data.SENTRY_WEBHOOK_SECRET,
     fakeAgentStepMs: result.data.FAKE_AGENT_STEP_MS,
     services: result.data.SERVICES,
+    stateFile: data.STATE_FILE,
     handles: loadHandles(env),
     notion: loadNotionConfig(env),
     ...(anthropic && {

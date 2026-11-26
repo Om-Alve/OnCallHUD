@@ -3,6 +3,7 @@ import { type Config, loadConfig } from "./config";
 import type { Logger } from "./incident-service";
 import type { Ports } from "./ports";
 import { startServer } from "./server";
+import { FileStateStore } from "./state";
 
 const log: Logger = (message, error) =>
   error === undefined ? console.error(message) : console.error(message, error);
@@ -20,6 +21,7 @@ try {
 const server = await startServer(config, {
   ports,
   now: Date.now,
+  state: new FileStateStore(config.stateFile, log),
   setTimer: (fn, ms) => {
     const timer = setTimeout(fn, ms);
     return () => clearTimeout(timer);

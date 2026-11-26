@@ -18,6 +18,7 @@ import {
   tweakedText,
 } from "./chat-text";
 import type { Alert, ChatTarget, NeedsHumanReason, Ports } from "./ports";
+import type { StateStore } from "./state";
 
 export type Command = Exclude<ClientMessage, { type: "SYNC" | "VOICE_TWEAK" }>;
 export type VoiceTweak = Extract<ClientMessage, { type: "VOICE_TWEAK" }>;
@@ -31,6 +32,8 @@ export interface IncidentServiceOptions {
   services: string[];
   handles: Handles;
   now: () => number;
+  /** Holds the next incident number across restarts. */
+  state: StateStore;
   setTimer: (fn: () => void, ms: number) => () => void;
   log: Logger;
 }
@@ -47,7 +50,6 @@ interface Active {
 
 type Effect<P extends Phase> = (incident: IncidentIn<P>, active: Active) => void;
 
-const FIRST_INCIDENT_NUMBER = 204;
 export const NOT_UNDERSTOOD = "Didn't catch that. Hold and speak again.";
 
 /** A transcript worth sending to the fixer: at least two words once punctuation is gone. */
@@ -95,7 +97,6 @@ function closedAt(incident: Incident, now: number): number {
 export class IncidentService {
   private active: Active | null = null;
   private recent: RecentIncident[] = [];
-  private nextNumber = FIRST_INCIDENT_NUMBER;
   private readonly subscribers = new Set<(message: ServerMessage) => void>();
 
   constructor(private readonly options: IncidentServiceOptions) {}
@@ -122,8 +123,10 @@ export class IncidentService {
       );
       return { duplicate: true };
     }
+    const number = this.options.state.load().nextIncidentNumber;
+    this.options.state.save({ ...this.options.state.load(), nextIncidentNumber: number + 1 });
     const incident: Incident = {
-      incidentId: `INC-${this.nextNumber++}`,
+      incidentId: `INC-${number}`,
       service: alert.service,
       severity: alert.level === "fatal" || alert.level === "error" ? "P1" : "P2",
       sentryIssueUrl: alert.issueUrl,

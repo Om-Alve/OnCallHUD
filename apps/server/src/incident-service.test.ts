@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { createFakePorts, type FakePorts } from "./fakes";
 import { IncidentService } from "./incident-service";
 import type { Alert } from "./ports";
+import { MemoryStateStore, type StateStore } from "./state";
 
 const OPENED_AT = 1_764_000_000_000;
 
@@ -41,7 +42,10 @@ function fakeClock(start: number) {
 
 const flush = () => new Promise<void>((resolve) => setImmediate(resolve));
 
-function setup(failures: Parameters<typeof createFakePorts>[0] = { stepMs: 0 }) {
+function setup(
+  failures: Parameters<typeof createFakePorts>[0] = { stepMs: 0 },
+  state: StateStore = new MemoryStateStore(),
+) {
   const ports: FakePorts = createFakePorts(failures);
   const clock = fakeClock(OPENED_AT);
   const logged: string[] = [];
@@ -50,6 +54,7 @@ function setup(failures: Parameters<typeof createFakePorts>[0] = { stepMs: 0 }) 
     services: ["checkout-api"],
     handles: { onCall: "@om", backup: "@maya" },
     now: clock.now,
+    state,
     setTimer: clock.setTimer,
     log: (message) => logged.push(message),
   });
@@ -76,6 +81,16 @@ async function openReady() {
 }
 
 describe("IncidentService", () => {
+  it("continues the incident numbers kept in a shared state store", async () => {
+    const state = new MemoryStateStore();
+    const first = setup({ stepMs: 0 }, state);
+    expect(first.service.openFromAlert(alert)).toEqual({ incidentId: "INC-204" });
+    const second = setup({ stepMs: 0 }, state);
+    expect(second.service.openFromAlert(alert)).toEqual({ incidentId: "INC-205" });
+    expect(state.load()).toEqual({ nextIncidentNumber: 206 });
+    await flush();
+  });
+
   it("reaches ready with the diagnosis, error series and log page", async () => {
     const { service, ports } = await openReady();
     const snapshot = service.snapshot();

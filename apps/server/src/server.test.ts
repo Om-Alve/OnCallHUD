@@ -8,6 +8,7 @@ import { loadConfig } from "./config";
 import { createFakePorts, type FakePorts } from "./fakes";
 import { FIXTURE_PATH, signSentryBody } from "./sentry";
 import { type RunningServer, startServer } from "./server";
+import { MemoryStateStore } from "./state";
 
 const SECRET = "test-secret";
 const fixture = readFileSync(FIXTURE_PATH, "utf8");
@@ -66,6 +67,7 @@ async function start(
   running = await startServer(config, {
     ports,
     now: Date.now,
+    state: new MemoryStateStore(),
     setTimer: (fn, ms) => {
       const timer = setTimeout(fn, ms);
       return () => clearTimeout(timer);
