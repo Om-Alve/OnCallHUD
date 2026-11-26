@@ -20,7 +20,12 @@
     "demo:tunnel": "pnpm --filter @oncall-hud/server demo:tunnel",
     "demo:app": "pnpm --filter @oncall-hud/server demo:app",
     "demo:up": "pnpm --filter @oncall-hud/server demo:up",
-    "demo:down": "pnpm --filter @oncall-hud/server demo:down"
+    "demo:down": "pnpm --filter @oncall-hud/server demo:down",
+    "sim:screens": "pnpm --filter @oncall-hud/plugin run sim:screens",
+    "sim:e2e": "pnpm --filter @oncall-hud/plugin run sim:e2e",
+    "sim:restore": "pnpm --filter @oncall-hud/plugin run sim:restore",
+    "sim:build": "pnpm --filter @oncall-hud/plugin run sim:build",
+    "plugin:pack": "pnpm --filter @oncall-hud/plugin run pack"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.9",
