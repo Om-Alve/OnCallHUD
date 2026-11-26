@@ -51,6 +51,10 @@ export interface WaitOptions {
 export interface RigOptions {
   /** Path the simulator opens on the Vite server. */
   path?: string;
+  /** "build" serves a production build (vite build, then vite preview) instead of the dev server.
+   * A production build writes no "[page]" or "[effect]" lines, so only the hub and screenshots
+   * can observe it. */
+  app?: "dev" | "build";
   snapshot: Snapshot;
   extraRoute?: ExtraRoute;
 }
@@ -79,6 +83,9 @@ export interface BaseRig {
   ): Promise<T>;
   /** Waits for a "[page]" line after `since` that satisfies `match`. */
   waitForPage(what: string, since: number, match: (page: PageLine) => boolean): Promise<PageLine>;
+  /** Stops the simulator this rig launched and launches it again on the same page, the way the
+   * WebView restarts on a phone. Console ids start again from 0 afterwards. */
+  relaunchSimulator(): Promise<void>;
   pass(what: string): void;
 }
 
@@ -175,6 +182,12 @@ class Processes {
     return child;
   }
 
+  async stop(name: string): Promise<void> {
+    const index = this.children.findIndex((c) => c.name === name);
+    const entry = index >= 0 ? this.children.splice(index, 1)[0] : undefined;
+    if (entry !== undefined) await stopGroup(entry.child);
+  }
+
   async stopAll(): Promise<void> {
     await Promise.all(this.children.splice(0).map(({ child }) => stopGroup(child)));
   }
@@ -229,7 +242,7 @@ function parseLine<T>(entry: ConsoleEntry, prefix: string): T | null {
   }
 }
 
-function makeRig(serverUrl: string): BaseRig {
+function makeRig(serverUrl: string, relaunchSimulator: () => Promise<void>): BaseRig {
   const consoleSince = async (since = -1): Promise<ConsoleEntry[]> => {
     const query = since >= 0 ? `?since_id=${since}` : "";
     const body = (await (await automation(`/api/console${query}`)).json()) as {
@@ -293,6 +306,7 @@ function makeRig(serverUrl: string): BaseRig {
         () => lastPages(since),
       );
     },
+    relaunchSimulator,
     pass(what) {
       console.log(`  ok  ${what}`);
     },
@@ -318,9 +332,12 @@ interface Backend {
   stop(): Promise<void>;
 }
 
+const BUILD_DIR = join(ARTIFACTS_DIR, "build");
+
 async function run<R>(
   name: string,
   path: string | undefined,
+  app: "dev" | "build",
   backend: Backend,
   makeBody: (base: BaseRig) => R,
   body: (rig: R) => Promise<void>,
@@ -350,28 +367,55 @@ async function run<R>(
     await assertPortFree(AUTOMATION_PORT, "simulator automation");
     await backend.start(processes);
 
-    processes.start(
-      "vite",
-      join(PLUGIN_DIR, "node_modules/.bin/vite"),
-      ["--port", String(VITE_PORT), "--strictPort", "--host", "127.0.0.1"],
-      { VITE_SERVER_URL: backend.url },
-    );
+    const vite = join(PLUGIN_DIR, "node_modules/.bin/vite");
+    const listen = ["--port", String(VITE_PORT), "--strictPort", "--host", "127.0.0.1"];
+    if (app === "build") {
+      execFileSync(vite, ["build", "--outDir", BUILD_DIR, "--emptyOutDir"], {
+        cwd: PLUGIN_DIR,
+        env: { ...process.env, VITE_SERVER_URL: backend.url },
+        stdio: "ignore",
+      });
+      processes.start("vite", vite, ["preview", "--outDir", BUILD_DIR, ...listen], {});
+    } else {
+      processes.start("vite", vite, listen, { VITE_SERVER_URL: backend.url });
+    }
     const appUrl = `http://127.0.0.1:${VITE_PORT}${path ?? "/"}`;
-    await poll("the Vite dev server", async () => (await fetch(appUrl)).ok, { timeoutMs: 20000 });
+    await poll("the Vite server", async () => (await fetch(appUrl)).ok, { timeoutMs: 20000 });
 
-    processes.start(
-      "simulator",
-      SIMULATOR_BIN,
-      ["--automation-port", String(AUTOMATION_PORT), "--no-glow", ...audioDeviceArgs(), appUrl],
-      {},
-    );
-    await poll(
-      "the simulator automation API",
-      async () => (await (await fetch(`${AUTOMATION}/api/ping`)).text()).includes("pong"),
-      { timeoutMs: 30000 },
-    );
+    const audio = audioDeviceArgs();
+    const launchSimulator = async () => {
+      processes.start(
+        "simulator",
+        SIMULATOR_BIN,
+        ["--automation-port", String(AUTOMATION_PORT), "--no-glow", ...audio, appUrl],
+        {},
+      );
+      await poll(
+        "the simulator automation API",
+        async () => (await (await fetch(`${AUTOMATION}/api/ping`)).text()).includes("pong"),
+        { timeoutMs: 30000 },
+      );
+    };
+    await launchSimulator();
+    const relaunch = async () => {
+      await saveConsole(`${name.replace(/[^a-z0-9-]/gi, "-")}-before-relaunch`);
+      await processes.stop("simulator");
+      await poll(
+        "the automation port to close",
+        async () => {
+          try {
+            await assertPortFree(AUTOMATION_PORT, "simulator automation");
+            return true;
+          } catch {
+            return false;
+          }
+        },
+        { timeoutMs: 10000 },
+      );
+      await launchSimulator();
+    };
 
-    await body(makeBody(makeRig(backend.url)));
+    await body(makeBody(makeRig(backend.url, relaunch)));
     console.log(`${name}: PASS`);
   } catch (error) {
     failed = true;
@@ -399,6 +443,7 @@ export async function runScenario(
   await run(
     name,
     options.path,
+    options.app ?? "dev",
     {
       url: hubUrl,
       async start() {
@@ -423,6 +468,7 @@ export async function runServerScenario(
   await run(
     name,
     undefined,
+    "dev",
     {
       url,
       async start(processes) {
