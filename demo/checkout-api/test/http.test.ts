@@ -73,6 +73,32 @@ describe("http", () => {
     });
   });
 
+  it("changes a line's quantity and removes the line at 0", async () => {
+    const id = await createCart();
+    await request("POST", `/carts/${id}/items`, {
+      sku: "MUG-01",
+      name: "Stoneware mug",
+      price: 1800,
+    });
+    await request("POST", `/carts/${id}/items`, { sku: "TEA-12", name: "Sencha tin", price: 2200 });
+
+    const changed = await request("PATCH", `/carts/${id}/items/MUG-01`, { quantity: 4 });
+    assert.equal(changed.status, 200);
+    assert.deepEqual(changed.body.items, [
+      { sku: "MUG-01", name: "Stoneware mug", price: 1800, quantity: 4 },
+      { sku: "TEA-12", name: "Sencha tin", price: 2200, quantity: 1 },
+    ]);
+
+    const removed = await request("PATCH", `/carts/${id}/items/TEA-12`, { quantity: 0 });
+    assert.deepEqual(removed.body.items, [
+      { sku: "MUG-01", name: "Stoneware mug", price: 1800, quantity: 4 },
+    ]);
+    assert.deepEqual(await request("PATCH", `/carts/${id}/items/MUG-01`, { quantity: -1 }), {
+      status: 400,
+      body: { error: "quantity must be a non-negative integer" },
+    });
+  });
+
   it("rejects malformed line items with 400", async () => {
     const id = await createCart();
     assert.deepEqual(await request("POST", `/carts/${id}/items`, { sku: "MUG-01", price: 1800 }), {

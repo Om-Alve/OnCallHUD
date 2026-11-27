@@ -2,7 +2,7 @@ import express, { type ErrorRequestHandler, type Express } from "express";
 import pkg from "../package.json" with { type: "json" };
 import { CartStore } from "./carts.ts";
 import { findDiscount, priceCart } from "./checkout.ts";
-import { parseCheckoutRequest, parseLineItem } from "./validation.ts";
+import { parseCheckoutRequest, parseLineItem, parseQuantity } from "./validation.ts";
 
 const handleError: ErrorRequestHandler = (err, _req, res, _next) => {
   const status = typeof err?.status === "number" ? err.status : 500;
@@ -47,6 +47,20 @@ export function createApp(store = new CartStore()): Express {
       return;
     }
     res.status(201).json(store.addItem(cart, item.value));
+  });
+
+  app.patch("/carts/:id/items/:sku", (req, res) => {
+    const cart = store.get(req.params.id);
+    if (!cart) {
+      res.status(404).json({ error: "cart not found" });
+      return;
+    }
+    const quantity = parseQuantity(req.body);
+    if (!quantity.ok) {
+      res.status(400).json({ error: quantity.error });
+      return;
+    }
+    res.json(store.setQuantity(cart, req.params.sku, quantity.value));
   });
 
   app.post("/checkout", (req, res) => {

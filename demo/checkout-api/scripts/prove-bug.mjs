@@ -1,14 +1,35 @@
 #!/usr/bin/env node
-// Reproduces the empty-cart checkout crash against a real server process.
-// Exits 0 only when POST /checkout answers 500 and the server logs the TypeError
-// with a stack frame in src/checkout.ts.
+// Reproduces a crash of 2.14.3 against a real server process.
+// Usage: scripts/prove-bug.mjs [checkout | cart-quantity]   (default checkout)
+//   checkout       POST /checkout of an empty cart, a TypeError in src/checkout.ts
+//   cart-quantity  PATCH of a SKU the cart does not hold, a TypeError in src/carts.ts
+// Exits 0 only when the request answers 500 and the server logs the TypeError with a stack frame
+// in that file.
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { relative } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const appDir = fileURLToPath(new URL("..", import.meta.url));
-const expectedError = "TypeError: Cannot read properties of undefined (reading 'price')";
+const crashes = {
+  checkout: {
+    error: "TypeError: Cannot read properties of undefined (reading 'price')",
+    file: "src/checkout.ts",
+    request: (cartId) => ["POST", "/checkout", { cartId }],
+  },
+  "cart-quantity": {
+    error: "TypeError: Cannot set properties of undefined (setting 'quantity')",
+    file: "src/carts.ts",
+    request: (cartId) => ["PATCH", `/carts/${cartId}/items/MUG-01`, { quantity: 2 }],
+  },
+};
+const name = process.argv[2] ?? "checkout";
+const crash = crashes[name];
+if (!crash) {
+  console.error(`unknown crash ${name}; one of ${Object.keys(crashes).join(", ")}`);
+  process.exit(1);
+}
+const expectedError = crash.error;
 
 const env = { ...process.env, PORT: "0" };
 delete env.SENTRY_DSN;
@@ -44,15 +65,16 @@ const baseUrl = `http://127.0.0.1:${port}`;
 const cart = await (await fetch(`${baseUrl}/carts`, { method: "POST" })).json();
 console.log(`created empty cart ${cart.id}`);
 
-const response = await fetch(`${baseUrl}/checkout`, {
-  method: "POST",
+const [method, path, body] = crash.request(cart.id);
+const response = await fetch(`${baseUrl}${path}`, {
+  method,
   headers: { "content-type": "application/json" },
-  body: JSON.stringify({ cartId: cart.id }),
+  body: JSON.stringify(body),
 });
-console.log(`POST /checkout -> ${response.status} ${await response.text()}`);
+console.log(`${method} ${path} -> ${response.status} ${await response.text()}`);
 
 const deadline = Date.now() + 2_000;
-while (!stderr.includes("src/checkout.ts") && Date.now() < deadline) {
+while (!stderr.includes(crash.file) && Date.now() < deadline) {
   await new Promise((resolve) => setTimeout(resolve, 20));
 }
 
@@ -60,8 +82,11 @@ if (response.status !== 500) fail(`expected status 500, got ${response.status}`)
 if (!stderr.includes(expectedError)) fail(`server did not log "${expectedError}"`);
 
 const errorAt = stderr.indexOf(expectedError);
-const frame = stderr.slice(errorAt).match(/((?:file:\/\/)?[^\s()]*src\/checkout\.ts):(\d+):(\d+)/);
-if (!frame) fail("no stack frame in src/checkout.ts after the TypeError");
+const framePattern = new RegExp(
+  `((?:file://)?[^\\s()]*${crash.file.replace(".", "\\.")}):(\\d+):(\\d+)`,
+);
+const frame = stderr.slice(errorAt).match(framePattern);
+if (!frame) fail(`no stack frame in ${crash.file} after the TypeError`);
 
 clearTimeout(timeout);
 server.kill();

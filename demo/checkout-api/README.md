@@ -23,6 +23,7 @@ Set `SENTRY_DSN` to report errors to Sentry. `SENTRY_ENVIRONMENT` defaults to `p
 | POST | `/carts` | |
 | GET | `/carts/:id` | |
 | POST | `/carts/:id/items` | `{ sku, name, price, quantity? }` |
+| PATCH | `/carts/:id/items/:sku` | `{ quantity }`; 0 removes the line |
 | POST | `/checkout` | `{ cartId, discountCode? }` |
 
 Discount codes: `SAVE10` (10% off), `FLAT5` ($5 off), `FREESHIP`. Shipping is $6.99 below $75

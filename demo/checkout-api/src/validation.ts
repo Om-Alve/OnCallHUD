@@ -28,6 +28,15 @@ export function parseLineItem(body: unknown): Parsed<LineItem> {
   return { ok: true, value: { sku, name, price, quantity } };
 }
 
+export function parseQuantity(body: unknown): Parsed<number> {
+  if (!isRecord(body)) return { ok: false, error: "body must be a JSON object" };
+  const { quantity } = body;
+  if (!Number.isInteger(quantity) || (quantity as number) < 0) {
+    return { ok: false, error: "quantity must be a non-negative integer" };
+  }
+  return { ok: true, value: quantity as number };
+}
+
 export interface CheckoutRequest {
   cartId: string;
   discountCode?: string;

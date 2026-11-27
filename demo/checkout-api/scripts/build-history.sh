@@ -1,7 +1,11 @@
 #!/usr/bin/env bash
-# Force-pushes a fixed two-commit history of checkout-api to a remote branch:
-#   1. "Release 2.14.2"  the committed tree with scripts/history/2.14.3.patch reversed
-#   2. the 2.14.3 commit the committed tree as is
+# Force-pushes a fixed history of checkout-api to a remote branch:
+#   1. "Release 2.14.2"                  the committed tree with every scripts/history patch reversed
+#   2. "Let clients change ..."          1-cart-quantity.patch: brings in the setQuantity crash
+#   3. "Add first-item promotion"        2-first-item-promotion.patch: brings in the empty-cart crash
+#   4. "Release 2.14.3"                  3-release-2.14.3.patch: the version bump; the tree as committed
+# Each bug comes in with the feature that wrote it and the release is its own commit, as in a
+# repository where a revert of the feature does not also undo the release.
 # The tree comes from this checkout's HEAD, not the working directory, and the
 # scripts/ directory is left out, so every run produces the same commit SHAs.
 #
@@ -50,18 +54,28 @@ mkdir -p "$work/repo"
 GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git init -q -b "$branch" "$work/repo"
 
 git -C "$top" archive --format=tar "HEAD:$prefix" | tar -xf - -C "$work/repo"
-mv "$work/repo/scripts/history/2.14.3.patch" "$work/2.14.3.patch"
+mv "$work/repo/scripts/history" "$work/history"
 rm -rf "$work/repo/scripts"
 
-build_git apply -R "$work/2.14.3.patch"
+for patch in 3-release-2.14.3 2-first-item-promotion 1-cart-quantity; do
+  build_git apply -R "$work/history/$patch.patch"
+done
 commit "2026-11-18T10:12:00+00:00" "Release 2.14.2"
 
-build_git apply "$work/2.14.3.patch"
-commit "2026-11-24T16:47:00+00:00" "Add first-item promotion and release 2.14.3
+build_git apply "$work/history/1-cart-quantity.patch"
+commit "2026-11-20T14:05:00+00:00" "Let clients change a line's quantity
+
+PATCH /carts/:id/items/:sku sets the quantity of a line; 0 removes it."
+
+build_git apply "$work/history/2-first-item-promotion.patch"
+commit "2026-11-24T16:47:00+00:00" "Add first-item promotion
 
 The first item in a cart gets 10% off when it costs \$50 or more.
 The discount shows up as \`promotion\` in the checkout summary and is
 taken before discount codes, shipping and tax."
+
+build_git apply "$work/history/3-release-2.14.3.patch"
+commit "2026-11-24T17:05:00+00:00" "Release 2.14.3"
 
 new_head=$(build_git rev-parse HEAD)
 current=$(git ls-remote "$remote" "refs/heads/$branch" | cut -f1)

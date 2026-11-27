@@ -1,0 +1,124 @@
+diff --git a/README.md b/README.md
+index 0bbe035..34b054f 100644
+--- a/README.md
++++ b/README.md
+@@ -23,6 +23,7 @@ Set `SENTRY_DSN` to report errors to Sentry. `SENTRY_ENVIRONMENT` defaults to `p
+ | POST | `/carts` | |
+ | GET | `/carts/:id` | |
+ | POST | `/carts/:id/items` | `{ sku, name, price, quantity? }` |
++| PATCH | `/carts/:id/items/:sku` | `{ quantity }`; 0 removes the line |
+ | POST | `/checkout` | `{ cartId, discountCode? }` |
+ 
+ Discount codes: `SAVE10` (10% off), `FLAT5` ($5 off), `FREESHIP`. Shipping is $6.99 below $75
+diff --git a/src/app.ts b/src/app.ts
+index e030ad1..84950f1 100644
+--- a/src/app.ts
++++ b/src/app.ts
+@@ -2,7 +2,7 @@ import express, { type ErrorRequestHandler, type Express } from "express";
+ import pkg from "../package.json" with { type: "json" };
+ import { CartStore } from "./carts.ts";
+ import { findDiscount, priceCart } from "./checkout.ts";
+-import { parseCheckoutRequest, parseLineItem } from "./validation.ts";
++import { parseCheckoutRequest, parseLineItem, parseQuantity } from "./validation.ts";
+ 
+ const handleError: ErrorRequestHandler = (err, _req, res, _next) => {
+   const status = typeof err?.status === "number" ? err.status : 500;
+@@ -49,6 +49,20 @@ export function createApp(store = new CartStore()): Express {
+     res.status(201).json(store.addItem(cart, item.value));
+   });
+ 
++  app.patch("/carts/:id/items/:sku", (req, res) => {
++    const cart = store.get(req.params.id);
++    if (!cart) {
++      res.status(404).json({ error: "cart not found" });
++      return;
++    }
++    const quantity = parseQuantity(req.body);
++    if (!quantity.ok) {
++      res.status(400).json({ error: quantity.error });
++      return;
++    }
++    res.json(store.setQuantity(cart, req.params.sku, quantity.value));
++  });
++
+   app.post("/checkout", (req, res) => {
+     const request = parseCheckoutRequest(req.body);
+     if (!request.ok) {
+diff --git a/src/carts.ts b/src/carts.ts
+index 40fbdb0..c2915cc 100644
+--- a/src/carts.ts
++++ b/src/carts.ts
+@@ -20,4 +20,16 @@ export class CartStore {
+     else cart.items.push({ ...item });
+     return cart;
+   }
++
++  /** Sets the quantity of the line with this SKU; 0 removes the line. */
++  setQuantity(cart: Cart, sku: string, quantity: number): Cart {
++    if (quantity === 0) {
++      cart.items = cart.items.filter((line) => line.sku !== sku);
++      return cart;
++    }
++    // The cart page only offers quantity changes for lines it shows.
++    const line = cart.items.find((item) => item.sku === sku) as LineItem;
++    line.quantity = quantity;
++    return cart;
++  }
+ }
+diff --git a/src/validation.ts b/src/validation.ts
+index fa17c7b..5aff379 100644
+--- a/src/validation.ts
++++ b/src/validation.ts
+@@ -28,6 +28,15 @@ export function parseLineItem(body: unknown): Parsed<LineItem> {
+   return { ok: true, value: { sku, name, price, quantity } };
+ }
+ 
++export function parseQuantity(body: unknown): Parsed<number> {
++  if (!isRecord(body)) return { ok: false, error: "body must be a JSON object" };
++  const { quantity } = body;
++  if (!Number.isInteger(quantity) || (quantity as number) < 0) {
++    return { ok: false, error: "quantity must be a non-negative integer" };
++  }
++  return { ok: true, value: quantity as number };
++}
++
+ export interface CheckoutRequest {
+   cartId: string;
+   discountCode?: string;
+diff --git a/test/http.test.ts b/test/http.test.ts
+index f14411e..33fcfd3 100644
+--- a/test/http.test.ts
++++ b/test/http.test.ts
+@@ -72,6 +72,32 @@ describe("http", () => {
+     });
+   });
+ 
++  it("changes a line's quantity and removes the line at 0", async () => {
++    const id = await createCart();
++    await request("POST", `/carts/${id}/items`, {
++      sku: "MUG-01",
++      name: "Stoneware mug",
++      price: 1800,
++    });
++    await request("POST", `/carts/${id}/items`, { sku: "TEA-12", name: "Sencha tin", price: 2200 });
++
++    const changed = await request("PATCH", `/carts/${id}/items/MUG-01`, { quantity: 4 });
++    assert.equal(changed.status, 200);
++    assert.deepEqual(changed.body.items, [
++      { sku: "MUG-01", name: "Stoneware mug", price: 1800, quantity: 4 },
++      { sku: "TEA-12", name: "Sencha tin", price: 2200, quantity: 1 },
++    ]);
++
++    const removed = await request("PATCH", `/carts/${id}/items/TEA-12`, { quantity: 0 });
++    assert.deepEqual(removed.body.items, [
++      { sku: "MUG-01", name: "Stoneware mug", price: 1800, quantity: 4 },
++    ]);
++    assert.deepEqual(await request("PATCH", `/carts/${id}/items/MUG-01`, { quantity: -1 }), {
++      status: 400,
++      body: { error: "quantity must be a non-negative integer" },
++    });
++  });
++
+   it("rejects malformed line items with 400", async () => {
+     const id = await createCart();
+     assert.deepEqual(await request("POST", `/carts/${id}/items`, { sku: "MUG-01", price: 1800 }), {

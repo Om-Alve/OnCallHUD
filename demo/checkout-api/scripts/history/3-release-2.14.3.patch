@@ -1,0 +1,44 @@
+diff --git a/package-lock.json b/package-lock.json
+index a9bfd45..ae2000d 100644
+--- a/package-lock.json
++++ b/package-lock.json
+@@ -1,12 +1,12 @@
+ {
+   "name": "checkout-api",
+-  "version": "2.14.2",
++  "version": "2.14.3",
+   "lockfileVersion": 3,
+   "requires": true,
+   "packages": {
+     "": {
+       "name": "checkout-api",
+-      "version": "2.14.2",
++      "version": "2.14.3",
+       "dependencies": {
+         "@sentry/node": "^11.17.0",
+         "express": "^5.3.0"
+diff --git a/package.json b/package.json
+index 9e8b689..74c596a 100644
+--- a/package.json
++++ b/package.json
+@@ -1,6 +1,6 @@
+ {
+   "name": "checkout-api",
+-  "version": "2.14.2",
++  "version": "2.14.3",
+   "description": "Cart and checkout pricing service",
+   "private": true,
+   "type": "module",
+diff --git a/test/http.test.ts b/test/http.test.ts
+index 9acfd2b..689e1bb 100644
+--- a/test/http.test.ts
++++ b/test/http.test.ts
+@@ -36,7 +36,7 @@ describe("http", () => {
+   it("reports health and version", async () => {
+     assert.deepEqual(await request("GET", "/healthz"), {
+       status: 200,
+-      body: { status: "ok", version: "2.14.2" },
++      body: { status: "ok", version: "2.14.3" },
+     });
+   });
+ 
