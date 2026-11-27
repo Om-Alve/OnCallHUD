@@ -1,0 +1,25 @@
+{
+  "id": "7867467117",
+  "shortId": "CHECKOUT-API-5",
+  "title": "TypeError: Cannot read properties of undefined (reading 'price')",
+  "culprit": "POST /checkout",
+  "permalink": "https://none-w04.sentry.io/issues/7867467117/",
+  "level": "error",
+  "status": "resolved",
+  "substatus": null,
+  "platform": "node",
+  "project": {
+    "id": "4512493408288768",
+    "name": "checkout-api",
+    "slug": "checkout-api",
+    "platform": "node-express"
+  },
+  "type": "error",
+  "issueType": "error",
+  "issueCategory": "error",
+  "isUnhandled": true,
+  "count": "324",
+  "userCount": 2,
+  "firstSeen": "2026-11-25T18:13:23.026000Z",
+  "lastSeen": "2026-11-26T07:12:54Z"
+}

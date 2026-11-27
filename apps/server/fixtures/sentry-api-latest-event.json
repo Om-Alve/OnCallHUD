@@ -1,0 +1,130 @@
+{
+  "id": "ff8bc6003a804903b5c6b6dce3eea376",
+  "groupID": "7867467117",
+  "eventID": "ff8bc6003a804903b5c6b6dce3eea376",
+  "projectID": "4512493408288768",
+  "title": "TypeError: Cannot read properties of undefined (reading 'price')",
+  "culprit": "POST /checkout",
+  "dateCreated": "2026-11-26T07:12:54.122000Z",
+  "dateReceived": "2026-11-26T07:12:54.152733Z",
+  "platform": "node",
+  "entries": [
+    {
+      "type": "exception",
+      "data": {
+        "values": [
+          {
+            "type": "TypeError",
+            "value": "Cannot read properties of undefined (reading 'price')",
+            "mechanism": {
+              "type": "auto.http.express",
+              "handled": false
+            },
+            "stacktrace": {
+              "frames": [
+                {
+                  "filename": "node:diagnostics_channel",
+                  "absPath": "node:diagnostics_channel",
+                  "module": "node:diagnostics_channel",
+                  "function": "Channel.runStores",
+                  "lineNo": 177,
+                  "colNo": 12,
+                  "inApp": false
+                },
+                {
+                  "filename": "node:diagnostics_channel",
+                  "absPath": "node:diagnostics_channel",
+                  "module": "node:diagnostics_channel",
+                  "function": null,
+                  "lineNo": 100,
+                  "colNo": 18,
+                  "inApp": false
+                },
+                {
+                  "filename": "node:internal/async_local_storage/async_hooks",
+                  "absPath": "node:internal/async_local_storage/async_hooks",
+                  "module": "async_hooks",
+                  "function": "AsyncLocalStorage.run",
+                  "lineNo": 80,
+                  "colNo": 14,
+                  "inApp": false
+                },
+                {
+                  "filename": "node:diagnostics_channel",
+                  "absPath": "node:diagnostics_channel",
+                  "module": "node:diagnostics_channel",
+                  "function": "run",
+                  "lineNo": 168,
+                  "colNo": 14,
+                  "inApp": false
+                },
+                {
+                  "filename": "/Users/om/.t3/projects/even-realities-hackathon/oncall-hud/demo/checkout-api/node_modules/router/lib/layer.js",
+                  "absPath": "/Users/om/.t3/projects/even-realities-hackathon/oncall-hud/demo/checkout-api/node_modules/router/lib/layer.js",
+                  "module": "router.lib:layer",
+                  "function": null,
+                  "lineNo": 158,
+                  "colNo": 14,
+                  "inApp": false
+                },
+                {
+                  "filename": "/Users/om/.t3/projects/even-realities-hackathon/oncall-hud/demo/checkout-api/node_modules/router/lib/layer.js",
+                  "absPath": "/Users/om/.t3/projects/even-realities-hackathon/oncall-hud/demo/checkout-api/node_modules/router/lib/layer.js",
+                  "module": "router.lib:layer",
+                  "function": "__apm$traced",
+                  "lineNo": 131,
+                  "colNo": 26,
+                  "inApp": false
+                },
+                {
+                  "filename": "/Users/om/.t3/projects/even-realities-hackathon/oncall-hud/demo/checkout-api/node_modules/router/lib/layer.js",
+                  "absPath": "/Users/om/.t3/projects/even-realities-hackathon/oncall-hud/demo/checkout-api/node_modules/router/lib/layer.js",
+                  "module": "router.lib:layer",
+                  "function": "Layer.__apm$wrapped",
+                  "lineNo": 110,
+                  "colNo": 37,
+                  "inApp": false
+                },
+                {
+                  "filename": "/Users/om/.t3/projects/even-realities-hackathon/oncall-hud/demo/checkout-api/src/app.ts",
+                  "absPath": "/Users/om/.t3/projects/even-realities-hackathon/oncall-hud/demo/checkout-api/src/app.ts",
+                  "module": "app.ts",
+                  "function": null,
+                  "lineNo": 69,
+                  "colNo": 14,
+                  "inApp": true
+                },
+                {
+                  "filename": "/Users/om/.t3/projects/even-realities-hackathon/oncall-hud/demo/checkout-api/src/checkout.ts",
+                  "absPath": "/Users/om/.t3/projects/even-realities-hackathon/oncall-hud/demo/checkout-api/src/checkout.ts",
+                  "module": "checkout.ts",
+                  "function": "priceCart",
+                  "lineNo": 76,
+                  "colNo": 21,
+                  "inApp": true
+                },
+                {
+                  "filename": "/Users/om/.t3/projects/even-realities-hackathon/oncall-hud/demo/checkout-api/src/checkout.ts",
+                  "absPath": "/Users/om/.t3/projects/even-realities-hackathon/oncall-hud/demo/checkout-api/src/checkout.ts",
+                  "module": "checkout.ts",
+                  "function": "firstItemPromotion",
+                  "lineNo": 70,
+                  "colNo": 13,
+                  "inApp": true
+                }
+              ]
+            }
+          }
+        ],
+        "hasSystemFrames": true
+      }
+    },
+    {
+      "type": "request",
+      "data": {
+        "method": "POST",
+        "url": "http://localhost:8781/checkout"
+      }
+    }
+  ]
+}
