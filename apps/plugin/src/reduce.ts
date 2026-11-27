@@ -1,5 +1,5 @@
-import { HOLD_TO_ACCEPT_MS, type ServerMessage } from "@oncall-hud/protocol";
-import { messageForLens } from "./lens-text";
+import { HOLD_TO_ACCEPT_MS, type ServerMessage } from "@oncall-hud/protocol/v2";
+import { boardForLens, messageForLens } from "./lens-text";
 import { advanceHold, afterServerError, type Nav, navigate } from "./navigate";
 import type { Page } from "./page";
 import { renderScreen } from "./screens";
@@ -13,22 +13,32 @@ import {
   type Step,
   serverNow,
 } from "./state";
-import { decideScreen, micOpen, type Snapshot, type View, viewFor } from "./view";
-import { advanceVoice, toCockpit, voiceAfterSocketLoss, voiceTickIn, withLevel } from "./voice";
-
-function leaveVoice(view: View): View {
-  return view.phase === "ready" && view.nav.open === "voice" ? toCockpit(view) : view;
-}
+import {
+  type CardNav,
+  cardId,
+  decideScreen,
+  type Lens,
+  lensAfterBoard,
+  micOpen,
+  withSeen,
+} from "./view";
+import { advanceVoice, leaveVoice, voiceAfterSocketLoss, voiceTickIn, withLevel } from "./voice";
 
 /** Frame time for the hold and undo bars; the hold threshold itself is scheduled exactly. */
 export const ANIMATION_FRAME_MS = 100;
+const SECOND_MS = 1000;
 const MINUTE_MS = 60_000;
 
 function receive(state: AppState, raw: ServerMessage): Step {
   const message = messageForLens(raw);
   if (message.type === "ERROR") {
+    const focused = state.lens.focus === null ? null : cardId(state.lens.focus);
+    // A refusal belongs to the card of the incident it names, and means nothing elsewhere.
+    if (message.incidentId !== undefined && message.incidentId !== focused) {
+      return { state, effects: [] };
+    }
     return {
-      state: { ...state, error: message.message, view: afterServerError(state.view) },
+      state: { ...state, error: message.message, lens: afterServerError(state.lens) },
       effects: [],
     };
   }
@@ -36,80 +46,91 @@ function receive(state: AppState, raw: ServerMessage): Step {
     state: {
       ...state,
       error: null,
-      view: viewFor(state.view, message),
+      board: message,
+      lens: lensAfterBoard(state.lens, state.board, message),
       clockOffset: message.serverTime - state.now,
       restored: null,
       openedWithoutSnapshot: null,
     },
-    // The raw message, so a restart restores exactly what the server sent.
-    effects: [{ type: "persist", message: raw as Snapshot }],
+    // The raw board, so a restart restores exactly what the server sent.
+    effects: raw.type === "BOARD" ? [{ type: "persist", message: raw }] : [],
   };
 }
 
-/** How long after the socket opens the plugin waits for a snapshot before asking over HTTP. */
+/** How long after the socket opens the plugin waits for a board before asking over HTTP. */
 export const HYDRATE_AFTER_OPEN_MS = 1000;
+
+function acceptNav(lens: Lens): Extract<CardNav, { open: "accept" }> | null {
+  const card = lens.focus;
+  if (card === null || (card.phase !== "ready" && card.phase !== "regressed")) return null;
+  return card.nav.open === "accept" ? card.nav : null;
+}
+
+function holding(lens: Lens): boolean {
+  return acceptNav(lens)?.hold.kind === "holding";
+}
 
 /** Whether this input result would send a command other than SYNC, or start something that ends
  * in one: an accept hold or a voice recording. */
-function startsCommand(before: View, nav: Nav): boolean {
+function startsCommand(before: Lens, nav: Nav): boolean {
   const sends = nav.effects.some(
     (e) => e.type === "send_voice" || (e.type === "send" && e.message.type !== "SYNC"),
   );
-  const holdStarts =
-    nav.view.phase === "ready" &&
-    nav.view.nav.open === "accept" &&
-    nav.view.nav.hold.kind === "holding" &&
-    !(
-      before.phase === "ready" &&
-      before.nav.open === "accept" &&
-      before.nav.hold.kind === "holding"
-    );
-  return sends || holdStarts || (micOpen(nav.view) && !micOpen(before));
+  const holdStarts = holding(nav.lens) && !holding(before);
+  return sends || holdStarts || (micOpen(nav.lens) && !micOpen(before));
 }
 
-/** A hold in progress when the socket drops is cancelled: its ACCEPT_FIX could not go out. */
-function holdAfterSocketLoss(view: View): View {
-  if (view.phase !== "ready" || view.nav.open !== "accept" || view.nav.hold.kind !== "holding") {
-    return view;
+/** A hold in progress when the socket drops is cancelled: its ACCEPT could not go out. */
+function holdAfterSocketLoss(lens: Lens): Lens {
+  const nav = acceptNav(lens);
+  const card = lens.focus;
+  if (nav === null || nav.hold.kind !== "holding" || card === null || card.phase === "closed") {
+    return lens;
   }
-  return { ...view, nav: { ...view.nav, hold: { kind: "idle" } } };
+  return { ...lens, focus: { ...card, nav: { ...nav, hold: { kind: "idle" } } } as typeof card };
 }
 
 /** Applies one event that happened at `now`. Pure: time comes in as an argument. The microphone
- * follows the view: whatever path leaves the recording state also closes it, before any send. */
+ * follows the lens: whatever path leaves the recording state also closes it, before any send. */
 export function reduce(previous: AppState, event: AppEvent, now: number): Step {
   const step = apply(previous, event, now);
-  const was = micOpen(previous.view);
-  const is = micOpen(step.state.view);
-  if (was === is) return step;
+  const state = { ...step.state, lens: withSeen(step.state.lens, step.state.board) };
+  const was = micOpen(previous.lens);
+  const is = micOpen(state.lens);
+  if (was === is) return { state, effects: step.effects };
   const mic: Effect = { type: is ? "mic_start" : "mic_stop" };
-  return { state: step.state, effects: [mic, ...step.effects] };
+  return { state, effects: [mic, ...step.effects] };
 }
 
 function apply(previous: AppState, event: AppEvent, now: number): Step {
   const state: AppState = { ...previous, now };
   if (isInputEvent(event)) {
-    const nav = navigate(state.view, event, now);
-    if (!isLive(state) && startsCommand(state.view, nav)) {
+    // A release that comes after the threshold, before the tick that would have caught it (a
+    // busy WebView), still completes the hold.
+    const held = event.type === "hold_end" ? advanceHold(state.lens, now) : null;
+    const lens = held?.lens ?? state.lens;
+    const nav = navigate(lens, state.board, event, now);
+    const effects = [...(held?.effects ?? []), ...nav.effects];
+    if (!isLive(state) && startsCommand(state.lens, { lens: nav.lens, effects })) {
       return { state: { ...state, error: NOT_LIVE }, effects: [] };
     }
     // Releasing the ring ends the press that raised the hint; only a new input answers it.
     const error = event.type === "hold_end" ? state.error : null;
-    return { state: { ...state, view: nav.view, error }, effects: nav.effects };
+    return { state: { ...state, lens: nav.lens, error }, effects };
   }
   switch (event.type) {
     case "socket_opened":
       return { state: { ...state, connection: "online", openedWithoutSnapshot: now }, effects: [] };
     case "socket_closed": {
-      const voiced = voiceAfterSocketLoss(state.view);
-      const view = holdAfterSocketLoss(voiced);
+      const voiced = voiceAfterSocketLoss(state.lens);
+      const lens = holdAfterSocketLoss(voiced);
       return {
         state: {
           ...state,
           connection: "offline",
-          view,
+          lens,
           openedWithoutSnapshot: null,
-          error: view === voiced ? state.error : NOT_LIVE,
+          error: lens === voiced ? state.error : NOT_LIVE,
         },
         effects: [],
       };
@@ -122,10 +143,17 @@ function apply(previous: AppState, event: AppEvent, now: number): Step {
       return receive(state, event.message);
     case "restored": {
       // Only into an empty lens: anything the server already sent this session is newer.
-      if (state.view.phase !== "standby" || state.view.standby !== null)
-        return { state, effects: [] };
-      const view = viewFor(state.view, messageForLens(event.message) as Snapshot);
-      return { state: { ...state, view, restored: { savedAt: event.savedAt } }, effects: [] };
+      if (state.board !== null) return { state, effects: [] };
+      const board = boardForLens(event.message);
+      return {
+        state: {
+          ...state,
+          board,
+          lens: lensAfterBoard(state.lens, null, board),
+          restored: { savedAt: event.savedAt },
+        },
+        effects: [],
+      };
     }
     // The simulator sends ENTER when a system overlay opens over the plugin and EXIT when it
     // closes, the opposite of what the names suggest; both are a moment to catch up, and neither
@@ -135,18 +163,18 @@ function apply(previous: AppState, event: AppEvent, now: number): Step {
       return { state, effects: [{ type: "hydrate" }] };
     case "exit":
       return {
-        state: { ...state, view: leaveVoice(state.view) },
+        state: { ...state, lens: leaveVoice(state.lens) },
         effects: [{ type: "disconnect" }],
       };
     case "audio_level":
-      return { state: { ...state, view: withLevel(state.view, event.level) }, effects: [] };
+      return { state: { ...state, lens: withLevel(state.lens, event.level) }, effects: [] };
     case "tick": {
-      const hold = advanceHold(state.view, now);
-      const voice = advanceVoice(hold.view, now);
+      const hold = advanceHold(state.lens, now);
+      const voice = advanceVoice(hold.lens, now);
       const opened = state.openedWithoutSnapshot;
       const hydrate = opened !== null && now - opened >= HYDRATE_AFTER_OPEN_MS;
       return {
-        state: { ...state, view: voice.view, openedWithoutSnapshot: hydrate ? null : opened },
+        state: { ...state, lens: voice.lens, openedWithoutSnapshot: hydrate ? null : opened },
         effects: [...hold.effects, ...voice.effects, ...(hydrate ? [HYDRATE] : [])],
       };
     }
@@ -156,7 +184,8 @@ function apply(previous: AppState, event: AppEvent, now: number): Step {
 const HYDRATE: Effect = { type: "hydrate" };
 
 /** How long the shell may wait before the next tick: exactly to the hold threshold, a frame while
- * a bar moves, to the HTTP fallback after a silent socket open, otherwise to the next minute. */
+ * a bar moves, to the HTTP fallback after a silent socket open, to the next second while a
+ * countdown shows, otherwise to the next minute. */
 export function nextTickIn(state: AppState): number {
   const frame = frameIn(state);
   const opened = state.openedWithoutSnapshot;
@@ -165,25 +194,30 @@ export function nextTickIn(state: AppState): number {
 }
 
 function frameIn(state: AppState): number {
-  const { view, now } = state;
-  if (view.phase === "ready" && view.nav.open === "accept" && view.nav.hold.kind === "holding") {
-    const remaining = view.nav.hold.since + HOLD_TO_ACCEPT_MS - now;
+  const { lens, now } = state;
+  const accept = acceptNav(lens);
+  if (accept !== null && accept.hold.kind === "holding") {
+    const remaining = accept.hold.since + HOLD_TO_ACCEPT_MS - now;
     return Math.max(0, Math.min(ANIMATION_FRAME_MS, remaining));
   }
-  const voice = voiceTickIn(view, now, ANIMATION_FRAME_MS);
+  const voice = voiceTickIn(lens, now, ANIMATION_FRAME_MS);
   if (voice !== null) return voice;
+  const toMinute = MINUTE_MS - (now % MINUTE_MS);
+  // A saved board has no clock to count against: the server decided long ago.
+  if (state.restored !== null) return toMinute;
   const server = serverNow(state);
-  // A saved undo window has no clock to count against: the server decided long ago.
-  if (
-    view.phase === "undo_window" &&
-    state.restored === null &&
-    view.incident.undoDeadline > server
-  ) {
-    return Math.min(ANIMATION_FRAME_MS, view.incident.undoDeadline - server);
+  const card = lens.focus;
+  if (card?.phase === "undo_window" && card.incident.stage.undoDeadline > server) {
+    return Math.min(ANIMATION_FRAME_MS, card.incident.stage.undoDeadline - server);
   }
-  return MINUTE_MS - (now % MINUTE_MS);
+  // The watch countdown and the inbox's undo and watch columns change every second.
+  const counting = (state.board?.incidents ?? []).some(
+    (i) => i.stage.phase === "watching" || i.stage.phase === "undo_window",
+  );
+  if (counting) return SECOND_MS - (server % SECOND_MS);
+  return toMinute;
 }
 
 export function render(state: AppState): Page {
-  return renderScreen(decideScreen(state.view), state);
+  return renderScreen(decideScreen(state.lens, state.board), state);
 }

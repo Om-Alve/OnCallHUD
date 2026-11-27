@@ -1,20 +1,20 @@
-import { parseServerMessage } from "@oncall-hud/protocol";
-import type { Snapshot } from "./view";
+import { type BoardMessage, parseServerMessage } from "@oncall-hud/protocol/v2";
 
 export const SNAPSHOT_KEY = "oncall-hud.snapshot";
-const VERSION = 1;
+// Version 1 held a single-incident snapshot; it is not read back.
+const VERSION = 2;
 
 export interface Saved {
-  message: Snapshot;
+  message: BoardMessage;
   savedAt: number;
 }
 
-export function encodeSaved(message: Snapshot, savedAt: number): string {
+export function encodeSaved(message: BoardMessage, savedAt: number): string {
   return JSON.stringify({ v: VERSION, savedAt, message });
 }
 
-/** The saved snapshot, or null for an empty key, another version or anything that does not parse
- * as a STANDBY or INCIDENT_UPDATE: a bad value must never stop the plugin from starting. */
+/** The saved board, or null for an empty key, another version or anything that does not parse
+ * as a BOARD: a bad value must never stop the plugin from starting. */
 export function decodeSaved(raw: string | null | undefined): Saved | null {
   if (raw === null || raw === undefined || raw === "") return null;
   let json: unknown;
@@ -27,7 +27,7 @@ export function decodeSaved(raw: string | null | undefined): Saved | null {
   const { v, savedAt, message } = json as { v?: unknown; savedAt?: unknown; message?: unknown };
   if (v !== VERSION || typeof savedAt !== "number" || !Number.isFinite(savedAt)) return null;
   const parsed = parseServerMessage(message);
-  if (!parsed.ok || parsed.message.type === "ERROR") return null;
+  if (!parsed.ok || parsed.message.type !== "BOARD") return null;
   return { message: parsed.message, savedAt };
 }
 
@@ -42,7 +42,7 @@ export type WebStorage = Pick<Storage, "getItem" | "setItem">;
 export type SavedSource = "bridge" | "webview";
 
 /**
- * Reads the saved snapshot from the bridge and from the WebView's localStorage and returns the
+ * Reads the saved board from the bridge and from the WebView's localStorage and returns the
  * newer one. The simulator keeps bridge storage only for the life of its process, while the
  * WebView's localStorage survives a relaunch; hardware may differ, so both are written and read.
  * The bridge read gives up after `timeoutMs`, so a host that never answers cannot hold the first
@@ -81,11 +81,11 @@ export async function readSaved(
   return fromBridge === null ? null : { ...fromBridge, source: "bridge" };
 }
 
-/** Writes the snapshot to both stores; a store that fails is reported and the other still holds it. */
+/** Writes the board to both stores; a store that fails is reported and the other still holds it. */
 export function writeSaved(
   bridge: StorageBridge,
   web: WebStorage | null,
-  message: Snapshot,
+  message: BoardMessage,
   savedAt: number,
   onWarning: (message: string) => void = () => {},
 ): void {
@@ -97,7 +97,7 @@ export function writeSaved(
   }
   bridge.setLocalStorage(SNAPSHOT_KEY, value).then(
     (ok) => {
-      if (!ok) onWarning("setLocalStorage refused the snapshot");
+      if (!ok) onWarning("setLocalStorage refused the board");
     },
     (error) => onWarning(`setLocalStorage threw: ${String(error)}`),
   );

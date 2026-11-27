@@ -8,7 +8,7 @@ import { formatClock } from "../format";
 import type { Brightness, Container, Page, TextContainer } from "../page";
 import type { AppState, ConnectionStatus } from "../state";
 import { charWidth, fitWidth, textWidth } from "../text";
-import type { ScreenId } from "../view";
+import { othersBadge, type ScreenId } from "../view";
 
 // "✓" from the spec mockup renders blank on the lens font; "√", "…" and "×" render (see docs/even-hub-notes.md).
 export const CONNECTION_MARK: Record<ConnectionStatus, string> = {
@@ -74,18 +74,33 @@ export interface Hint {
 export const quietHint = (value: string): Hint => ({ text: value, brightness: 1 });
 export const loudHint = (value: string): Hint => ({ text: value, brightness: 4 });
 
+/** The title on the left and, on a card, the count of the other open incidents on the right. */
+export function titleLine(title: string, badge: string | null): string {
+  const width = FULL_WIDTH - 12;
+  if (badge === null) return fitWidth(title, width);
+  const left = fitWidth(title, width - textWidth(badge) - 20);
+  const pad = Math.max(
+    2,
+    Math.floor((width - textWidth(left) - textWidth(badge)) / charWidth(" ")),
+  );
+  return `${left}${" ".repeat(pad)}${badge}`;
+}
+
 /** The hint text on the left of the bottom line and the clock with the connection mark on the right. */
 export function hintLine(hint: string, now: number, connection: ConnectionStatus): string {
   const status = `${formatClock(now)}   ${CONNECTION_MARK[connection]}`;
   const left = fitWidth(hint, STATUS_X - LEFT - 20);
-  const pad = Math.max(2, Math.round((STATUS_X - LEFT - textWidth(left)) / charWidth(" ")));
+  // The status ends at the right edge, so a wide clock ("22:30") cannot push it onto a new line.
+  const room = FULL_WIDTH - textWidth(left) - textWidth(status);
+  const pad = Math.max(2, Math.floor(room / charWidth(" ")));
   return `${left}${" ".repeat(pad)}${status}`;
 }
 
 /**
- * Every screen shares the title line at the top, a rule under it, and one line at the bottom with
+ * Every screen shares the title line at the top (on a card, with the other open incidents' count at
+ * its right end), a rule under it, and one line at the bottom with
  * the hint on the left and the clock and connection mark on the right. A server ERROR replaces the
- * hint until the next snapshot or input, and a restored snapshot replaces it until the server answers.
+ * hint until the next board or input, and a restored board replaces it until the server answers.
  *
  * Input goes to a container of its own that holds one space, in the right margin. The simulator
  * shifts the text of the capturing container by a few pixels on some scrolls, so that container
@@ -115,7 +130,7 @@ export function chrome(
         y: 4,
         width: FULL_WIDTH,
         lines: 1,
-        content: fitWidth(title, FULL_WIDTH - 12),
+        content: titleLine(title, othersBadge(state.lens, state.board)),
         brightness: 4,
       }),
       {

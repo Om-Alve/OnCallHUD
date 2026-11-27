@@ -1,15 +1,25 @@
-import type {
-  IncidentIn,
-  MatchedRunbook,
-  Phase,
-  PullRequestDetail,
-  ServerMessage,
-} from "@oncall-hud/protocol";
+import {
+  acceptable,
+  type BoardMessage,
+  type Incident,
+  type IncidentIn,
+  type OpenPhase,
+  type Phase,
+  type Proposal,
+  type ProposalKind,
+  type RecentIncident,
+} from "@oncall-hud/protocol/v2";
 
-export type StandbySnapshot = Extract<ServerMessage, { type: "STANDBY" }>;
-export type Snapshot = Extract<ServerMessage, { type: "STANDBY" | "INCIDENT_UPDATE" }>;
+export type PullRequestDetail = NonNullable<Proposal["pullRequest"]["detail"]>;
+export type MatchedRunbook = NonNullable<Incident["runbook"]>;
 
-export type MenuItem = "accept" | "voice" | "reject" | "runbook";
+export function inPhase<P extends Phase>(incident: Incident, phase: P): incident is IncidentIn<P> {
+  return incident.stage.phase === phase;
+}
+
+/** The cockpit's menu. `fix` reads ACCEPT when it is the only proposal, `reject` reads KEEP on a
+ * regression. */
+export type MenuItem = "fix" | "revert" | "rollback" | "voice" | "reject" | "runbook";
 
 export type Hold =
   | { kind: "idle" }
@@ -19,7 +29,7 @@ export type Hold =
 
 /**
  * Voice input on the voice screen. The microphone is open exactly while the state is "recording";
- * "sending" waits for the server to answer with the tweaking snapshot or an ERROR.
+ * "sending" waits for the board to show the fix revising, or an ERROR.
  */
 export type Voice =
   | { kind: "idle" }
@@ -27,47 +37,99 @@ export type Voice =
   | { kind: "sending"; since: number; heldMs: number };
 
 /** The cockpit's cursor survives every sub-screen, so closing one lands where the wearer left it.
- * `hint` says what just happened on a sub-screen (a voice slip, no answer) until the next input. */
-export type ReadyNav =
+ * `hint` says what just happened (a refused accept, a voice slip) until the next input. The accept
+ * confirm and the PR screen hold the proposal and the PR head they show: the hold sends that head. */
+export type CardNav =
   | { open: "cockpit"; cursor: MenuItem; hint?: string }
   | { open: "voice"; cursor: MenuItem; voice: Voice }
-  | { open: "accept"; cursor: MenuItem; hold: Hold }
+  | { open: "accept"; cursor: MenuItem; proposal: ProposalKind; headSha: string; hold: Hold }
   | { open: "reject"; cursor: MenuItem; sent: boolean }
   | { open: "runbook"; cursor: MenuItem; step: number }
-  /** The PR's files and diff, opened from the accept confirm; `line` is the first line shown. */
-  | { open: "pr"; cursor: MenuItem; line: number };
+  | { open: "pr"; cursor: MenuItem; proposal: ProposalKind; headSha: string; line: number };
 
 /**
- * The wearer's local state for each server phase. Indexing it with a phase that has no entry is a
+ * The wearer's local state for each open phase. Indexing it with a phase that has no entry is a
  * type error, so a phase added to the protocol does not compile until it is given one here.
  */
 export interface NavByPhase {
-  triaging: null;
-  ready: ReadyNav;
-  tweaking: null;
+  queued: null;
+  diagnosing: null;
+  ready: CardNav;
   undo_window: { undoSent: boolean };
-  executing: null;
-  resolved: null;
-  escalated: null;
-  failed: null;
+  merging: null;
+  watching: null;
+  regressed: CardNav;
 }
 
-export type IncidentView = {
-  [P in Phase]: { phase: P; incident: IncidentIn<P>; nav: NavByPhase[P] };
-}[Phase];
+/** The focused incident as the latest board has it, with the navigation that belongs to its
+ * phase, so a board for another phase cannot carry the old navigation along. */
+export type OpenCard = {
+  [P in OpenPhase]: { phase: P; incident: IncidentIn<P>; nav: NavByPhase[P] };
+}[OpenPhase];
 
-/**
- * The last snapshot together with the navigation that belongs to its phase. Navigation lives inside
- * the variant for its phase, so a snapshot for another phase cannot carry the old navigation along.
- */
-export type View = { phase: "standby"; standby: StandbySnapshot | null } | IncidentView;
+export type CardOf<P extends OpenPhase> = Extract<OpenCard, { phase: P }>;
 
-export type ViewOf<P extends Phase> = Extract<IncidentView, { phase: P }>;
+/** A focused incident that has closed: it stays until a tap, drawn from the board's `recent`. */
+export type ClosedCard = { phase: "closed"; recent: RecentIncident };
 
-export function menuFor(incident: IncidentIn<"ready">): MenuItem[] {
-  return incident.diagnosis.matchedRunbook === undefined
-    ? ["accept", "voice", "reject"]
-    : ["accept", "voice", "reject", "runbook"];
+export type Card = OpenCard | ClosedCard;
+
+export interface Lens {
+  /** The card shown; null shows the inbox, or standby when nothing is open. */
+  focus: Card | null;
+  /** The incident under the inbox cursor; null means the first row. */
+  inboxCursor: string | null;
+  /** Open incidents that have appeared on the inbox screen. */
+  seen: ReadonlySet<string>;
+}
+
+export const initialLens: Lens = { focus: null, inboxCursor: null, seen: new Set() };
+
+export const PR_CHANGED = "The PR changed since the lens showed it";
+
+export type DecisionIncident = IncidentIn<"ready"> | IncidentIn<"regressed">;
+
+export function menuFor(incident: DecisionIncident): MenuItem[] {
+  const stage = incident.stage;
+  if (stage.phase === "regressed") return ["rollback", "reject"];
+  const menu: MenuItem[] = [];
+  if (stage.fix !== undefined) menu.push("fix");
+  if (stage.revert !== undefined) menu.push("revert");
+  if (stage.fix !== undefined) menu.push("voice");
+  menu.push("reject");
+  if (incident.runbook !== undefined) menu.push("runbook");
+  return menu;
+}
+
+/** The proposal a menu item accepts, or null for the others. */
+export function proposalOf(item: MenuItem): ProposalKind | null {
+  return item === "fix" || item === "revert" || item === "rollback" ? item : null;
+}
+
+/** The proposal the right-hand panel shows: the one under the cursor, else the fix, which is what
+ * voice revises. */
+export function shownProposal(incident: DecisionIncident, cursor: MenuItem): ProposalKind {
+  if (incident.stage.phase === "regressed") return "rollback";
+  const kind = proposalOf(cursor);
+  if (kind !== null) return kind;
+  return incident.stage.fix !== undefined ? "fix" : "revert";
+}
+
+/** The proposal in a slot, tested or not; null while a revert or rollback has no PR yet. */
+export function slotProposal(incident: DecisionIncident, kind: ProposalKind): Proposal | null {
+  const stage = incident.stage;
+  const slot =
+    stage.phase === "regressed"
+      ? kind === "rollback"
+        ? stage.rollback
+        : undefined
+      : kind === "fix"
+        ? stage.fix
+        : kind === "revert"
+          ? stage.revert
+          : undefined;
+  if (slot === undefined || slot.status === "preparing") return null;
+  return slot.proposal ?? null;
 }
 
 /** Lines the PR screen shows at once, and so the furthest it scrolls: the last page starts here. */
@@ -82,65 +144,175 @@ export function prLineCount(detail: PullRequestDetail): number {
   return detail.lines.length + (detail.omittedLines > 0 ? 1 : 0);
 }
 
-function clampCursor(cursor: MenuItem, incident: IncidentIn<"ready">): MenuItem {
-  return menuFor(incident).includes(cursor) ? cursor : "accept";
+function carryCard(nav: CardNav, incident: DecisionIncident): CardNav {
+  const menu = menuFor(incident);
+  const cursor = menu.includes(nav.cursor) ? nav.cursor : (menu[0] ?? "reject");
+  switch (nav.open) {
+    case "runbook": {
+      const runbook = incident.runbook;
+      if (runbook === undefined || runbook.steps.length === 0) return { open: "cockpit", cursor };
+      return { ...nav, cursor, step: Math.min(nav.step, runbook.steps.length - 1) };
+    }
+    case "voice": {
+      const stage = incident.stage;
+      if (stage.phase !== "ready" || stage.fix === undefined) return { open: "cockpit", cursor };
+      // The server took the recording: the card shows the revision from here.
+      if (nav.voice.kind === "sending" && stage.fix.status === "revising") {
+        return { open: "cockpit", cursor };
+      }
+      return { ...nav, cursor };
+    }
+    case "accept":
+    case "pr": {
+      // The confirm only ever shows what may be accepted now, at the head it was opened on.
+      const verdict = acceptable(incident, nav.proposal);
+      if (!verdict.ok) return { open: "cockpit", cursor, hint: `× ${verdict.reason}` };
+      if (verdict.proposal.pullRequest.headSha !== nav.headSha) {
+        return { open: "cockpit", cursor, hint: `× ${PR_CHANGED}` };
+      }
+      if (nav.open === "pr") {
+        const detail = verdict.proposal.pullRequest.detail;
+        if (detail === undefined) {
+          const { line: _line, ...rest } = nav;
+          return { ...rest, open: "accept", cursor, hold: { kind: "idle" } };
+        }
+        return { ...nav, cursor, line: Math.min(nav.line, lastPrLine(detail)) };
+      }
+      return { ...nav, cursor };
+    }
+    default:
+      return { ...nav, cursor };
+  }
 }
 
-function carryReady(nav: ReadyNav, incident: IncidentIn<"ready">): ReadyNav {
-  const cursor = clampCursor(nav.cursor, incident);
-  if (nav.open === "runbook") {
-    const runbook = incident.diagnosis.matchedRunbook;
-    if (runbook === undefined || runbook.steps.length === 0) return { open: "cockpit", cursor };
-    return { ...nav, cursor, step: Math.min(nav.step, runbook.steps.length - 1) };
-  }
-  if (nav.open === "pr") {
-    const detail = incident.diagnosis.pullRequest.detail;
-    if (detail === undefined) return { open: "accept", cursor, hold: { kind: "idle" } };
-    return { ...nav, cursor, line: Math.min(nav.line, lastPrLine(detail)) };
-  }
-  return { ...nav, cursor };
+function freshCardNav(incident: DecisionIncident): CardNav {
+  return { open: "cockpit", cursor: menuFor(incident)[0] ?? "reject" };
 }
 
-interface NavRule<P extends Phase> {
+interface NavRule<P extends OpenPhase> {
   fresh(incident: IncidentIn<P>): NavByPhase[P];
-  /** The navigation to keep when a newer snapshot of the same incident stays in this phase. */
+  /** The navigation to keep when a newer board has the same incident still in this phase. */
   carry(nav: NavByPhase[P], incident: IncidentIn<P>): NavByPhase[P];
 }
 
 const keep = <T>(nav: T): T => nav;
 
-const navRules: { [P in Phase]: NavRule<P> } = {
-  triaging: { fresh: () => null, carry: keep },
-  ready: { fresh: () => ({ open: "cockpit", cursor: "accept" }), carry: carryReady },
-  tweaking: { fresh: () => null, carry: keep },
+const navRules: { [P in OpenPhase]: NavRule<P> } = {
+  queued: { fresh: () => null, carry: keep },
+  diagnosing: { fresh: () => null, carry: keep },
+  ready: { fresh: freshCardNav, carry: carryCard },
   undo_window: { fresh: () => ({ undoSent: false }), carry: keep },
-  executing: { fresh: () => null, carry: keep },
-  resolved: { fresh: () => null, carry: keep },
-  escalated: { fresh: () => null, carry: keep },
-  failed: { fresh: () => null, carry: keep },
+  merging: { fresh: () => null, carry: keep },
+  watching: { fresh: () => null, carry: keep },
+  regressed: { fresh: freshCardNav, carry: carryCard },
 };
 
-function incidentView<P extends Phase>(incident: IncidentIn<P>, previous: View): IncidentView {
-  const rule = navRules[incident.phase as P];
+/** The card for an open incident, keeping the navigation of `previous` when it shows the same
+ * incident in the same phase. */
+export function openCard(incident: Incident, previous: Card | null): OpenCard {
+  const phase = incident.stage.phase as OpenPhase;
+  const rule = navRules[phase] as NavRule<OpenPhase>;
   const same =
-    previous.phase === incident.phase && previous.incident.incidentId === incident.incidentId;
-  const nav = same ? rule.carry(previous.nav as NavByPhase[P], incident) : rule.fresh(incident);
-  // TypeScript cannot correlate P across the union members, so the assembled variant is asserted.
-  return { phase: incident.phase, incident, nav } as IncidentView;
+    previous !== null &&
+    previous.phase === phase &&
+    previous.incident.incidentId === incident.incidentId;
+  const nav = same
+    ? rule.carry(previous.nav as NavByPhase[OpenPhase], incident as IncidentIn<OpenPhase>)
+    : rule.fresh(incident as IncidentIn<OpenPhase>);
+  // TypeScript cannot correlate the phase across the union members, so the variant is asserted.
+  return { phase, incident, nav } as OpenCard;
 }
 
-/** The view after a snapshot arrives: the snapshot's phase decides, local navigation only carries
- * over when the same incident is still in the same phase. */
-export function viewFor(previous: View, snapshot: Snapshot): View {
-  if (snapshot.type === "STANDBY") return { phase: "standby", standby: snapshot };
-  return incidentView(snapshot.incident, previous);
+export function cardId(card: Card): string {
+  return card.phase === "closed" ? card.recent.incidentId : card.incident.incidentId;
 }
 
-export const initialView: View = { phase: "standby", standby: null };
+/** The card after a board: the focused incident's own changes show, a closed one stays as its
+ * closed card, and one that is gone altogether (a server that lost it) leaves the focus. */
+function focusAfter(focus: Card | null, board: BoardMessage): Card | null {
+  if (focus === null || focus.phase === "closed") return focus;
+  const id = focus.incident.incidentId;
+  const open = board.incidents.find((i) => i.incidentId === id);
+  if (open !== undefined) return openCard(open, focus);
+  const recent = board.recent.find((r) => r.incidentId === id);
+  return recent === undefined ? null : { phase: "closed", recent };
+}
+
+/** The cursor follows its incident; if that one left the inbox, the cursor takes the row now at
+ * the position it had. */
+function cursorAfter(
+  cursor: string | null,
+  previous: BoardMessage | null,
+  board: BoardMessage,
+): string | null {
+  const ids = board.incidents.map((i) => i.incidentId);
+  if (cursor === null || ids.includes(cursor)) return cursor;
+  const was = previous?.incidents.findIndex((i) => i.incidentId === cursor) ?? -1;
+  return ids[Math.min(Math.max(0, was), ids.length - 1)] ?? null;
+}
+
+/** The lens after a board arrives. A new alert never moves the focus: it only changes counts. */
+export function lensAfterBoard(
+  lens: Lens,
+  previous: BoardMessage | null,
+  board: BoardMessage,
+): Lens {
+  let focus = focusAfter(lens.focus, board);
+  const only = board.incidents.length === 1 ? board.incidents[0] : undefined;
+  // An alert on an empty board brings up its card; an incident the wearer already saw in the
+  // inbox does not pull them out of it.
+  if (focus === null && only !== undefined && !lens.seen.has(only.incidentId)) {
+    focus = openCard(only, null);
+  }
+  return {
+    focus,
+    inboxCursor: cursorAfter(lens.inboxCursor, previous, board),
+    seen: new Set([...lens.seen].filter((id) => board.incidents.some((i) => i.incidentId === id))),
+  };
+}
+
+/** Rows the inbox shows at once; with more, the window scrolls with the cursor. */
+export const INBOX_ROWS = 6;
+
+export function inboxCursorIndex(lens: Lens, board: BoardMessage): number {
+  const index = board.incidents.findIndex((i) => i.incidentId === lens.inboxCursor);
+  return Math.max(0, index);
+}
+
+/** The first row shown: the cursor stays in view and the window never shows past the end. */
+export function inboxStart(cursor: number, total: number): number {
+  return Math.max(0, Math.min(cursor - (INBOX_ROWS - 1), total - INBOX_ROWS));
+}
+
+/** Marks the rows the inbox is showing as seen. */
+export function withSeen(lens: Lens, board: BoardMessage | null): Lens {
+  if (lens.focus !== null || board === null || board.incidents.length === 0) return lens;
+  const start = inboxStart(inboxCursorIndex(lens, board), board.incidents.length);
+  const shown = board.incidents.slice(start, start + INBOX_ROWS).map((i) => i.incidentId);
+  if (shown.every((id) => lens.seen.has(id))) return lens;
+  return { ...lens, seen: new Set([...lens.seen, ...shown]) };
+}
+
+/** The other open incidents' count for a card's title: "+4", with " NEW" while any of them has
+ * not been on the inbox screen; null when the focused one is alone. */
+export function othersBadge(lens: Lens, board: BoardMessage | null): string | null {
+  if (lens.focus === null || board === null) return null;
+  const id = cardId(lens.focus);
+  const others = board.incidents.filter((i) => i.incidentId !== id);
+  if (others.length === 0) return null;
+  const fresh = others.some((i) => !lens.seen.has(i.incidentId));
+  return `+${others.length}${fresh ? " NEW" : ""}`;
+}
+
+type ClosedRecent<P extends RecentIncident["stage"]["phase"]> = RecentIncident & {
+  stage: Extract<RecentIncident["stage"], { phase: P }>;
+};
 
 export type Screen =
-  | { id: "standby"; standby: StandbySnapshot | null }
-  | { id: "diagnosing"; incident: IncidentIn<"triaging"> }
+  | { id: "standby"; board: BoardMessage | null }
+  | { id: "inbox"; board: BoardMessage; cursor: number; start: number }
+  | { id: "queued"; incident: IncidentIn<"queued">; board: BoardMessage }
+  | { id: "diagnosing"; incident: IncidentIn<"diagnosing"> }
   | {
       id: "cockpit";
       incident: IncidentIn<"ready">;
@@ -148,77 +320,131 @@ export type Screen =
       cursor: MenuItem;
       hint?: string;
     }
+  | {
+      id: "regressed";
+      incident: IncidentIn<"regressed">;
+      menu: MenuItem[];
+      cursor: MenuItem;
+      hint?: string;
+    }
   | { id: "voice"; incident: IncidentIn<"ready">; voice: Voice }
-  | { id: "accept_confirm"; incident: IncidentIn<"ready">; hold: Hold }
+  | {
+      id: "accept_confirm";
+      incident: DecisionIncident;
+      kind: ProposalKind;
+      proposal: Proposal;
+      hold: Hold;
+    }
   | { id: "reject_confirm"; incident: IncidentIn<"ready">; sent: boolean }
-  | { id: "runbook"; incident: IncidentIn<"ready">; runbook: MatchedRunbook; step: number }
-  | { id: "pr_detail"; incident: IncidentIn<"ready">; detail: PullRequestDetail; line: number }
-  | { id: "revising"; incident: IncidentIn<"tweaking"> }
+  | { id: "keep_confirm"; incident: IncidentIn<"regressed">; sent: boolean }
+  | { id: "runbook"; incident: DecisionIncident; runbook: MatchedRunbook; step: number }
+  | {
+      id: "pr_detail";
+      incident: DecisionIncident;
+      kind: ProposalKind;
+      proposal: Proposal;
+      detail: PullRequestDetail;
+      line: number;
+    }
   | { id: "undo"; incident: IncidentIn<"undo_window">; undoSent: boolean }
-  | { id: "merging"; incident: IncidentIn<"executing"> }
-  | { id: "resolved"; incident: IncidentIn<"resolved"> }
-  | { id: "escalated"; incident: IncidentIn<"escalated"> }
-  | { id: "failed"; incident: IncidentIn<"failed"> };
+  | { id: "merging"; incident: IncidentIn<"merging"> }
+  | { id: "watching"; incident: IncidentIn<"watching"> }
+  | { id: "resolved"; recent: ClosedRecent<"resolved"> }
+  | { id: "escalated"; recent: ClosedRecent<"escalated"> }
+  | { id: "rolled_back"; recent: ClosedRecent<"escalated"> }
+  | { id: "failed"; recent: ClosedRecent<"failed"> };
 
 export type ScreenId = Screen["id"];
 
-function readyScreen(incident: IncidentIn<"ready">, nav: ReadyNav): Screen {
+function topScreen(incident: DecisionIncident, cursor: MenuItem, hint?: string): Screen {
+  const menu = menuFor(incident);
+  const base = { menu, cursor, ...(hint === undefined ? {} : { hint }) };
+  return inPhase(incident, "regressed")
+    ? { id: "regressed", incident, ...base }
+    : { id: "cockpit", incident: incident as IncidentIn<"ready">, ...base };
+}
+
+function cardScreen(incident: DecisionIncident, nav: CardNav): Screen {
   switch (nav.open) {
-    case "cockpit": {
-      const screen = {
-        id: "cockpit" as const,
-        incident,
-        menu: menuFor(incident),
-        cursor: nav.cursor,
-      };
-      return nav.hint === undefined ? screen : { ...screen, hint: nav.hint };
-    }
+    case "cockpit":
+      return topScreen(incident, nav.cursor, nav.hint);
     case "voice":
-      return { id: "voice", incident, voice: nav.voice };
+      return inPhase(incident, "ready")
+        ? { id: "voice", incident, voice: nav.voice }
+        : topScreen(incident, nav.cursor);
     case "accept":
-      return { id: "accept_confirm", incident, hold: nav.hold };
-    case "reject":
-      return { id: "reject_confirm", incident, sent: nav.sent };
-    case "runbook": {
-      const runbook = incident.diagnosis.matchedRunbook;
-      if (runbook === undefined) {
-        return { id: "cockpit", incident, menu: menuFor(incident), cursor: nav.cursor };
-      }
-      return { id: "runbook", incident, runbook, step: nav.step };
-    }
     case "pr": {
-      const detail = incident.diagnosis.pullRequest.detail;
-      if (detail === undefined) return { id: "accept_confirm", incident, hold: { kind: "idle" } };
-      return { id: "pr_detail", incident, detail, line: nav.line };
+      const verdict = acceptable(incident, nav.proposal);
+      if (!verdict.ok) return topScreen(incident, nav.cursor);
+      const { proposal } = verdict;
+      const detail = proposal.pullRequest.detail;
+      if (nav.open === "pr" && detail !== undefined) {
+        return { id: "pr_detail", incident, kind: nav.proposal, proposal, detail, line: nav.line };
+      }
+      const hold = nav.open === "accept" ? nav.hold : { kind: "idle" as const };
+      return { id: "accept_confirm", incident, kind: nav.proposal, proposal, hold };
+    }
+    case "reject":
+      return inPhase(incident, "regressed")
+        ? { id: "keep_confirm", incident, sent: nav.sent }
+        : { id: "reject_confirm", incident: incident as IncidentIn<"ready">, sent: nav.sent };
+    case "runbook": {
+      const runbook = incident.runbook;
+      if (runbook === undefined) return topScreen(incident, nav.cursor);
+      return { id: "runbook", incident, runbook, step: nav.step };
     }
   }
 }
 
-/** The one place that decides what the lens shows, from the last snapshot and the local state. */
-export function decideScreen(view: View): Screen {
-  switch (view.phase) {
-    case "standby":
-      return { id: "standby", standby: view.standby };
-    case "triaging":
-      return { id: "diagnosing", incident: view.incident };
-    case "ready":
-      return readyScreen(view.incident, view.nav);
-    case "tweaking":
-      return { id: "revising", incident: view.incident };
-    case "undo_window":
-      return { id: "undo", incident: view.incident, undoSent: view.nav.undoSent };
-    case "executing":
-      return { id: "merging", incident: view.incident };
+function closedScreen(recent: RecentIncident): Screen {
+  const stage = recent.stage;
+  switch (stage.phase) {
     case "resolved":
-      return { id: "resolved", incident: view.incident };
+      return { id: "resolved", recent: { ...recent, stage } };
     case "escalated":
-      return { id: "escalated", incident: view.incident };
+      return stage.reason === "rolled_back"
+        ? { id: "rolled_back", recent: { ...recent, stage } }
+        : { id: "escalated", recent: { ...recent, stage } };
     case "failed":
-      return { id: "failed", incident: view.incident };
+      return { id: "failed", recent: { ...recent, stage } };
+  }
+}
+
+/** The one place that decides what the lens shows, from the last board and the local state. */
+export function decideScreen(lens: Lens, board: BoardMessage | null): Screen {
+  const card = lens.focus;
+  if (card === null) {
+    if (board === null || board.incidents.length === 0) return { id: "standby", board };
+    const cursor = inboxCursorIndex(lens, board);
+    return { id: "inbox", board, cursor, start: inboxStart(cursor, board.incidents.length) };
+  }
+  switch (card.phase) {
+    case "closed":
+      return closedScreen(card.recent);
+    case "queued":
+      // A queued card only exists while a board holds it.
+      return { id: "queued", incident: card.incident, board: board as BoardMessage };
+    case "diagnosing":
+      return { id: "diagnosing", incident: card.incident };
+    case "ready":
+    case "regressed":
+      return cardScreen(card.incident, card.nav);
+    case "undo_window":
+      return { id: "undo", incident: card.incident, undoSent: card.nav.undoSent };
+    case "merging":
+      return { id: "merging", incident: card.incident };
+    case "watching":
+      return { id: "watching", incident: card.incident };
   }
 }
 
 /** The microphone must be open in this view and only in this view. */
-export function micOpen(view: View): boolean {
-  return view.phase === "ready" && view.nav.open === "voice" && view.nav.voice.kind === "recording";
+export function micOpen(lens: Lens): boolean {
+  const card = lens.focus;
+  return (
+    card !== null &&
+    card.phase === "ready" &&
+    card.nav.open === "voice" &&
+    card.nav.voice.kind === "recording"
+  );
 }

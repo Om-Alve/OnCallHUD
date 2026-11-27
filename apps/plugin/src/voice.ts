@@ -1,10 +1,10 @@
 import { VOICE_MAX_RECORDING_MS } from "@oncall-hud/protocol";
 import type { Effect, InputEvent } from "./state";
-import type { ReadyNav, View, ViewOf, Voice } from "./view";
+import type { CardNav, CardOf, Lens, Voice } from "./view";
 
 /** A release sooner than this is a slip of the finger, not speech. */
 export const VOICE_MIN_MS = 400;
-/** How long the lens waits for the tweaking snapshot or an ERROR after sending. */
+/** How long the lens waits for the board to show the revision, or an ERROR, after sending. */
 export const VOICE_ANSWER_TIMEOUT_MS = 8000;
 
 export const VOICE_HINTS = {
@@ -16,81 +16,94 @@ export const VOICE_HINTS = {
 } as const;
 
 export interface VoiceNav {
-  view: View;
+  card: CardOf<"ready">;
   effects: Effect[];
 }
 
-type ReadyView = ViewOf<"ready">;
+type ReadyCard = CardOf<"ready">;
 
-function withVoice(view: ReadyView, voice: Voice): View {
-  return { ...view, nav: { open: "voice", cursor: view.nav.cursor, voice } };
+function withVoice(card: ReadyCard, voice: Voice): ReadyCard {
+  return { ...card, nav: { open: "voice", cursor: card.nav.cursor, voice } };
 }
 
 /** The cockpit, optionally with a hint about how the voice screen ended. */
-export function toCockpit(view: ReadyView, hint?: string): View {
-  const nav: ReadyNav =
+export function toCockpit(card: ReadyCard, hint?: string): ReadyCard {
+  const nav: CardNav =
     hint === undefined
-      ? { open: "cockpit", cursor: view.nav.cursor }
-      : { open: "cockpit", cursor: view.nav.cursor, hint };
-  return { ...view, nav };
+      ? { open: "cockpit", cursor: card.nav.cursor }
+      : { open: "cockpit", cursor: card.nav.cursor, hint };
+  return { ...card, nav };
 }
 
-export function startRecording(view: ReadyView, now: number): View {
-  return withVoice(view, { kind: "recording", since: now, level: 0 });
+export function startRecording(card: ReadyCard, now: number): ReadyCard {
+  return withVoice(card, { kind: "recording", since: now, level: 0 });
 }
 
 /** Ends a recording: too short is a slip and sends nothing, otherwise the audio goes out once. */
-function finish(view: ReadyView, since: number, now: number): VoiceNav {
+function finish(card: ReadyCard, since: number, now: number): VoiceNav {
   const heldMs = now - since;
-  if (heldMs < VOICE_MIN_MS) return { view: toCockpit(view, VOICE_HINTS.slip), effects: [] };
+  if (heldMs < VOICE_MIN_MS) return { card: toCockpit(card, VOICE_HINTS.slip), effects: [] };
   return {
-    view: withVoice(view, { kind: "sending", since: now, heldMs }),
-    effects: [{ type: "send_voice", incidentId: view.incident.incidentId }],
+    card: withVoice(card, { kind: "sending", since: now, heldMs }),
+    effects: [{ type: "send_voice", incidentId: card.incident.incidentId }],
   };
 }
 
 export function voiceInput(
-  view: ReadyView,
+  card: ReadyCard,
   voice: Voice,
   event: InputEvent,
   now: number,
 ): VoiceNav {
-  const stay = { view, effects: [] };
+  const stay = { card, effects: [] };
   switch (voice.kind) {
     case "idle":
-      if (event.type === "hold_start") return { view: startRecording(view, now), effects: [] };
-      if (event.type === "double_tap") return { view: toCockpit(view), effects: [] };
+      if (event.type === "hold_start") return { card: startRecording(card, now), effects: [] };
+      if (event.type === "double_tap") return { card: toCockpit(card), effects: [] };
       return stay;
     case "recording":
-      if (event.type === "hold_end" || event.type === "tap") return finish(view, voice.since, now);
+      if (event.type === "hold_end" || event.type === "tap") return finish(card, voice.since, now);
       if (event.type === "double_tap") {
-        return { view: toCockpit(view, VOICE_HINTS.cancelled), effects: [] };
+        return { card: toCockpit(card, VOICE_HINTS.cancelled), effects: [] };
       }
       return stay;
     case "sending":
-      if (event.type === "double_tap") return { view: toCockpit(view), effects: [] };
+      if (event.type === "double_tap") return { card: toCockpit(card), effects: [] };
       return stay;
   }
 }
 
+/** The focused card when it is a ready card on its voice screen. */
+function voiceCard(lens: Lens): (ReadyCard & { nav: { open: "voice" } }) | null {
+  const card = lens.focus;
+  if (card === null || card.phase !== "ready" || card.nav.open !== "voice") return null;
+  return card as ReadyCard & { nav: { open: "voice" } };
+}
+
+function withCard(lens: Lens, card: ReadyCard): Lens {
+  return { ...lens, focus: card };
+}
+
 /** Time-driven voice changes: the automatic stop at the recording limit and the answer timeout. */
-export function advanceVoice(view: View, now: number): VoiceNav {
-  const stay = { view, effects: [] };
-  if (view.phase !== "ready" || view.nav.open !== "voice") return stay;
-  const { voice } = view.nav;
+export function advanceVoice(lens: Lens, now: number): { lens: Lens; effects: Effect[] } {
+  const card = voiceCard(lens);
+  if (card === null) return { lens, effects: [] };
+  const { voice } = card.nav;
   if (voice.kind === "recording" && now - voice.since >= VOICE_MAX_RECORDING_MS) {
-    return finish(view, voice.since, now);
+    const done = finish(card, voice.since, now);
+    return { lens: withCard(lens, done.card), effects: done.effects };
   }
   if (voice.kind === "sending" && now - voice.since >= VOICE_ANSWER_TIMEOUT_MS) {
-    return { view: toCockpit(view, VOICE_HINTS.noAnswer), effects: [] };
+    return { lens: withCard(lens, toCockpit(card, VOICE_HINTS.noAnswer)), effects: [] };
   }
-  return stay;
+  return { lens, effects: [] };
 }
 
 /** Ms until the next voice deadline, or null when the voice screen has none. */
-export function voiceTickIn(view: View, now: number, frameMs: number): number | null {
-  if (view.phase !== "ready" || view.nav.open !== "voice") return null;
-  const { voice } = view.nav;
+export function voiceTickIn(lens: Lens, now: number, frameMs: number): number | null {
+  const card = voiceCard(lens);
+  if (card === null) return null;
+  const { voice } = card.nav;
   if (voice.kind === "recording") {
     return Math.max(0, Math.min(frameMs, voice.since + VOICE_MAX_RECORDING_MS - now));
   }
@@ -99,21 +112,29 @@ export function voiceTickIn(view: View, now: number, frameMs: number): number | 
 }
 
 /** The voice screen after the socket dropped: recording stops unsent, a pending send is given up. */
-export function voiceAfterSocketLoss(view: View): View {
-  if (view.phase !== "ready" || view.nav.open !== "voice") return view;
-  switch (view.nav.voice.kind) {
+export function voiceAfterSocketLoss(lens: Lens): Lens {
+  const card = voiceCard(lens);
+  if (card === null) return lens;
+  switch (card.nav.voice.kind) {
     case "idle":
-      return view;
+      return lens;
     case "recording":
-      return toCockpit(view, VOICE_HINTS.lostWhileRecording);
+      return withCard(lens, toCockpit(card, VOICE_HINTS.lostWhileRecording));
     case "sending":
-      return toCockpit(view, VOICE_HINTS.lostWhileSending);
+      return withCard(lens, toCockpit(card, VOICE_HINTS.lostWhileSending));
   }
 }
 
-export function withLevel(view: View, level: number): View {
-  if (view.phase !== "ready" || view.nav.open !== "voice") return view;
-  const { voice } = view.nav;
-  if (voice.kind !== "recording") return view;
-  return withVoice(view, { ...voice, level });
+/** Leaves the voice screen, if it is open, for the cockpit. */
+export function leaveVoice(lens: Lens): Lens {
+  const card = voiceCard(lens);
+  return card === null ? lens : withCard(lens, toCockpit(card));
+}
+
+export function withLevel(lens: Lens, level: number): Lens {
+  const card = voiceCard(lens);
+  if (card === null) return lens;
+  const { voice } = card.nav;
+  if (voice.kind !== "recording") return lens;
+  return withCard(lens, withVoice(card, { ...voice, level }));
 }

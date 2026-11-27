@@ -50,7 +50,7 @@ This is what the code enforces, with the file that enforces it.
 - What the token does not protect: it identifies the paired plugin build, not the person wearing the glasses. The 2-second hold is measured by the plugin; the server cannot verify that a hold happened, only that `ACCEPT` arrived over an authenticated socket. The 3-second undo window is the server's own timer.
 - CORS on `/api/*` allows `GET` and `POST` with the `Authorization` header from any origin. The phone WebView's origin cannot be known without hardware, so the origin stays open; no browser attaches the bearer token by itself, so a page on another site gains nothing from it.
 - Every incident change goes through one pure function, `transition(incident, event)`. A command that the current phase does not accept returns an error and changes nothing (`packages/protocol/src/v2/transition.ts`).
-- The plugin sends no command other than `SYNC` unless its socket is open and it holds a snapshot the server sent in this session. A snapshot restored from storage after a restart is shown, marked `Saved HH:MM`, but accept, reject, undo, runbook checks and voice are refused until the server confirms it (`apps/plugin/src/reduce.ts`).
+- The plugin sends no command other than `SYNC` unless its socket is open and it holds a board the server sent in this session. A board restored from storage after a restart is shown, marked `Saved HH:MM`, and the wearer can move through its inbox and cards, but accept, reject, undo, runbook checks and voice are refused until the server confirms it (`apps/plugin/src/reduce.ts`).
 
 ### The repository's policy file
 
@@ -243,10 +243,10 @@ The simulator scenarios start their own processes and need no credentials, excep
 
 | Script | Checks |
 | --- | --- |
-| `sim:standby` | Standby, `SYNC` on tap, offline and reconnect, a hydrate over HTTP with the token when the system panel opens, exit on double tap |
-| `sim:screens` | Every screen against a scripted hub, the 2 s hold, undo, reject, runbook, voice, and the PR screen: open it from the accept screen, page forward and back, return, and a 2.3 s hold sends one `ACCEPT_FIX` |
-| `sim:e2e` | The real server with fake adapters, from `trigger-crash` to resolved, with a voice tweak |
-| `sim:restore` | Kills and relaunches the simulator with the hub down, checks the saved cockpit and that a hold sends nothing until the hub is back |
+| `sim:standby` | Standby from an empty `BOARD`, `SYNC` on tap, offline and reconnect, a hydrate over HTTP with the token when the system panel opens, exit on double tap |
+| `sim:screens` | Every screen against a scripted hub that speaks v2: a second alert arriving mid-hold changes only the title count and the hold still sends one `ACCEPT`; the cockpit with a fix and a revert, accepting the revert; the undo bar; a re-testing fix refused with the protocol's reason, and a re-test mid-hold closing the confirm; the inbox with two and with seven incidents, switching cards, the queued card; watching, regressed, the rollback accepted with the same hold, the keep confirm; the resolved, escalated, rolled-back and failed cards; reject of both PRs, the runbook, voice and the PR screen |
+| `sim:e2e` | The real server with fake adapters, from `trigger-crash` through a voice tweak, the merge and a short watch (`WATCH_MS=6000`) to resolved. Not yet run against the v2 server |
+| `sim:restore` | Kills and relaunches the simulator with the hub down, checks the saved inbox of two incidents, opens a saved card, and checks that a hold sends nothing until the hub is back |
 | `sim:build` | The standby checks against a production build served by `vite preview` |
 | `sim:live` | The live run on the lens against a stack that is already running; see below |
 
@@ -289,7 +289,9 @@ This refuses to run without a valid `VITE_HUD_TOKEN`, builds the plugin with tha
 - No G2 hardware or R1 ring was used. The simulator reports ring input as temple events, so every gesture here was driven through the simulator's automation API.
 - The microphone delivered all-zero PCM in the automated runs until 2026-11-25 (the built-in microphone of a closed MacBook), so the voice path in the simulator was checked for chunk timing and length, not for speech. With a live microphone the first chunk arrives about 300 ms after the microphone opens, against about 200 ms with a muted one. Speech reaches Deepgram in `stt:smoke` and in `sim:live`, both of which send a sentence synthesized by macOS `say` without the simulator's microphone.
 - On the simulator, `FOREGROUND_ENTER` arrives when a system overlay opens and `FOREGROUND_EXIT` when it closes. The plugin hydrates on both and closes its socket only on the exit events.
-- The simulator keeps `setLocalStorage` values only while its process runs. The plugin also saves the snapshot to the WebView's `localStorage`, which survives a relaunch; whether bridge storage survives a WebView restart on a phone is not known.
+- The simulator keeps `setLocalStorage` values only while its process runs. The plugin also saves the last `BOARD` to the WebView's `localStorage`, which survives a relaunch; whether bridge storage survives a WebView restart on a phone is not known.
+- The simulator sometimes hands a ring press to the plugin a few hundred ms late, and then holds up its timers. The plugin therefore also completes an accept hold on a release that comes after 2 s, not only on the tick at 2 s; `sim:screens` allows `ACCEPT` up to 2.8 s after the rig posted the press, never before 2 s.
+- The inbox shows six rows at once and scrolls with the cursor; the lens has room for no more beside the title and hint. Its four columns use all eight text containers a page may have, so a row cannot be brighter than the others: the cursor is the `▶` alone.
 - `shutDownPageContainer(1)` clears the lens at once on the simulator, with no confirmation and no exit event.
 - Locked-phone behaviour, Bluetooth latency and the hardware image limits are not verified. `docs/even-hub-notes.md` marks every such item with ☆.
 

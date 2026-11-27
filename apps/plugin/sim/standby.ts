@@ -1,32 +1,21 @@
 import { CONNECTION_MARK } from "../src/screens/chrome";
+import { board, closed, stages } from "./fixtures";
 import type { Snapshot } from "./hub";
 import { type PageLine, runScenario } from "./rig";
 
-const snapshot: Snapshot = {
-  type: "STANDBY",
-  serverTime: Date.now(),
-  services: ["checkout-api", "auth-api", "worker"],
+const snapshot: Snapshot = board([], {
   recent: [
+    closed({ ...stages.resolved, resolvedAt: Date.now() - 50 * 60_000 }, "INC-203"),
     {
-      incidentId: "INC-203",
-      service: "checkout-api",
-      outcome: "resolved",
-      closedAt: Date.now() - 50 * 60_000,
-    },
-    {
-      incidentId: "INC-202",
+      ...closed({ ...stages.rejected, escalatedAt: Date.now() - 190 * 60_000 }, "INC-202"),
       service: "auth-api",
-      outcome: "escalated",
-      closedAt: Date.now() - 190 * 60_000,
     },
     {
-      incidentId: "INC-201",
+      ...closed({ ...stages.failed, failedAt: Date.now() - 300 * 60_000 }, "INC-201"),
       service: "worker",
-      outcome: "resolved",
-      closedAt: Date.now() - 300 * 60_000,
     },
   ],
-};
+});
 
 const statusLine = (page: PageLine) => page.texts.at(-1) ?? "";
 const showsServices = (page: PageLine) =>

@@ -1,4 +1,5 @@
-import { type IncidentIn, VOICE_MAX_RECORDING_MS } from "@oncall-hud/protocol";
+import { VOICE_MAX_RECORDING_MS } from "@oncall-hud/protocol";
+import type { IncidentIn } from "@oncall-hud/protocol/v2";
 import type { Brightness, Page } from "../page";
 import type { AppState } from "../state";
 import { fitWidth, glassText } from "../text";
@@ -61,45 +62,41 @@ function lines(voice: Voice, now: number, prNumber: number): VoiceLines {
 
 /** One layout for idle, recording and sending, so the 100 ms meter updates are text patches. */
 export function renderVoice(state: AppState, incident: IncidentIn<"ready">, voice: Voice): Page {
-  const pr = incident.diagnosis.pullRequest;
-  const shown = lines(voice, state.now, pr.number);
-  const fixNow = fitWidth(`Fix now: ${glassText(incident.diagnosis.proposedFixOneLiner)}`, TEXT_PX);
-  return chrome(
-    "voice",
-    state,
-    `VOICE TWEAK · PR #${pr.number} · ${incident.service}`,
-    shown.hint,
-    [
-      text({
-        id: 5,
-        name: "headline",
-        x: LEFT,
-        y: BODY_TOP + 8,
-        width: FULL_WIDTH,
-        lines: 1,
-        content: shown.headline,
-        brightness: 4,
-      }),
-      text({
-        id: 6,
-        name: "meter",
-        x: LEFT + LAMP_WIDTH,
-        y: BODY_TOP + 48,
-        width: FULL_WIDTH - LAMP_WIDTH,
-        lines: 1,
-        content: shown.meter,
-        brightness: shown.meterBrightness,
-      }),
-      text({
-        id: 7,
-        name: "detail",
-        x: LEFT,
-        y: BODY_TOP + 104,
-        width: FULL_WIDTH,
-        lines: 2,
-        content: [fitWidth(shown.closing, TEXT_PX), fixNow].join("\n"),
-        brightness: 2,
-      }),
-    ],
-  );
+  // The cockpit offers voice only with a fix, which is the proposal voice revises.
+  const fix = incident.stage.fix?.proposal;
+  const pr = fix?.pullRequest.number ?? 0;
+  const shown = lines(voice, state.now, pr);
+  const fixNow = fitWidth(`Fix now: ${glassText(fix?.summary ?? "")}`, TEXT_PX);
+  return chrome("voice", state, `VOICE TWEAK · PR #${pr} · ${incident.service}`, shown.hint, [
+    text({
+      id: 5,
+      name: "headline",
+      x: LEFT,
+      y: BODY_TOP + 8,
+      width: FULL_WIDTH,
+      lines: 1,
+      content: shown.headline,
+      brightness: 4,
+    }),
+    text({
+      id: 6,
+      name: "meter",
+      x: LEFT + LAMP_WIDTH,
+      y: BODY_TOP + 48,
+      width: FULL_WIDTH - LAMP_WIDTH,
+      lines: 1,
+      content: shown.meter,
+      brightness: shown.meterBrightness,
+    }),
+    text({
+      id: 7,
+      name: "detail",
+      x: LEFT,
+      y: BODY_TOP + 104,
+      width: FULL_WIDTH,
+      lines: 2,
+      content: [fitWidth(shown.closing, TEXT_PX), fixNow].join("\n"),
+      brightness: 2,
+    }),
+  ]);
 }

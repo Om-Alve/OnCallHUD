@@ -1,5 +1,6 @@
 import { AudioInputSource, waitForEvenAppBridge } from "@evenrealities/even_hub_sdk";
-import { parseServerMessage, VOICE_MAX_PCM_BYTES, VOICE_SAMPLE_RATE } from "@oncall-hud/protocol";
+import { VOICE_MAX_PCM_BYTES, VOICE_SAMPLE_RATE } from "@oncall-hud/protocol";
+import { parseServerMessage } from "@oncall-hud/protocol/v2";
 import { joinPcm, pcmBytes, pcmLevel, toBase64 } from "./audio";
 import { parseConfig } from "./config";
 import { GlassDriver } from "./glass";
@@ -162,8 +163,8 @@ async function main(): Promise<void> {
   // microphone open behind it.
   window.addEventListener("pagehide", closeMic);
 
-  // The saved snapshot goes on the lens before the socket starts, so a cold start shows the last
-  // incident at once instead of a connecting screen.
+  // The saved board goes on the lens before the socket starts, so a cold start shows the last
+  // incidents at once instead of a connecting screen.
   const saved = await readSaved(bridge, web, RESTORE_TIMEOUT_MS, (m) =>
     console.warn(`[restore] ${m}`),
   );

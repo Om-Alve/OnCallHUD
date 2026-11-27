@@ -1,14 +1,22 @@
+import { fitToBytes } from "@oncall-hud/protocol";
 import {
-  fitToBytes,
   HOLD_TO_ACCEPT_MS,
   type IncidentIn,
-  type MatchedRunbook,
-  type PullRequestDetail,
-} from "@oncall-hud/protocol";
+  type Proposal,
+  type ProposalKind,
+} from "@oncall-hud/protocol/v2";
 import type { Brightness, Page } from "../page";
 import type { AppState } from "../state";
 import { fitWidth, glassText, textWidth, wrapBalanced } from "../text";
-import { type Hold, PR_LINES, prLineCount } from "../view";
+import {
+  type DecisionIncident,
+  type Hold,
+  type MatchedRunbook,
+  PR_LINES,
+  type PullRequestDetail,
+  prLineCount,
+  slotProposal,
+} from "../view";
 import {
   BODY_TOP,
   bar,
@@ -22,17 +30,17 @@ import {
   RIGHT,
   text,
 } from "./chrome";
-import { testsBadge } from "./cockpit";
+import { testResult } from "./cockpit";
 
 const HOLD_CELLS = 20;
 const ACTION_KEY_WIDTH = 96;
+/** The room for an action's text, right of its key. */
+export const ACTION_PX = RIGHT - LEFT - ACTION_KEY_WIDTH - 12;
 
 function actions(rows: [string, string][]): { keys: string; values: string } {
   return {
     keys: rows.map(([key]) => key).join("\n"),
-    values: rows
-      .map(([, value]) => fitWidth(value, RIGHT - LEFT - ACTION_KEY_WIDTH - 12))
-      .join("\n"),
+    values: rows.map(([, value]) => fitWidth(value, ACTION_PX)).join("\n"),
   };
 }
 
@@ -66,44 +74,81 @@ function holdState(
   }
 }
 
+const CONFIRM_WORD: Record<ProposalKind, string> = {
+  fix: "MERGE",
+  revert: "REVERT",
+  rollback: "ROLLBACK",
+};
+
+const MERGE_WHAT: Record<ProposalKind, string> = {
+  fix: "PR",
+  revert: "revert PR",
+  rollback: "rollback PR",
+};
+
+/** "Merge revert PR #42 · npm test 17/17 √": the command is cut, never the PR or the result. */
+export function mergeRow(kind: ProposalKind, proposal: Proposal): string {
+  const head = `Merge ${MERGE_WHAT[kind]} #${proposal.pullRequest.number} · `;
+  const result = ` ${testResult(proposal.tests)}`;
+  const room = ACTION_PX - textWidth(head) - textWidth(result);
+  return `${head}${fitWidth(proposal.tests.command, room)}${result}`;
+}
+
+/** The rows of key and action for a confirm screen: two columns of three lines. */
+function actionColumns(rows: [string, string][]) {
+  const { keys, values } = actions(rows);
+  return [
+    text({
+      id: 5,
+      name: "keys",
+      x: LEFT,
+      y: BODY_TOP + 4,
+      width: ACTION_KEY_WIDTH,
+      lines: 3,
+      content: keys,
+      brightness: 2,
+    }),
+    text({
+      id: 6,
+      name: "actions",
+      x: LEFT + ACTION_KEY_WIDTH,
+      y: BODY_TOP + 4,
+      width: FULL_WIDTH - ACTION_KEY_WIDTH,
+      lines: 3,
+      content: values,
+      brightness: 4,
+    }),
+  ];
+}
+
 export function renderAcceptConfirm(
   state: AppState,
-  incident: IncidentIn<"ready">,
+  incident: DecisionIncident,
+  kind: ProposalKind,
+  proposal: Proposal,
   hold: Hold,
 ): Page {
-  const pr = incident.diagnosis.pullRequest;
-  const rows = actions([
-    ["GitHub", `Merge ${testsBadge(pr)}`],
-    [CHAT, `Post the fix to ${CHAT}`],
-    ["Notion", `Write the ${incident.incidentId} post-mortem`],
-  ]);
-  const progress = holdState(hold, state.now, pr.detail !== undefined);
+  const id = incident.incidentId;
+  const rows: [string, string][] =
+    kind === "rollback"
+      ? [
+          ["GitHub", mergeRow(kind, proposal)],
+          [CHAT, `Page the backup on-call in ${CHAT}`],
+          ["Notion", `Mark ${id} escalated`],
+        ]
+      : [
+          ["GitHub", mergeRow(kind, proposal)],
+          [CHAT, `Post the ${kind} to ${CHAT}`],
+          ["Notion", `Write the ${id} post-mortem after the watch`],
+        ];
+  const progress = holdState(hold, state.now, proposal.pullRequest.detail !== undefined);
   return chrome(
     "accept_confirm",
     state,
-    `CONFIRM MERGE · PR #${pr.number} · ${incident.service}`,
+    `CONFIRM ${CONFIRM_WORD[kind]} · PR #${proposal.pullRequest.number} · ${incident.service}`,
     progress.hint,
     [
-      text({
-        id: 5,
-        name: "keys",
-        x: LEFT,
-        y: BODY_TOP + 4,
-        width: ACTION_KEY_WIDTH,
-        lines: 3,
-        content: rows.keys,
-        brightness: 2,
-      }),
-      text({
-        id: 6,
-        name: "actions",
-        x: LEFT + ACTION_KEY_WIDTH,
-        y: BODY_TOP + 4,
-        width: FULL_WIDTH - ACTION_KEY_WIDTH,
-        lines: 3,
-        content: rows.values,
-        brightness: 4,
-      }),
+      ...actionColumns(rows),
       text({
         id: 7,
         name: "bar",
@@ -128,45 +173,45 @@ export function renderAcceptConfirm(
   );
 }
 
+/** "#41", "#41 and #42": every PR the incident holds open. */
+function openPrs(incident: IncidentIn<"ready">): number[] {
+  return (["fix", "revert"] as const).flatMap((kind) => {
+    const proposal = slotProposal(incident, kind);
+    return proposal === null ? [] : [proposal.pullRequest.number];
+  });
+}
+
 export function renderRejectConfirm(
   state: AppState,
   incident: IncidentIn<"ready">,
   sent: boolean,
 ): Page {
-  const pr = incident.diagnosis.pullRequest;
-  const rows = actions([
-    ["GitHub", `Close PR #${pr.number} with a rejection note`],
-    ["Page", "The backup on-call, for manual triage"],
-    ["Notion", `Mark ${incident.incidentId} escalated`],
-  ]);
+  const prs = openPrs(incident);
+  const fix = incident.stage.fix;
+  const lone = prs.length === 1 && fix !== undefined && incident.stage.revert === undefined;
+  const close =
+    prs.length === 0
+      ? "Stop the revert being prepared"
+      : `Close PR ${prs.map((n) => `#${n}`).join(" and ")} with a rejection note`;
+  const summary =
+    fix === undefined
+      ? `Revert: ${incident.stage.revert?.commit.subject ?? ""}`
+      : `Agent fix: ${glassText(fix.proposal.summary)}`;
   return chrome(
     "reject_confirm",
     state,
-    `REJECT FIX · PR #${pr.number} · ${incident.service}`,
+    lone
+      ? `REJECT FIX · PR #${prs[0]} · ${incident.service}`
+      : `REJECT ALL · ${incident.incidentId} · ${incident.service}`,
     sent
       ? quietHint("Rejected · waiting for the server…")
       : quietHint("TAP reject and page · SCROLL back"),
     [
-      text({
-        id: 5,
-        name: "keys",
-        x: LEFT,
-        y: BODY_TOP + 4,
-        width: ACTION_KEY_WIDTH,
-        lines: 3,
-        content: rows.keys,
-        brightness: 2,
-      }),
-      text({
-        id: 6,
-        name: "actions",
-        x: LEFT + ACTION_KEY_WIDTH,
-        y: BODY_TOP + 4,
-        width: FULL_WIDTH - ACTION_KEY_WIDTH,
-        lines: 3,
-        content: rows.values,
-        brightness: 4,
-      }),
+      ...actionColumns([
+        ["GitHub", close],
+        ["Page", "The backup on-call, for manual triage"],
+        ["Notion", `Mark ${incident.incidentId} escalated`],
+      ]),
       text({
         id: 7,
         name: "summary",
@@ -174,13 +219,37 @@ export function renderRejectConfirm(
         y: 152,
         width: FULL_WIDTH,
         lines: 1,
-        content: fitWidth(
-          `Agent fix: ${glassText(incident.diagnosis.proposedFixOneLiner)}`,
-          FULL_WIDTH - 12,
-        ),
+        content: fitWidth(summary, FULL_WIDTH - 12),
         brightness: 2,
       }),
     ],
+  );
+}
+
+/** The reject confirm for a regression: keep the merge, drop the rollback, page a person. */
+export function renderKeepConfirm(
+  state: AppState,
+  incident: IncidentIn<"regressed">,
+  sent: boolean,
+): Page {
+  const merged = incident.stage.merged.proposal.pullRequest.number;
+  const rollback = slotProposal(incident, "rollback");
+  const github =
+    rollback === null
+      ? `Keep PR #${merged} on main, stop the rollback`
+      : `Keep PR #${merged} on main, close rollback #${rollback.pullRequest.number}`;
+  return chrome(
+    "keep_confirm",
+    state,
+    `KEEP MERGE · PR #${merged} · ${incident.service}`,
+    sent
+      ? quietHint("Kept · waiting for the server…")
+      : quietHint("TAP keep and page · SCROLL back"),
+    actionColumns([
+      ["GitHub", github],
+      ["Page", "The backup on-call, for manual triage"],
+      ["Notion", `Mark ${incident.incidentId} escalated`],
+    ]),
   );
 }
 
@@ -303,11 +372,11 @@ export function prRow(line: string): PrRow {
 
 export function renderPrDetail(
   state: AppState,
-  incident: IncidentIn<"ready">,
+  proposal: Proposal,
   detail: PullRequestDetail,
   line: number,
 ): Page {
-  const pr = incident.diagnosis.pullRequest;
+  const pr = proposal.pullRequest;
   const rows = detail.lines.map(prRow);
   if (detail.omittedLines > 0) {
     rows.push({
