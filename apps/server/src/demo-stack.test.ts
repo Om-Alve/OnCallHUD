@@ -203,7 +203,7 @@ describe.skipIf(!installed)("the demo stack", () => {
 
     // The panel reads the snapshot and fires the crash through /api, which needs the HUD token.
     await until("the panel's snapshot", async () =>
-      (await status()).snapshot?.type === "STANDBY" ? true : undefined,
+      (await status()).snapshot?.type === "BOARD" ? true : undefined,
     );
     expect((await post("trigger")).status).toBe(202);
     expect((await settled("trigger")).lastAction).toEqual({
