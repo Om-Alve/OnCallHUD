@@ -34,6 +34,7 @@ import {
   escalatedText,
   failedText,
   type Handles,
+  mergeNote,
   readyText,
   regressedText,
   rejectionNote,
@@ -815,7 +816,7 @@ export class IncidentService {
           });
           return;
         }
-        const merged = await sourceControl.mergePullRequest(pullRequest);
+        const merged = await sourceControl.mergePullRequest(pullRequest, mergeNote(stage.by));
         mergeSha = merged.mergeSha;
         if (mergeSha === undefined) {
           // ACCEPT_MODE=ready: the PR is only marked ready, so main did not move.
