@@ -5,7 +5,8 @@ declare module "node:zlib" {
 
 declare module "node:fs" {
   export function readFileSync(path: string): Uint8Array;
-  export function writeFileSync(path: string, data: Uint8Array): void;
+  export function readFileSync(path: string, encoding: "utf8"): string;
+  export function writeFileSync(path: string, data: Uint8Array | string): void;
 }
 
 interface ImportMeta {

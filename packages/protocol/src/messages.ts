@@ -19,7 +19,8 @@ export function base64DecodedLength(base64: string): number {
   return (base64.length / 4) * 3 - padding;
 }
 
-const pcmBase64 = z
+/** Base64 of signed 16-bit PCM, at most 10.5 s at VOICE_SAMPLE_RATE. */
+export const PcmBase64Schema = z
   .string()
   .max(VOICE_MAX_BASE64_CHARS, "pcmBase64 is longer than 10.5 s of audio")
   .regex(
@@ -62,7 +63,7 @@ export const ClientMessageSchema = z.discriminatedUnion("type", [
     type: z.literal("VOICE_TWEAK"),
     incidentId,
     sampleRate: z.literal(VOICE_SAMPLE_RATE),
-    pcmBase64,
+    pcmBase64: PcmBase64Schema,
   }),
   z.object({
     type: z.literal("RUNBOOK_STEP_CHECK"),
