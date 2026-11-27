@@ -6,6 +6,8 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
+  appUrl,
+  forgetServerAuth,
   readStack,
   type StackConfig,
   stackConfig,
@@ -13,6 +15,7 @@ import {
   startStack,
   stopStack,
 } from "../scripts/demo-stack";
+import { crashBurst, LiveCrashSchema } from "./demo-crash";
 
 const serverDir = fileURLToPath(new URL("../", import.meta.url));
 const tsx = `${serverDir}node_modules/.bin/tsx`;
@@ -77,6 +80,8 @@ beforeEach(async () => {
 
 afterEach(async () => {
   await stopStack(cfg);
+  // The next test's server has its own devices file, so the token paired here means nothing there.
+  forgetServerAuth();
   // tsx runs the script in a child process, so the whole group is stopped, not only tsx.
   for (const child of children.splice(0)) {
     if (child.pid === undefined) continue;
@@ -129,6 +134,20 @@ describe.skipIf(!installed)("the demo stack", () => {
     expect(await stopStack(cfg)).toBe(true);
     expect([await listening(cfg.serverPort), await listening(cfg.appPort)]).toEqual([false, false]);
     expect(existsSync(cfg.stackFile)).toBe(false);
+  }, 90_000);
+
+  it("crashes the real demo app both ways the live trigger names, in two functions", async () => {
+    await startStack(cfg, { owner: "demo:up", tunnel: false });
+    for (const crash of LiveCrashSchema.options) {
+      expect(await crashBurst({ url: appUrl(cfg), crash, crashes: 2, spreadMs: 0 })).toBe(2);
+    }
+    const log = readFileSync(join(dir, "demo-logs", "app.log"), "utf8");
+    expect(log).toMatch(
+      /TypeError: Cannot read properties of undefined \(reading 'price'\)\n\s+at firstItemPromotion \(\S+src\/checkout\.ts:/,
+    );
+    expect(log).toMatch(
+      /TypeError: Cannot set properties of undefined \(setting 'quantity'\)\n\s+at CartStore\.setQuantity \(\S+src\/carts\.ts:/,
+    );
   }, 90_000);
 
   it("demo:up --no-tunnel reports healthy, prefixes output and stops on SIGINT", async () => {

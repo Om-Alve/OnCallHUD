@@ -44,7 +44,7 @@ afterEach(async () => {
   demoApp = undefined;
 });
 
-/** A stand-in for demo/checkout-api: every checkout of a new cart crashes with a 500. */
+/** A stand-in for demo/checkout-api: every request but a new cart crashes with a 500. */
 async function startDemoApp(): Promise<{ url: string; requests: string[] }> {
   const requests: string[] = [];
   let carts = 0;
@@ -673,7 +673,7 @@ describe("server", () => {
     });
     const response = await triggerCrash(url);
     expect(response.status).toBe(202);
-    expect(await response.json()).toEqual({ mode: "live", crashes: 3 });
+    expect(await response.json()).toEqual({ mode: "live", crash: "checkout", crashes: 3 });
     expect([...demo.requests].sort()).toEqual([
       "POST /carts",
       "POST /carts",
@@ -686,6 +686,24 @@ describe("server", () => {
     expect((await triggerCrash(url, "inventory")).status).toBe(400);
   });
 
+  it("crashes the demo app's quantity update on request", async () => {
+    const demo = await startDemoApp();
+    const { url } = await start(0, {
+      DEMO_APP_URL: demo.url,
+      DEMO_CRASH_COUNT: "2",
+      DEMO_CRASH_SPREAD_MS: "0",
+    });
+    const response = await triggerCrash(url, "cart-quantity");
+    expect(response.status).toBe(202);
+    expect(await response.json()).toEqual({ mode: "live", crash: "cart-quantity", crashes: 2 });
+    expect([...demo.requests].sort()).toEqual([
+      'PATCH /carts/cart-1/items/MUG-01 {"quantity":2}',
+      'PATCH /carts/cart-2/items/MUG-01 {"quantity":2}',
+      "POST /carts",
+      "POST /carts",
+    ]);
+  });
+
   it("answers 502 when the demo app does not crash", async () => {
     const { url } = await start(0, {
       DEMO_APP_URL: "http://localhost:9",
@@ -696,6 +714,7 @@ describe("server", () => {
     expect(response.status).toBe(502);
     expect(await response.json()).toEqual({
       mode: "live",
+      crash: "checkout",
       crashes: 0,
       error: "no crash from http://localhost:9",
     });

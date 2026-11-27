@@ -19,7 +19,7 @@ import { z } from "zod";
 import { mountAuthRoutes } from "./auth-routes";
 import type { Config } from "./config";
 import { DemoCrashSchema, demoAlert } from "./demo-alerts";
-import { crashBurst } from "./demo-crash";
+import { crashBurst, LiveCrashSchema } from "./demo-crash";
 import type { DeviceRegistry } from "./devices";
 import {
   type CommandResult,
@@ -111,8 +111,9 @@ export function createApp(
     return c.json(service.receiveAlert(parsed.alert), 202);
   });
 
-  // Live mode only crashes the demo app; the incident opens when Sentry's webhook arrives. Fake
-  // mode takes {"crash": "checkout" | "checkout-preview" | "inventory"}, checkout by default.
+  // Live mode only crashes the demo app, {"crash": "checkout" | "cart-quantity"}; the incident
+  // opens when Sentry reports it. Fake mode takes {"crash": "checkout" | "checkout-preview" |
+  // "inventory"}. Both default to checkout.
   app.post("/api/demo/trigger-crash", async (c) => {
     const text = await c.req.text();
     let body: unknown = {};
@@ -121,9 +122,9 @@ export function createApp(
     } catch {
       return c.json({ error: "body is not JSON" }, 400);
     }
-    const crash = z.object({ crash: DemoCrashSchema.default("checkout") }).safeParse(body);
-    if (!crash.success) return c.json({ error: z.prettifyError(crash.error) }, 400);
     if (!config.demoApp) {
+      const crash = z.object({ crash: DemoCrashSchema.default("checkout") }).safeParse(body);
+      if (!crash.success) return c.json({ error: z.prettifyError(crash.error) }, 400);
       return c.json(
         {
           mode: "fake",
@@ -133,14 +134,17 @@ export function createApp(
         202,
       );
     }
-    if (crash.data.crash !== "checkout") {
-      return c.json({ error: `the demo app has only the checkout crash` }, 400);
-    }
-    const crashes = await crashBurst(config.demoApp);
+    const live = z.object({ crash: LiveCrashSchema.default("checkout") }).safeParse(body);
+    if (!live.success) return c.json({ error: z.prettifyError(live.error) }, 400);
+    const crash = live.data.crash;
+    const crashes = await crashBurst({ ...config.demoApp, crash });
     if (crashes === 0) {
-      return c.json({ mode: "live", crashes, error: `no crash from ${config.demoApp.url}` }, 502);
+      return c.json(
+        { mode: "live", crash, crashes, error: `no crash from ${config.demoApp.url}` },
+        502,
+      );
     }
-    return c.json({ mode: "live", crashes }, 202);
+    return c.json({ mode: "live", crash, crashes }, 202);
   });
 
   return app;
