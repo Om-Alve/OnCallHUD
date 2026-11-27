@@ -1,7 +1,6 @@
 // Opens a cloudflared quick tunnel to the server, points the "OnCall HUD" integration's webhook
 // at it and keeps it open until interrupted. Each start gets a new random trycloudflare.com URL.
 import { spawn } from "node:child_process";
-import { healthy } from "./demo-stack";
 import { findIntegration, INTEGRATION_NAME, SENTRY_ORG, SentryAdmin } from "./sentry-admin";
 
 const port = process.env.PORT ?? "8787";
@@ -9,6 +8,14 @@ const cloudflared = process.env.CLOUDFLARED ?? "cloudflared";
 const URL_PATTERN = /https:\/\/[a-z0-9-]+\.trycloudflare\.com/;
 const URL_TIMEOUT_MS = 30_000;
 const FIRST_PROBE_DELAY_MS = 8_000;
+
+async function healthy(url: string): Promise<boolean> {
+  try {
+    return (await fetch(url, { signal: AbortSignal.timeout(3000) })).ok;
+  } catch {
+    return false;
+  }
+}
 
 const tunnel = spawn(
   cloudflared,
@@ -55,6 +62,9 @@ const publicUrl = await new Promise<string>((resolve, reject) => {
 
 if (publicUrl) {
   console.log(`Tunnel: ${publicUrl} -> http://localhost:${port}`);
+  // Under the demo stack's pm2, this shows the URL as a metric of the tunnel, where demo:up and
+  // the control panel read it.
+  process.send?.({ type: "axm:monitor", data: { url: { value: publicUrl } } });
   const webhookUrl = `${publicUrl}/webhooks/sentry`;
   try {
     const admin = new SentryAdmin();
@@ -81,11 +91,13 @@ if (publicUrl && !closing) {
     while (!closing && Date.now() < deadline && !(await healthy(`${publicUrl}/healthz`))) {
       await new Promise((resolve) => setTimeout(resolve, 1000));
     }
-    console.log(
-      (await healthy(`${publicUrl}/healthz`))
-        ? "The server answers through the tunnel."
-        : "The server does not answer through the tunnel yet.",
-    );
+    if (await healthy(`${publicUrl}/healthz`)) {
+      console.log("The server answers through the tunnel.");
+      // pm2 waits for this before it calls the tunnel online.
+      process.send?.("ready");
+    } else {
+      console.log("The server does not answer through the tunnel yet.");
+    }
   }
   console.log("Press Ctrl-C to close the tunnel.");
 }

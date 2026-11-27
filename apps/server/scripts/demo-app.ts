@@ -16,7 +16,7 @@ if (!dsn) console.error("SENTRY_DSN is not set: the demo app will crash without 
 
 const child = spawn(process.execPath, ["--import", "./src/instrument.ts", "src/server.ts"], {
   cwd: appDir,
-  stdio: "inherit",
+  stdio: ["inherit", "pipe", "inherit"],
   env: {
     PATH: process.env.PATH,
     PORT: port,
@@ -25,6 +25,11 @@ const child = spawn(process.execPath, ["--import", "./src/instrument.ts", "src/s
       ? { SENTRY_ENVIRONMENT: process.env.SENTRY_ENVIRONMENT }
       : {}),
   },
+});
+child.stdout.on("data", (chunk: Buffer) => {
+  process.stdout.write(chunk);
+  // Under the demo stack's pm2, which waits for this before it starts the server.
+  if (chunk.includes("listening on port")) process.send?.("ready");
 });
 for (const signal of ["SIGINT", "SIGTERM"] as const) {
   process.on(signal, () => child.kill(signal));

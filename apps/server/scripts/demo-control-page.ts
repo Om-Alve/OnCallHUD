@@ -44,8 +44,6 @@ export const PAGE = `<!doctype html>
   .dot { width: 9px; height: 9px; border-radius: 50%; background: #3a414b; flex: none; }
   .dot.running { background: var(--green); box-shadow: 0 0 8px #3ecf8e66; }
   .dot.starting { background: var(--amber); }
-  .dot.external { background: var(--blue); }
-  .note { color: var(--amber); font-size: 12px; margin: 2px 0 0 19px; }
   .procs .owner { color: var(--dim); font-size: 12.5px; }
   .tunnel { font-size: 12px; color: var(--dim); margin-top: 12px; word-break: break-all; }
   .right { display: grid; gap: 20px; align-content: start; }
@@ -125,8 +123,10 @@ const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) =>
 const LABEL = { standby: "STANDBY", queued: "WAITING FOR AGENT", diagnosing: "DIAGNOSING",
   ready: "READY", undo_window: "UNDO WINDOW", merging: "MERGING", watching: "WATCHING",
   regressed: "ERRORS BACK", resolved: "RESOLVED", escalated: "ESCALATED", failed: "NEEDS A HUMAN" };
+const PROCESS = { app: "checkout-api demo app", server: "OnCall HUD server",
+  tunnel: "cloudflared tunnel → Sentry webhook", plugin: "glasses plugin (Vite)",
+  simulator: "Even Hub simulator" };
 let logTab = "server";
-let last = null;
 let stickToBottom = true;
 
 async function act(action, body = {}) {
@@ -194,7 +194,6 @@ function incidentHtml(i) {
 }
 
 function render(s) {
-  last = s;
   const running = Object.fromEntries(s.processes.map((p) => [p.name, p.state]));
   const serverUp = running.server === "running";
   if (s.busy) banner({ start: "Starting the demo…", stop: "Stopping…", reset: "Resetting the demo…",
@@ -209,12 +208,9 @@ function render(s) {
   $("trigger").disabled = !!s.busy || !serverUp;
 
   $("procs").innerHTML = s.processes.map((p) =>
-    '<li><span class="dot ' + p.state + '"></span>' + esc(p.label) +
-    '<span class="port">' + (p.port ? ":" + p.port : "") + " " +
-    (p.state === "external" ? "in use" : p.state) + "</span></li>" +
-    (p.state === "external" ? '<div class="note">Not started by the demo stack</div>' : "")).join("") +
-    (s.owner ? '<li class="owner">Started by ' + esc(s.owner.by) + " (pid " + s.owner.pid + ")" +
-      (s.owner.alive ? "" : ", which has exited") + "</li>" : "");
+    '<li><span class="dot ' + p.state + '"></span>' + esc(PROCESS[p.name]) +
+    '<span class="port">' + (p.port ? ":" + p.port : "") + " " + p.state + "</span></li>").join("") +
+    (s.owner ? '<li class="owner">Started by ' + esc(s.owner) + "</li>" : "");
   $("tunnel").innerHTML = s.tunnel.url
     ? esc(s.tunnel.url) + (s.tunnel.webhookSet ? " · Sentry → here √" : " · pointing Sentry…")
     : "";
@@ -244,16 +240,18 @@ function render(s) {
   const tabs = [...s.processes.map((p) => p.name), "reset"];
   $("tabs").innerHTML = tabs.map((t) =>
     '<button data-tab="' + t + '" class="' + (t === logTab ? "on" : "") + '">' + t + "</button>").join("");
-  for (const b of $("tabs").querySelectorAll("button")) b.onclick = () => { logTab = b.dataset.tab; stickToBottom = true; render(last); };
-  const lines = logTab === "reset" ? s.resetLog : (s.processes.find((p) => p.name === logTab) || {}).log || [];
+  for (const b of $("tabs").querySelectorAll("button")) b.onclick = () => { logTab = b.dataset.tab; stickToBottom = true; refresh(); };
   const pre = $("log");
-  pre.textContent = lines.join("\\n") || "(nothing yet)";
+  pre.textContent = s.log.join("\\n") || "(nothing yet)";
   if (stickToBottom) pre.scrollTop = pre.scrollHeight;
 }
 
 async function refresh() {
+  const tab = logTab;
   try {
-    render(await (await fetch("/api/status")).json());
+    const s = await (await fetch("/api/status?log=" + tab)).json();
+    // An answer for the tab shown before a click would put that tab's log under the new one.
+    if (tab === logTab) render(s);
   } catch {
     banner("Lost the control panel process.", "err");
   }

@@ -33,6 +33,8 @@ const server = await startServer(config, {
   log,
 });
 console.log(`OnCall HUD server listening on ${server.url}`);
+// Under the demo stack's pm2, which waits for this before it starts the tunnel.
+process.send?.("ready");
 const stopAlertSource = ports.alertSource.start((alert) => server.service.receiveAlert(alert));
 
 let stopping = false;

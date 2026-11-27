@@ -179,6 +179,7 @@ These are read by the setup and demo scripts, not by the server. They are not in
 | `SENTRY_RESET_ANY_PROJECT` | `demo:reset` | Set to `1` to let `demo:reset` resolve the issues of a Sentry project other than `checkout-api`. Without it, `demo:reset` stops and does nothing (`apps/server/scripts/demo-reset.ts`). |
 | `CLOUDFLARED` | `demo:up`, `demo:tunnel` | The `cloudflared` binary to run. Default `cloudflared` (`apps/server/scripts/demo-tunnel.ts`). |
 | `DEMO_APP_PORT`, `DEMO_CONTROL_PORT`, `DEMO_PLUGIN_PORT` | the demo stack | Ports; see [Ports in use](running.md#ports-in-use). |
+| `DEMO_PM2_HOME` | the demo stack | The home of the stack's pm2 daemon. Default `.data/pm2`. The members' logs go to `demo-logs` beside it; see [The stack under pm2](running.md#the-stack-under-pm2). |
 | `SIM_HUB_PORT`, `SIM_AUDIO_DEVICE` | the simulator scenarios | See [Simulator scenarios](running.md#simulator-scenarios). |
 | `VITE_SERVER_URL` | the plugin build | The server the plugin connects to; see [Packaging the plugin](#packaging-the-plugin). |
 

@@ -1,20 +1,10 @@
-import { type ChildProcess, spawn } from "node:child_process";
+import { type ChildProcess, execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import {
-  appUrl,
-  forgetServerAuth,
-  readStack,
-  type StackConfig,
-  stackConfig,
-  stackStatus,
-  startStack,
-  stopStack,
-} from "../scripts/demo-stack";
 import { crashBurst, LiveCrashSchema } from "./demo-crash";
 
 const serverDir = fileURLToPath(new URL("../", import.meta.url));
@@ -37,11 +27,11 @@ function freePort(): Promise<number> {
   });
 }
 
-function listening(port: number): Promise<boolean> {
+function listening(port: string | undefined): Promise<boolean> {
   return new Promise((resolve) => {
     const probe = createServer();
     probe.once("error", () => resolve(true));
-    probe.listen(port, () => probe.close(() => resolve(false)));
+    probe.listen(Number(port), () => probe.close(() => resolve(false)));
   });
 }
 
@@ -57,11 +47,11 @@ async function until<T>(what: string, probe: () => Promise<T | undefined>, ms = 
 
 let dir: string;
 let env: NodeJS.ProcessEnv;
-let cfg: StackConfig;
 const children: ChildProcess[] = [];
 
 beforeEach(async () => {
-  dir = mkdtempSync(join(tmpdir(), "oncall-demo-stack-"));
+  // pm2's sockets live in DEMO_PM2_HOME, and macOS caps a socket path at about 104 characters.
+  dir = mkdtempSync(join(tmpdir(), "ds-"));
   // Fake adapters only: no credential reaches the server, and nothing touches the network.
   env = {
     PATH: process.env.PATH,
@@ -73,15 +63,13 @@ beforeEach(async () => {
     DEMO_PLUGIN_PORT: String(await freePort()),
     DEMO_CONTROL_PORT: String(await freePort()),
     STATE_FILE: join(dir, "state.json"),
-    DEMO_UP_PID_FILE: join(dir, "demo-up.json"),
+    DEMO_PM2_HOME: join(dir, "pm2"),
   };
-  cfg = stackConfig(env);
 });
 
 afterEach(async () => {
-  await stopStack(cfg);
-  // The next test's server has its own devices file, so the token paired here means nothing there.
-  forgetServerAuth();
+  // Stops every member and the daemon, whatever started them; a no-op when nothing runs.
+  await run("scripts/demo-down.ts").exited;
   // tsx runs the script in a child process, so the whole group is stopped, not only tsx.
   for (const child of children.splice(0)) {
     if (child.pid === undefined) continue;
@@ -112,34 +100,41 @@ function run(script: string, args: string[] = []) {
   return { child, exited, output: () => output };
 }
 
-const states = async () =>
-  Object.fromEntries((await stackStatus(cfg)).members.map((m) => [m.name, m.state]));
+async function demoUp() {
+  const up = run("scripts/demo-up.ts", ["--no-tunnel"]);
+  await until("demo:up healthy", async () =>
+    up.output().includes("[up] healthy.") ? true : undefined,
+  );
+  return up;
+}
+
+const portsOpen = async () => [await listening(env.PORT), await listening(env.DEMO_APP_PORT)];
 
 describe.skipIf(!installed)("the demo stack", () => {
-  it("starts the demo app and the server, reports healthy and stops cleanly", async () => {
-    await startStack(cfg, { owner: "demo:up", tunnel: false });
-    expect(await states()).toEqual({
-      app: "running",
-      server: "running",
-      tunnel: "stopped",
-      plugin: "stopped",
-      simulator: "stopped",
-    });
-    expect(readStack(cfg)?.members.map((m) => m.name)).toEqual(["app", "server"]);
-    const adapters = readFileSync(join(dir, "demo-logs", "server.log"), "utf8");
-    expect(adapters).toContain(
+  it("demo:up --no-tunnel reports healthy, prefixes output and stops on SIGINT", async () => {
+    const up = await demoUp();
+    expect(up.output()).toContain(
+      "Adapters:  workshop=fake sourceControl=fake chat=fake incidentLog=fake runbooks=fake metrics=fake alertSource=fake transcriber=fake",
+    );
+    expect(up.output()).toContain(
+      `Crash:     pnpm demo:crash --server http://localhost:${env.PORT}`,
+    );
+    expect(up.output()).toMatch(/^\[server\] adapters: workshop=fake/m);
+    expect(readFileSync(join(dir, "demo-logs", "server.log"), "utf8")).toContain(
       "adapters: workshop=fake sourceControl=fake chat=fake incidentLog=fake runbooks=fake metrics=fake alertSource=fake transcriber=fake",
     );
 
-    expect(await stopStack(cfg)).toBe(true);
-    expect([await listening(cfg.serverPort), await listening(cfg.appPort)]).toEqual([false, false]);
-    expect(existsSync(cfg.stackFile)).toBe(false);
+    process.kill(-(up.child.pid as number), "SIGINT");
+    expect(await up.exited).toBe(0);
+    expect(up.output()).toContain("[up] stopped.");
+    expect(await portsOpen()).toEqual([false, false]);
   }, 90_000);
 
   it("crashes the real demo app both ways the live trigger names, in two functions", async () => {
-    await startStack(cfg, { owner: "demo:up", tunnel: false });
+    await demoUp();
     for (const crash of LiveCrashSchema.options) {
-      expect(await crashBurst({ url: appUrl(cfg), crash, crashes: 2, spreadMs: 0 })).toBe(2);
+      const url = `http://localhost:${env.DEMO_APP_PORT}`;
+      expect(await crashBurst({ url, crash, crashes: 2, spreadMs: 0 })).toBe(2);
     }
     const log = readFileSync(join(dir, "demo-logs", "app.log"), "utf8");
     expect(log).toMatch(
@@ -150,28 +145,26 @@ describe.skipIf(!installed)("the demo stack", () => {
     );
   }, 90_000);
 
-  it("demo:up --no-tunnel reports healthy, prefixes output and stops on SIGINT", async () => {
-    const up = run("scripts/demo-up.ts", ["--no-tunnel"]);
-    await until("demo:up healthy", async () =>
-      up.output().includes("[up] healthy.") ? true : undefined,
-    );
-    expect(up.output()).toContain(
-      "Adapters:  workshop=fake sourceControl=fake chat=fake incidentLog=fake runbooks=fake metrics=fake alertSource=fake transcriber=fake",
-    );
-    expect(up.output()).toContain(
-      `Crash:     pnpm demo:crash --server http://localhost:${cfg.serverPort}`,
-    );
-    // demo:up copies each member's log every 200 ms, so its prefixed lines can trail "healthy.".
-    await until("the server's prefixed adapters line", async () =>
-      /^\[server\] adapters: workshop=fake/m.test(up.output()) ? true : undefined,
-    );
-    expect(readStack(cfg)?.owner.by).toBe("demo:up");
+  it("demo:up rides out restart-server --kill, and stops the rest when a member dies", async () => {
+    const up = await demoUp();
+    const restart = run("scripts/restart-server.ts", ["--down", "0", "--kill"]);
+    expect(await restart.exited).toBe(0);
+    expect(restart.output()).toContain("the server answers again");
+    expect((await fetch(`http://localhost:${env.PORT}/healthz`)).status).toBe(200);
+    expect(up.child.exitCode).toBe(null);
+    expect(up.output()).not.toMatch(/^\[up\] \w+ exited/m);
 
-    process.kill(-(up.child.pid as number), "SIGINT");
-    expect(await up.exited).toBe(0);
+    // The pm2 CLI prints its banner the first time it meets a home, so the pid is the last line.
+    const pid = execFileSync("node_modules/.bin/pm2", ["pid", "server"], {
+      cwd: serverDir,
+      env: { ...env, PM2_HOME: env.DEMO_PM2_HOME },
+      encoding: "utf8",
+    });
+    process.kill(Number(pid.trim().split("\n").at(-1)), "SIGKILL");
+    expect(await up.exited).toBe(1);
+    expect(up.output()).toContain("[up] server exited; stopping the rest.");
     expect(up.output()).toContain("[up] stopped.");
-    expect([await listening(cfg.serverPort), await listening(cfg.appPort)]).toEqual([false, false]);
-    expect(existsSync(cfg.stackFile)).toBe(false);
+    expect(await portsOpen()).toEqual([false, false]);
   }, 90_000);
 
   const panel = async () => {
@@ -184,7 +177,7 @@ describe.skipIf(!installed)("the demo stack", () => {
       (await (await fetch(`${base}/api/status`)).json()) as {
         busy: string | null;
         lastAction: { action: string; ok: boolean; message: string } | null;
-        owner: { by: string } | null;
+        owner: "demo:up" | "demo:control" | null;
         processes: { name: string; state: string }[];
         snapshot: { type: string } | null;
       };
@@ -195,8 +188,11 @@ describe.skipIf(!installed)("the demo stack", () => {
         const s = await status();
         return s.busy === null && s.lastAction?.action === action ? s : undefined;
       });
-    return { control, status, post, settled };
+    return { status, post, settled };
   };
+
+  const states = (processes: { name: string; state: string }[]) =>
+    Object.fromEntries(processes.map((p) => [p.name, p.state]));
 
   it("the panel starts and stops the stack through its endpoints", async () => {
     const { status, post, settled } = await panel();
@@ -211,8 +207,8 @@ describe.skipIf(!installed)("the demo stack", () => {
       message: "Demo is up without a tunnel.",
       at: expect.any(Number),
     });
-    expect(afterStart.owner?.by).toBe("demo:control");
-    expect(Object.fromEntries(afterStart.processes.map((p) => [p.name, p.state]))).toEqual({
+    expect(afterStart.owner).toBe("demo:control");
+    expect(states(afterStart.processes)).toEqual({
       app: "running",
       server: "running",
       tunnel: "stopped",
@@ -235,27 +231,27 @@ describe.skipIf(!installed)("the demo stack", () => {
     expect((await post("stop")).status).toBe(202);
     expect((await settled("stop")).lastAction?.ok).toBe(true);
     expect((await status()).owner).toBe(null);
-    expect([await listening(cfg.serverPort), await listening(cfg.appPort)]).toEqual([false, false]);
+    expect(await portsOpen()).toEqual([false, false]);
   }, 90_000);
 
   it("the panel shows a stack demo:up started as running and stops it", async () => {
-    const up = run("scripts/demo-up.ts", ["--no-tunnel"]);
-    await until("demo:up healthy", async () =>
-      up.output().includes("[up] healthy.") ? true : undefined,
-    );
+    const up = await demoUp();
     const { status, post, settled } = await panel();
     const shown = await status();
-    expect(shown.owner?.by).toBe("demo:up");
-    expect(shown.processes.filter((p) => p.state === "running").map((p) => p.name)).toEqual([
-      "app",
-      "server",
-    ]);
+    expect(shown.owner).toBe("demo:up");
+    expect(states(shown.processes)).toEqual({
+      app: "running",
+      server: "running",
+      tunnel: "stopped",
+      plugin: "stopped",
+      simulator: "stopped",
+    });
 
     expect((await post("stop")).status).toBe(202);
     await settled("stop");
     expect(await up.exited).toBe(0);
-    expect(up.output()).toContain("[up] SIGTERM: stopping the stack.");
-    expect([await listening(cfg.serverPort), await listening(cfg.appPort)]).toEqual([false, false]);
+    expect(up.output()).toContain("[up] stopped by demo:down or the control panel.");
+    expect(await portsOpen()).toEqual([false, false]);
   }, 90_000);
 
   it("demo:down stops a stack the panel started", async () => {
@@ -265,7 +261,6 @@ describe.skipIf(!installed)("the demo stack", () => {
     const down = run("scripts/demo-down.ts");
     expect(await down.exited).toBe(0);
     expect(down.output()).toContain("Stopped.");
-    expect([await listening(cfg.serverPort), await listening(cfg.appPort)]).toEqual([false, false]);
-    expect(existsSync(cfg.stackFile)).toBe(false);
+    expect(await portsOpen()).toEqual([false, false]);
   }, 90_000);
 });

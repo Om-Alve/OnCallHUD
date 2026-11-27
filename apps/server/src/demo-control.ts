@@ -1,26 +1,5 @@
-// Pure pieces of the demo control panel (scripts/demo-control.ts): the tunnel's state from its
-// output, and the timeline of one crash from trigger to the incident's phases.
-
-export interface TunnelState {
-  url: string | null;
-  /** Sentry's integration now posts to this tunnel. */
-  webhookSet: boolean;
-}
-
-/** Reads the public URL and whether Sentry was pointed at it from `demo:tunnel`'s output. */
-export function tunnelState(lines: string[]): TunnelState {
-  let url: string | null = null;
-  let webhookSet = false;
-  for (const line of lines) {
-    const opened = /^Tunnel: (https:\/\/\S+) ->/.exec(line);
-    if (opened) {
-      url = opened[1] ?? null;
-      webhookSet = false;
-    }
-    if (url && line.includes(`now sends to ${url}/webhooks/sentry`)) webhookSet = true;
-  }
-  return { url, webhookSet };
-}
+// Pure pieces of the demo control panel (scripts/demo-control.ts): the timeline of one crash from
+// trigger to the incident's phases.
 
 export interface TimelineEntry {
   label: string;

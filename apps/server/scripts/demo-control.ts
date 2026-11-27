@@ -1,40 +1,36 @@
 // A local control panel for the live demo on http://127.0.0.1:8790: starts and stops the demo
 // stack (server, demo app, tunnel, plugin dev server, simulator), fires the crash, resets the demo
-// repo and Sentry, and shows each process, the open incident and the crash's timeline. It shares
-// the stack with demo:up and demo:down through scripts/demo-stack.ts, so it shows and stops a
-// stack demo:up started, and demo:down stops one it started.
-import { spawn } from "node:child_process";
+// repo and Sentry, and shows each process, the open incident and the crash's timeline. The stack
+// runs under pm2 through scripts/demo-stack.ts, so the panel shows and stops a stack demo:up
+// started, and demo:down stops one the panel started.
+import { execFile, spawn } from "node:child_process";
 import { closeSync, mkdirSync, openSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { dirname } from "node:path";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { type BoardPhases, CrashTimeline } from "../src/demo-control";
 import { DEFAULT_STATE_FILE, FileStateStore } from "../src/state";
 import { PAGE } from "./demo-control-page";
 import {
   forgetServerAuth,
-  healthy,
-  logPath,
+  logFile,
   type MemberName,
-  memberSpec,
-  portOpen,
-  runningStack,
-  STARTUP_TIMEOUT_MS,
+  ports,
+  restartMember,
   serverAuth,
   serverUrl,
-  stackConfig,
   stackStatus,
   startMember,
   startStack,
   stopMember,
   stopStack,
-  tailFile,
-  tunnelOf,
-  waitFor,
 } from "./demo-stack";
 
-const cfg = stackConfig();
 const CONTROL_PORT = Number(process.env.DEMO_CONTROL_PORT ?? 8790);
-const SERVER = serverUrl(cfg);
 const POLL_MS = 1_000;
+const PORTS: Partial<Record<MemberName, number>> = ports;
+const LOG_TABS = ["app", "server", "tunnel", "plugin", "simulator", "reset"] as const;
 
 const timeline = new CrashTimeline();
 let busy: string | null = null;
@@ -42,44 +38,40 @@ let lastAction: { action: string; ok: boolean; message: string; at: number } | n
 /** The server's last BOARD, as /api/incidents/active answered it. */
 let snapshot: BoardPhases | null = null;
 
+const stateOf = async (name: MemberName) =>
+  (await stackStatus()).members.find((member) => member.name === name)?.state;
+
+/** Starts a member that is not running, owned by whoever owns the running stack. */
 async function startIfStopped(name: MemberName): Promise<void> {
-  const stack = runningStack(cfg);
-  if (stack?.members.some((m) => m.name === name)) return;
-  const port = memberSpec(cfg, name).port;
-  if (port !== undefined && (await portOpen(port))) {
-    throw new Error(`port ${port} for the ${name} is in use by another process`);
-  }
-  startMember(cfg, "demo:control", name);
+  const { owner, members } = await stackStatus();
+  if (members.find((member) => member.name === name)?.state !== "stopped") return;
+  await startMember(name, owner ?? "demo:control");
 }
 
 async function startDemo(body: Record<string, unknown>): Promise<string> {
-  const stack = runningStack(cfg);
+  const { owner } = await stackStatus();
   const tunnel = body.tunnel !== false;
-  if (!stack) await startStack(cfg, { owner: "demo:control", tunnel });
-  if (body.plugin !== false || body.simulator !== false) {
-    await startIfStopped("plugin");
-    await waitFor("The plugin's Vite server", () => portOpen(cfg.pluginPort), 15_000);
-  }
+  if (!owner) await startStack({ owner: "demo:control", tunnel });
+  if (body.plugin !== false || body.simulator !== false) await startIfStopped("plugin");
   if (body.simulator !== false) await startIfStopped("simulator");
-  const already = stack ? `The stack ${stack.owner.by} started was already running. ` : "";
+  const already = owner ? `The stack ${owner} started was already running. ` : "";
   if (!tunnel) return `${already}Demo is up without a tunnel.`;
-  return tunnelOf(cfg).webhookSet
+  return (await stateOf("tunnel")) === "running"
     ? `${already}Demo is up; Sentry sends to the tunnel.`
     : `${already}Demo is up, but the tunnel has not pointed Sentry at itself yet; see its log.`;
 }
 
 async function stopDemo(): Promise<string> {
-  await stopStack(cfg);
+  await stopStack();
   timeline.clear();
   return "The demo stack is stopped.";
 }
 
 function runReset(): Promise<number> {
-  mkdirSync(cfg.logDir, { recursive: true });
-  const log = openSync(logPath(cfg, "reset"), "w");
-  const { command, cwd } = memberSpec(cfg, "server");
-  const child = spawn(command, ["scripts/demo-reset.ts"], {
-    cwd,
+  mkdirSync(dirname(logFile("reset")), { recursive: true });
+  const log = openSync(logFile("reset"), "w");
+  const child = spawn(process.execPath, ["--import", "tsx", "scripts/demo-reset.ts"], {
+    cwd: fileURLToPath(new URL("..", import.meta.url)),
     env: process.env,
     stdio: ["ignore", log, log],
   });
@@ -94,11 +86,9 @@ async function resetDemo(): Promise<string> {
   // An open incident would count the next crash as a repeat of its issue, and the server keeps
   // open incidents across restarts in its state file, so with one open the server stops, the
   // file forgets its open incidents (the counter and recent ones stay), and it starts again.
-  const open =
-    (snapshot?.incidents.length ?? 0) > 0 &&
-    runningStack(cfg)?.members.some((m) => m.name === "server") === true;
+  const open = (snapshot?.incidents.length ?? 0) > 0 && (await stateOf("server")) === "running";
   if (open) {
-    await stopMember(cfg, "server");
+    await stopMember("server");
     const store = new FileStateStore(
       process.env.STATE_FILE?.trim() || DEFAULT_STATE_FILE,
       () => {},
@@ -107,25 +97,26 @@ async function resetDemo(): Promise<string> {
   }
   const code = await runReset();
   timeline.clear();
-  if (open) {
-    startMember(cfg, "demo:control", "server");
-    await waitFor("The server", () => healthy(`${SERVER}/healthz`), STARTUP_TIMEOUT_MS);
-  }
+  if (open) await restartMember("server");
   if (code !== 0) throw new Error(`demo:reset failed (exit ${code}); see the reset log`);
   return open
     ? "Repo back at the buggy release, PRs closed, Sentry issue resolved, server restarted without its open incidents."
     : "Repo back at the buggy release, PRs closed, Sentry issue resolved.";
 }
 
+/** Calls the server's /api as the panel's own paired device. */
+async function callServer(path: string, init: RequestInit = {}): Promise<Response> {
+  const headers = await serverAuth("demo:control");
+  const response = await fetch(`${serverUrl}${path}`, { ...init, headers });
+  if (response.status === 401) forgetServerAuth();
+  return response;
+}
+
 async function triggerCrash(): Promise<string> {
-  if (!(await healthy(`${SERVER}/healthz`)))
+  if ((await stateOf("server")) !== "running")
     throw new Error("the server is not running; start the demo first");
   timeline.trigger(Date.now(), snapshot);
-  const response = await fetch(`${SERVER}/api/demo/trigger-crash`, {
-    method: "POST",
-    headers: await serverAuth(cfg, "demo:control"),
-  });
-  if (response.status === 401) forgetServerAuth();
+  const response = await callServer("/api/demo/trigger-crash", { method: "POST" });
   const body = (await response.json()) as {
     mode?: string;
     crashes?: number;
@@ -141,16 +132,10 @@ async function triggerCrash(): Promise<string> {
 }
 
 async function poll(): Promise<void> {
-  if (!(await healthy(`${SERVER}/healthz`, 1000))) {
-    snapshot = null;
-    return;
-  }
   try {
-    const response = await fetch(`${SERVER}/api/incidents/active`, {
-      headers: await serverAuth(cfg, "demo:control"),
+    const response = await callServer("/api/incidents/active", {
       signal: AbortSignal.timeout(1_000),
     });
-    if (response.status === 401) forgetServerAuth();
     snapshot = response.ok ? ((await response.json()) as BoardPhases) : null;
     timeline.observe(snapshot, Date.now());
   } catch {
@@ -158,17 +143,26 @@ async function poll(): Promise<void> {
   }
 }
 
-async function status() {
-  const stack = await stackStatus(cfg);
+/** The last 60 lines of a log tab's file; nothing for an unknown tab or a missing file. */
+async function logTail(tab: string | null): Promise<string[]> {
+  const known = LOG_TABS.find((name) => name === tab);
+  if (!known) return [];
+  const tail = promisify(execFile)("tail", ["-n", "60", logFile(known)]);
+  return (await tail.catch(() => ({ stdout: "" }))).stdout.split("\n").slice(0, -1);
+}
+
+async function status(logTab: string | null) {
+  const stack = await stackStatus();
+  const tunnel = stack.members.find((member) => member.name === "tunnel");
   return {
     busy,
     lastAction,
     owner: stack.owner,
-    processes: stack.members,
-    tunnel: stack.tunnel,
+    processes: stack.members.map(({ name, state }) => ({ name, port: PORTS[name] ?? null, state })),
+    tunnel: { url: stack.tunnelUrl, webhookSet: tunnel?.state === "running" },
     snapshot,
     timeline: timeline.snapshot(),
-    resetLog: tailFile(logPath(cfg, "reset"), 30),
+    log: await logTail(logTab),
     now: Date.now(),
   };
 }
@@ -235,7 +229,11 @@ const http = createServer(async (req, res) => {
     return;
   }
   if (req.method === "GET" && url.pathname === "/api/status") {
-    json(res, 200, await status());
+    // pm2 fails a call when its daemon goes while the call is under way.
+    await status(url.searchParams.get("log")).then(
+      (body) => json(res, 200, body),
+      (error) => json(res, 500, { error: String(error) }),
+    );
     return;
   }
   const action = /^\/api\/(\w+)$/.exec(url.pathname)?.[1];
@@ -258,10 +256,9 @@ async function shutdown(): Promise<void> {
   if (closing) return;
   closing = true;
   clearInterval(poller);
-  // A stack demo:up started belongs to its terminal; only one this panel started stops with it.
-  if (runningStack(cfg)?.owner.pid === process.pid) {
-    console.log("Stopping the demo stack this panel started…");
-    await stopStack(cfg);
+  // A stack demo:up started belongs to its terminal; any other stops with the panel.
+  if ((await stackStatus()).owner !== "demo:up" && (await stopStack())) {
+    console.log("Stopped the demo stack.");
   }
   http.close();
   process.exit(0);
@@ -270,5 +267,5 @@ for (const signal of ["SIGINT", "SIGTERM"] as const) process.on(signal, () => vo
 
 http.listen(CONTROL_PORT, "127.0.0.1", () => {
   console.log(`Demo control panel: http://127.0.0.1:${CONTROL_PORT}`);
-  console.log("Ctrl-C stops the panel and the stack it started.");
+  console.log("Ctrl-C stops the panel, and the demo stack unless demo:up started it.");
 });

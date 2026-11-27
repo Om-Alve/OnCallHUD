@@ -147,9 +147,10 @@ pnpm demo:restart-server [--down <s>] [--kill]                      # restarts o
 `pnpm demo:up` does these steps:
 
 1. It runs `npm ci` in `demo/checkout-api` when its dependencies are missing.
-2. It starts the demo app and the server, and waits until both answer `/healthz`.
-3. It opens the tunnel and points the Sentry webhook at it.
-4. It waits until the server answers through the tunnel.
+2. It starts the demo app and waits until it listens.
+3. It starts the server and waits until it listens.
+4. It opens the tunnel and points the Sentry webhook at it.
+5. It waits until the server answers through the tunnel.
 
 It prints each member's output with a prefix, then the adapters in use and the crash command. It stops the stack on Ctrl-C, or when a member exits by itself.
 
@@ -167,9 +168,9 @@ The demo app is never redeployed. A merged fix changes `main` on GitHub, not the
 
 `demo:restart-server` stops the server alone. With `--kill` it stops it by SIGKILL, so the server cannot clean up.
 
-It waits `--down` seconds, 5 by default. It then starts the server again with the same environment and waits until it answers.
+It waits `--down` seconds, 5 by default. It then starts the server again with the environment the server had, and waits until it listens.
 
-Pass it the same extra variables `demo:up` got.
+`demo:up` and the other members stay up.
 
 ### The control panel
 
@@ -195,15 +196,51 @@ The panel guards itself in three ways:
 - It answers only requests whose `Host` is `127.0.0.1:8790` or `localhost:8790`.
 - It refuses a `POST` without the `X-Demo-Control: 1` header. A page on another site cannot send that header without a preflight, which the panel never answers.
 
-### The shared stack module
+### The stack under pm2
 
-`demo:up`, `demo:down` and the panel share one module, `apps/server/scripts/demo-stack.ts`.
+[pm2](https://pm2.keymetrics.io/) runs the stack. `apps/server/ecosystem.config.cjs` defines the five members in the order they start:
 
-It runs each member in its own process group, with its output in `.data/demo-logs/<name>.log`. It records the process that started the stack and each member's process group in `.data/demo-up.json`. It stops only those process ids.
+1. the demo app;
+2. the server;
+3. the tunnel;
+4. the plugin's Vite server;
+5. the simulator.
+
+`demo:up`, `demo:down`, `demo:restart-server` and the panel drive pm2 through one module, `apps/server/scripts/demo-stack.ts`.
+
+The stack has a pm2 daemon of its own, with its home in `.data/pm2`. `DEMO_PM2_HOME` names another home. A pm2 that you run for other work is not touched.
+
+Each member's output is in `.data/demo-logs/<name>.log`. A new stack starts with empty logs.
+
+#### When a member is ready
+
+pm2 starts a member and waits until the member tells it `ready`. Only then does the next member start:
+
+- The demo app, the server and the plugin's Vite server say it when they listen.
+- The tunnel says it when the server answers through the tunnel.
+- The simulator does not say it. It counts as running when its process has started.
+
+The start fails when a member exits before it is ready. It also fails when a member is not ready within its `listen_timeout` in the config: 60 s, 90 s for the tunnel and 15 s for the plugin. A failed start of the stack stops the stack, and the error names the member's log.
+
+The panel shows a member as starting until it is ready.
+
+#### Stopping
+
+Stopping the stack stops the daemon, and the daemon stops every member.
 
 So the panel shows a stack that `demo:up` started and can stop it, and `demo:down` stops a stack the panel started.
 
-Stopping a stack that `demo:up` started asks `demo:up` to stop it. So its terminal says so and it exits.
+When `demo:down` or the panel stops a stack that `demo:up` started, `demo:up` says so and exits.
+
+When you stop the panel, it stops the stack too, unless `demo:up` started that stack.
+
+#### pm2's own commands
+
+pm2's commands work on the stack when `PM2_HOME` names its home:
+
+```
+PM2_HOME=$PWD/.data/pm2 pnpm --filter @oncall-hud/server exec pm2 ls
+```
 
 ## sim:live
 

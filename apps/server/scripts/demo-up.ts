@@ -1,49 +1,23 @@
 // Starts the whole demo: the crash target (demo:app), the server pointed at it and the tunnel
-// (demo:tunnel), with each member's output prefixed here. Waits until all three are healthy,
+// (demo:tunnel), with each member's output prefixed here. Waits until all three are ready,
 // prints how to use the stack, and stops it on Ctrl-C or when a member exits on its own.
 // `--no-tunnel` skips the tunnel. `pnpm demo:down` or the control panel stop it from elsewhere.
-import {
-  adaptersOf,
-  appUrl,
-  exitedOnItsOwn,
-  followLog,
-  logPath,
-  type Started,
-  serverUrl,
-  stackConfig,
-  startStack,
-  stopStack,
-  tunnelOf,
-} from "./demo-stack";
+import { appUrl, serverUrl, stackStatus, startStack, stopStack } from "./demo-stack";
 
-const cfg = stackConfig();
 const withTunnel = !process.argv.includes("--no-tunnel");
-const followers: (() => void)[] = [];
-let stopping = false;
+let adapters = "";
+let stopping: Promise<never> | undefined;
 
 function say(line: string): void {
   console.log(`[up] ${line}`);
 }
 
-async function stop(code: number): Promise<never> {
-  stopping = true;
-  await stopStack(cfg, say);
-  for (const unfollow of followers) unfollow();
-  say("stopped.");
-  process.exit(code);
-}
-
-function follow(started: Started): void {
-  const prefix = `[${started.name === "app" ? "demo" : started.name}]`.padEnd(9);
-  followers.push(followLog(logPath(cfg, started.name), (line) => console.log(`${prefix}${line}`)));
-  void started.exited.then(() => {
-    if (stopping || !exitedOnItsOwn(cfg, started)) return;
-    const { exitCode, signalCode } = started.child;
-    say(
-      `${started.name} exited (${exitCode ?? signalCode ?? "did not start"}); stopping the rest.`,
-    );
-    void stop(1);
+function stop(code: number): Promise<never> {
+  stopping ??= stopStack().then(() => {
+    say("stopped.");
+    process.exit(code);
   });
+  return stopping;
 }
 
 for (const signal of ["SIGINT", "SIGTERM"] as const) {
@@ -56,25 +30,42 @@ for (const signal of ["SIGINT", "SIGTERM"] as const) {
 }
 
 try {
-  await startStack(cfg, { owner: "demo:up", tunnel: withTunnel, say, onStart: follow });
+  await startStack({
+    owner: "demo:up",
+    tunnel: withTunnel,
+    say,
+    follower: {
+      line(name, line) {
+        console.log(`${`[${name === "app" ? "demo" : name}]`.padEnd(9)}${line}`);
+        if (name === "server" && line.startsWith("adapters: ")) {
+          adapters = line.slice("adapters: ".length);
+        }
+      },
+      exited(name) {
+        say(`${name} exited; stopping the rest.`);
+        void stop(1);
+      },
+      stopped() {
+        say("stopped by demo:down or the control panel.");
+        process.exit(0);
+      },
+    },
+  });
 } catch (error) {
-  if (!stopping) {
-    say(error instanceof Error ? error.message : String(error));
-    for (const unfollow of followers) unfollow();
-    process.exit(1);
-  }
+  if (!stopping) say(error instanceof Error ? error.message : String(error));
+  await stop(1);
 }
 
 if (!stopping) {
-  const tunnelUrl = tunnelOf(cfg).url ?? "";
-  const crashTarget = withTunnel ? tunnelUrl : serverUrl(cfg);
+  const tunnelUrl = (await stackStatus()).tunnelUrl ?? "";
+  const crashTarget = withTunnel ? tunnelUrl : serverUrl;
   console.log(
     [
       "",
       "──── OnCall HUD demo is up ────",
-      `Adapters:  ${adaptersOf(cfg) || "(not reported)"}`,
-      `Demo app:  ${appUrl(cfg)}`,
-      `Server:    ${serverUrl(cfg)}`,
+      `Adapters:  ${adapters || "(not reported)"}`,
+      `Demo app:  ${appUrl}`,
+      `Server:    ${serverUrl}`,
       `Tunnel:    ${withTunnel ? `${tunnelUrl} (Sentry's webhook points here)` : "off (--no-tunnel)"}`,
       `Crash:     pnpm demo:crash --server ${crashTarget}`,
       "Stop:      Ctrl-C here, `pnpm demo:down`, or Stop in `pnpm demo:control`",
