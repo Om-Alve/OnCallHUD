@@ -248,6 +248,45 @@ describe("GitHubSourceControl.closePullRequest", () => {
   });
 });
 
+describe("GitHubSourceControl.pullRequestHead", () => {
+  it("reads the PR's head commit and whether it is open", async () => {
+    const moved = { ref: "oncall/fix-1-abc", sha: "1111111111111111111111111111111111111111" };
+    const { client } = github({ [GET_PR]: { status: 200, body: pull({ head: moved }) } });
+    expect(await client.pullRequestHead(PR)).toEqual({ headSha: moved.sha, open: true });
+  });
+});
+
+describe("GitHubSourceControl.discardBranch", () => {
+  const LIST = "GET /repos/acme/demo/pulls?state=open&head=acme%3Aoncall%2Ffix-1-abc&per_page=100";
+  const DELETE = "DELETE /repos/acme/demo/git/refs/heads/oncall%2Ffix-1-abc";
+
+  it("closes every open PR from the branch with the note, then deletes the branch", async () => {
+    const { client, calls, bodies } = github({
+      [LIST]: { status: 200, body: [pull()] },
+      "POST /repos/acme/demo/issues/7/comments": { status: 201, body: {} },
+      "PATCH /repos/acme/demo/pulls/7": { status: 200, body: pull({ state: "closed" }) },
+      [DELETE]: { status: 204 },
+    });
+    await client.discardBranch("oncall/fix-1-abc", "Left by an interrupted run");
+    expect(calls).toEqual([
+      LIST,
+      "POST /repos/acme/demo/issues/7/comments",
+      "PATCH /repos/acme/demo/pulls/7",
+      DELETE,
+    ]);
+    expect(bodies[1]).toEqual({ body: "Left by an interrupted run" });
+  });
+
+  it("deletes a branch that never got a PR, and repeats without an error once it is gone", async () => {
+    const { client, calls } = github({
+      [LIST]: { status: 200, body: [] },
+      [DELETE]: { status: 422, body: { message: "Reference does not exist" } },
+    });
+    await expect(client.discardBranch("oncall/fix-1-abc", "x")).resolves.toBeUndefined();
+    expect(calls).toEqual([LIST, DELETE]);
+  });
+});
+
 describe("GitHubSourceControl.openDraftPullRequest", () => {
   it("opens a draft against main and returns its number, url and branch", async () => {
     const { client, bodies } = github({

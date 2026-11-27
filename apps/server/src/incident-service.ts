@@ -1059,7 +1059,7 @@ export class IncidentService {
 
   private closePullRequest(incident: Incident, pullRequest: PullRequest, note: string): void {
     this.options.ports.sourceControl
-      .closePullRequest(pullRequest, note)
+      .discardBranch(pullRequest.branch, note)
       .catch((error) =>
         this.options.log(
           `Closing PR #${pullRequest.number} failed for ${incident.incidentId}`,

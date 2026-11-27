@@ -9,7 +9,10 @@ import type { Workshop } from "./workshop";
 
 export interface MergeResult {
   status: Extract<PullRequestStatus, "MERGED" | "APPROVED">;
-  /** The commit main points at after the merge; absent when ACCEPT_MODE=ready merged nothing. */
+  /**
+   * The commit main points at after the merge; absent when ACCEPT_MODE=ready only marked the PR
+   * ready for review, and a person still has to merge it on GitHub.
+   */
   mergeSha?: string;
 }
 
@@ -22,7 +25,15 @@ export interface SourceControl {
   /** Merges the PR only while its head is still `pullRequest.headSha`; otherwise throws
    * HeadMovedError and leaves it unmerged. */
   mergePullRequest(pullRequest: PullRequest): Promise<MergeResult>;
-  closePullRequest(pullRequest: Pick<PullRequest, "number">, note: string): Promise<void>;
+  /** The commit the PR's branch points at now, and whether the PR is still open. */
+  pullRequestHead(
+    pullRequest: Pick<PullRequest, "number">,
+  ): Promise<{ headSha: string; open: boolean }>;
+  /**
+   * Closes every open PR from `branch` with `note` and deletes the branch. A branch that is
+   * already gone is not an error, so the same call can be repeated after an interruption.
+   */
+  discardBranch(branch: string, note: string): Promise<void>;
 }
 
 export const HEAD_MOVED_NOTICE = "PR changed after tests ran. Review it again.";

@@ -228,22 +228,48 @@ export class GitHubSourceControl implements SourceControl {
     return { status: "MERGED", mergeSha: MergeAnswerSchema.parse(answer).sha };
   }
 
+  async pullRequestHead(
+    pullRequest: Pick<PullRequest, "number">,
+  ): Promise<{ headSha: string; open: boolean }> {
+    const pull = await this.getPull(pullRequest.number);
+    return { headSha: pull.head.sha, open: pull.state === "open" };
+  }
+
   async closePullRequest(pullRequest: Pick<PullRequest, "number">, note: string): Promise<void> {
     const pull = await this.getPull(pullRequest.number);
     if (pull.state === "closed") return;
+    await this.closeWithNote(pull.number, note);
+    await this.deleteBranch(pull.head.ref);
+  }
+
+  async discardBranch(branch: string, note: string): Promise<void> {
+    const [owner] = this.repo.split("/");
+    const head = encodeURIComponent(`${owner}:${branch}`);
+    const pulls = PullListSchema.parse(
+      await this.request(
+        "GET",
+        `/repos/${this.repo}/pulls?state=open&head=${head}&per_page=100`,
+        undefined,
+        `list the open PRs from ${branch}`,
+      ),
+    );
+    for (const pull of pulls) await this.closeWithNote(pull.number, note);
+    await this.deleteBranch(branch);
+  }
+
+  private async closeWithNote(number: number, note: string): Promise<void> {
     await this.request(
       "POST",
-      `/repos/${this.repo}/issues/${pull.number}/comments`,
+      `/repos/${this.repo}/issues/${number}/comments`,
       { body: note },
-      `comment on PR #${pull.number}`,
+      `comment on PR #${number}`,
     );
     await this.request(
       "PATCH",
-      `/repos/${this.repo}/pulls/${pull.number}`,
+      `/repos/${this.repo}/pulls/${number}`,
       { state: "closed" },
-      `close PR #${pull.number}`,
+      `close PR #${number}`,
     );
-    await this.deleteBranch(pull.head.ref);
   }
 
   async openDraftPullRequest(input: {

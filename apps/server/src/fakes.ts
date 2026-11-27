@@ -1,4 +1,6 @@
 import { createHash } from "node:crypto";
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
 import {
   type AlertFacts,
   type CommitRef,
@@ -12,6 +14,7 @@ import {
   type PullRequest,
   type PullRequestDetail,
 } from "@oncall-hud/protocol";
+import { z } from "zod";
 import { type Block, plainText } from "./notion/blocks";
 import { postMortemBlocks } from "./notion/post-mortem";
 import {
@@ -98,30 +101,80 @@ export function fakeSha(seed: string): string {
   return createHash("sha1").update(seed).digest("hex");
 }
 
+export interface FakePullRequest {
+  number: number;
+  branch: string;
+  head: string;
+  state: "open" | "closed" | "merged";
+  mergeSha?: string;
+  /** Marked ready for review (ACCEPT_MODE=ready). */
+  ready?: boolean;
+}
+
+const FakeRepositoryFileSchema = z.object({
+  main: z.string(),
+  commits: z.number().int().nonnegative(),
+  pulls: z.number().int().nonnegative(),
+  heads: z.array(z.tuple([z.string(), z.string()])),
+  pullRequests: z.array(
+    z.object({
+      number: z.number().int().positive(),
+      branch: z.string(),
+      head: z.string(),
+      state: z.enum(["open", "closed", "merged"]),
+      mergeSha: z.string().optional(),
+      ready: z.boolean().optional(),
+    }),
+  ),
+});
+
 /**
- * The fake repository behind the fake workshop and source control: one main branch, PR numbers
- * from 412 up, and commits named by a counter.
+ * The fake repository behind the fake workshop and source control: one main branch, branches
+ * with their heads, PR numbers from 412 up, and commits named by a counter. With a file it
+ * keeps all of that across a restart, as GitHub would.
  */
 export class FakeRepository {
   main = FAKE_MAIN_SHA;
   private commits = 0;
   private pulls = 411;
+  private readonly heads = new Map<string, string>();
+  private readonly pullRequests = new Map<number, FakePullRequest>();
 
-  constructor(readonly name = "acme/checkout-api") {}
+  constructor(
+    readonly name = "acme/checkout-api",
+    private readonly options: { file?: string } = {},
+  ) {
+    if (options.file) this.load(options.file);
+  }
 
   commit(): string {
     this.commits += 1;
+    this.save();
     return fakeSha(`${this.name} commit ${this.commits}`);
   }
 
+  /** `sha` is pushed to `branch`; every open PR from it now has that head. */
+  push(branch: string, sha: string): void {
+    this.heads.set(branch, sha);
+    for (const pull of this.pullRequests.values()) {
+      if (pull.branch === branch && pull.state === "open") pull.head = sha;
+    }
+    this.save();
+  }
+
+  /** Opens a Draft PR from `branch`, pushing a new commit there first if nothing was pushed. */
   openPullRequest(branch: string, detail?: PullRequestDetail): PullRequest {
+    if (!this.heads.has(branch)) this.push(branch, this.commit());
     this.pulls += 1;
+    const head = this.heads.get(branch) ?? "";
+    this.pullRequests.set(this.pulls, { number: this.pulls, branch, head, state: "open" });
+    this.save();
     return {
       number: this.pulls,
       url: `https://github.com/${this.name}/pull/${this.pulls}`,
       branch,
       status: "DRAFT",
-      headSha: this.commit(),
+      headSha: head,
       ...(detail ? { detail } : {}),
     };
   }
@@ -129,7 +182,85 @@ export class FakeRepository {
   /** Someone pushed to main outside OnCall HUD. */
   pushToMain(): string {
     this.main = this.commit();
+    this.save();
     return this.main;
+  }
+
+  pullRequest(number: number): FakePullRequest | undefined {
+    return this.pullRequests.get(number);
+  }
+
+  openPullRequests(): FakePullRequest[] {
+    return [...this.pullRequests.values()].filter((pull) => pull.state === "open");
+  }
+
+  branches(): string[] {
+    return [...this.heads.keys()].sort();
+  }
+
+  /** Squash-merges an open PR: main moves to a new commit. */
+  merge(number: number): string {
+    const pull = this.pullRequests.get(number);
+    if (!pull) throw new Error(`PR #${number} does not exist`);
+    const mergeSha = this.commit();
+    this.main = mergeSha;
+    pull.state = "merged";
+    pull.mergeSha = mergeSha;
+    this.save();
+    return mergeSha;
+  }
+
+  markReady(number: number): void {
+    const pull = this.pullRequests.get(number);
+    if (pull) pull.ready = true;
+    this.save();
+  }
+
+  close(number: number): void {
+    const pull = this.pullRequests.get(number);
+    if (pull?.state === "open") pull.state = "closed";
+    this.save();
+  }
+
+  deleteBranch(branch: string): void {
+    this.heads.delete(branch);
+    for (const pull of this.pullRequests.values()) {
+      // GitHub closes an open PR whose branch is deleted.
+      if (pull.branch === branch && pull.state === "open") pull.state = "closed";
+    }
+    this.save();
+  }
+
+  private load(file: string): void {
+    let json: unknown;
+    try {
+      json = JSON.parse(readFileSync(file, "utf8"));
+    } catch {
+      return;
+    }
+    const parsed = FakeRepositoryFileSchema.safeParse(json);
+    if (!parsed.success) return;
+    this.main = parsed.data.main;
+    this.commits = parsed.data.commits;
+    this.pulls = parsed.data.pulls;
+    for (const [branch, head] of parsed.data.heads) this.heads.set(branch, head);
+    for (const pull of parsed.data.pullRequests) this.pullRequests.set(pull.number, pull);
+  }
+
+  private save(): void {
+    const file = this.options.file;
+    if (!file) return;
+    const content = {
+      main: this.main,
+      commits: this.commits,
+      pulls: this.pulls,
+      heads: [...this.heads],
+      pullRequests: [...this.pullRequests.values()],
+    };
+    const temporary = `${file}.${process.pid}.tmp`;
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(temporary, `${JSON.stringify(content)}\n`);
+    renameSync(temporary, file);
   }
 }
 
@@ -279,11 +410,13 @@ export class FakeWorkshop implements Workshop {
     this.calls.push({ kind: "revise", incidentId: incident.incidentId, detail: instruction });
     await this.start("revise", incident.incidentId, signal);
     const previous = slotProposal(incident, "fix");
+    const headSha = this.options.repository.commit();
+    this.options.repository.push(previous.pullRequest.branch, headSha);
     return {
       summary: tweakedFixLine(instruction),
       pullRequest: {
         ...previous.pullRequest,
-        headSha: this.options.repository.commit(),
+        headSha,
         detail: tweakedDetail(instruction),
       },
       tests: { kind: "counted", command: "npm test", passed: 19, total: 19 },
@@ -316,9 +449,11 @@ export class FakeWorkshop implements Workshop {
   ): Promise<Proposal> {
     this.calls.push({ kind: "retest", incidentId: incident.incidentId, detail: proposal.summary });
     await this.start("retest", incident.incidentId, signal);
+    const headSha = this.options.repository.commit();
+    this.options.repository.push(proposal.pullRequest.branch, headSha);
     return {
       ...proposal,
-      pullRequest: { ...proposal.pullRequest, headSha: this.options.repository.commit() },
+      pullRequest: { ...proposal.pullRequest, headSha },
       testedOn: this.base(incident),
     };
   }
@@ -357,18 +492,23 @@ export class FakeTranscriber implements Transcriber {
 
 export class FakeSourceControl implements SourceControl {
   readonly mergeCalls: PullRequest[] = [];
+  /** Every PR a discard closed, with its note. */
   readonly closeCalls: { pullRequest: Pick<PullRequest, "number">; note: string }[] = [];
+  readonly discarded: string[] = [];
   readonly mainReads: string[] = [];
-  private readonly merged = new Map<number, string>();
-  /** Set by pushOutsideAgent: the branch head nobody tested. */
-  private movedHead: string | undefined;
   private failure: Error | undefined;
 
-  constructor(readonly repository: FakeRepository = new FakeRepository()) {}
+  constructor(
+    readonly repository: FakeRepository = new FakeRepository(),
+    private readonly options: { acceptMode?: "merge" | "ready" } = {},
+  ) {}
 
-  /** Simulates someone pushing a commit to a PR branch after its tests ran. */
-  pushOutsideAgent(sha: string): void {
-    this.movedHead = sha;
+  /** Someone pushes a commit to the PR's branch after its tests ran; returns that commit. */
+  pushOutsideAgent(pullRequest: Pick<PullRequest, "number">): string {
+    const pull = this.pull(pullRequest.number);
+    const sha = this.repository.commit();
+    this.repository.push(pull.branch, sha);
+    return sha;
   }
 
   /** The next merges fail with this error until it is cleared with undefined. */
@@ -382,25 +522,54 @@ export class FakeSourceControl implements SourceControl {
   }
 
   async mergedSha(pullRequest: Pick<PullRequest, "number">): Promise<string | undefined> {
-    return this.merged.get(pullRequest.number);
+    const pull = this.repository.pullRequest(pullRequest.number);
+    return pull?.state === "merged" ? pull.mergeSha : undefined;
+  }
+
+  async pullRequestHead(
+    pullRequest: Pick<PullRequest, "number">,
+  ): Promise<{ headSha: string; open: boolean }> {
+    const pull = this.pull(pullRequest.number);
+    return { headSha: pull.head, open: pull.state === "open" };
   }
 
   async mergePullRequest(pullRequest: PullRequest): Promise<MergeResult> {
     this.mergeCalls.push(pullRequest);
-    const already = this.merged.get(pullRequest.number);
-    if (already) return { status: "MERGED", mergeSha: already };
-    if (this.failure) throw this.failure;
-    if (this.movedHead !== undefined && this.movedHead !== pullRequest.headSha) {
-      throw new HeadMovedError(pullRequest.headSha, this.movedHead);
+    const pull = this.pull(pullRequest.number);
+    if (pull.state === "merged" && pull.mergeSha) {
+      return { status: "MERGED", mergeSha: pull.mergeSha };
     }
-    const mergeSha = this.repository.commit();
-    this.repository.main = mergeSha;
-    this.merged.set(pullRequest.number, mergeSha);
-    return { status: "MERGED", mergeSha };
+    if (this.failure) throw this.failure;
+    if (pull.state === "closed") throw new Error(`PR #${pull.number} is closed`);
+    if (pull.head !== pullRequest.headSha) {
+      throw new HeadMovedError(pullRequest.headSha, pull.head);
+    }
+    if (this.options.acceptMode === "ready") {
+      this.repository.markReady(pull.number);
+      return { status: "APPROVED" };
+    }
+    return { status: "MERGED", mergeSha: this.repository.merge(pull.number) };
   }
 
-  async closePullRequest(pullRequest: Pick<PullRequest, "number">, note: string): Promise<void> {
-    this.closeCalls.push({ pullRequest, note });
+  /** A person merges the PR on GitHub. */
+  mergeOnGitHub(pullRequest: Pick<PullRequest, "number">): string {
+    return this.repository.merge(this.pull(pullRequest.number).number);
+  }
+
+  async discardBranch(branch: string, note: string): Promise<void> {
+    for (const pull of this.repository.openPullRequests()) {
+      if (pull.branch !== branch) continue;
+      this.repository.close(pull.number);
+      this.closeCalls.push({ pullRequest: { number: pull.number }, note });
+    }
+    this.repository.deleteBranch(branch);
+    this.discarded.push(branch);
+  }
+
+  private pull(number: number): FakePullRequest {
+    const pull = this.repository.pullRequest(number);
+    if (!pull) throw new Error(`GitHub found nothing (404) trying to read PR #${number}`);
+    return pull;
   }
 }
 

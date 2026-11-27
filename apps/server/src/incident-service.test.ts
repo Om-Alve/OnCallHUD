@@ -528,7 +528,7 @@ describe("accept, undo and merge", () => {
 
   it("returns to ready with the reason when the PR's branch moved after its tests", async () => {
     const harness = await openReady();
-    harness.ports.sourceControl.pushOutsideAgent("f".repeat(40));
+    harness.ports.sourceControl.pushOutsideAgent({ number: 412 });
     await merge(harness, "INC-204");
     expect(harness.incident("INC-204").stage).toMatchObject({
       phase: "ready",
