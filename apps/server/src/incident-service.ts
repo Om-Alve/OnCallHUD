@@ -113,6 +113,12 @@ const OWED_LABEL: Record<OwedEffect["kind"], string> = {
   post_mortem: "Post-mortem",
   needs_human: "Marking needs-human",
 };
+/**
+ * A close on GitHub or an owed effect that failed is tried again after this long, then after twice
+ * as long each time up to RETRY_MAX_MS, while the server runs; the next start tries it too.
+ */
+export const RETRY_FIRST_MS = 5_000;
+const RETRY_MAX_MS = 300_000;
 // Sentry ingests with a delay, so the newest minute fills in after the alert arrives.
 export const SERIES_REFRESH_MS = 20_000;
 /** How often an accepted PR that a person merges on GitHub (ACCEPT_MODE=ready) is checked. */
@@ -225,6 +231,8 @@ export class IncidentService {
   /** What closing incidents still owes: chat messages, post-mortems, needs-human marks. */
   private owed: OwedEffect[];
   private readonly subscribers = new Set<(message: BoardMessage) => void>();
+  /** The cancels of the retries waiting to run. */
+  private readonly retries = new Set<() => void>();
   /** Per repository: merges, and reads of main that may move incidents, run one at a time. */
   private readonly mainLocks = new Map<string, Promise<void>>();
   private recent: RecentIncident[];
@@ -441,6 +449,8 @@ export class IncidentService {
   /** Cancels every timer and running job; nothing is dispatched or written afterwards. */
   stop(): void {
     this.stopped = true;
+    for (const cancel of this.retries) cancel();
+    this.retries.clear();
     for (const entry of this.open.values()) {
       for (const cancel of entry.work.values()) cancel();
       entry.work.clear();
@@ -1373,16 +1383,44 @@ export class IncidentService {
       if (!this.stopped) this.persist();
     }
     return Promise.all(
-      targets.map(({ branch }) =>
-        this.options.ports.sourceControl.discardBranch(branch, note).then(
-          () => {
-            this.branches = this.branches.filter((record) => !recorded(branch)(record));
-            if (!this.stopped) this.persist();
-          },
-          (error) => this.options.log(`Closing ${branch} failed for ${incidentId}`, error),
-        ),
-      ),
+      targets.map(({ branch }) => this.discardBranch(incidentId, branch, note, RETRY_FIRST_MS)),
     ).then(() => {});
+  }
+
+  /** Closes the PRs from one recorded branch and deletes it; on failure, tries again later. */
+  private discardBranch(
+    incidentId: string,
+    branch: string,
+    note: string,
+    retryMs: number,
+  ): Promise<void> {
+    const recorded = (record: BranchRecord) =>
+      record.incidentId === incidentId && record.branch === branch;
+    return this.options.ports.sourceControl.discardBranch(branch, note).then(
+      () => {
+        this.branches = this.branches.filter((record) => !recorded(record));
+        if (!this.stopped) this.persist();
+      },
+      (error) => {
+        this.options.log(
+          `Closing ${branch} failed for ${incidentId}; retrying in ${retryMs / 1000} s`,
+          error,
+        );
+        this.retryLater(retryMs, (next) => {
+          if (this.branches.some(recorded)) void this.discardBranch(incidentId, branch, note, next);
+        });
+      },
+    );
+  }
+
+  /** Runs `attempt` after `delayMs`, unless the server stops first, with the next delay to use. */
+  private retryLater(delayMs: number, attempt: (nextDelayMs: number) => void): void {
+    if (this.stopped) return;
+    const cancel = this.options.setTimer(() => {
+      this.retries.delete(cancel);
+      if (!this.stopped) attempt(Math.min(delayMs * 2, RETRY_MAX_MS));
+    }, delayMs);
+    this.retries.add(cancel);
   }
 
   private oweNeedsHuman(entry: Entry, reason: NeedsHumanReason): void {
@@ -1407,10 +1445,11 @@ export class IncidentService {
     void this.settle(owed, effect.kind === "chat" ? entry.threads : undefined);
   }
 
-  /** Does what is owed and forgets it; on failure it stays owed until the next start. */
+  /** Does what is owed and forgets it; on failure it stays owed and is tried again later. */
   private async settle(
     effect: OwedEffect,
     threads?: Promise<(string | undefined)[]>,
+    retryMs = RETRY_FIRST_MS,
   ): Promise<void> {
     const { chat, incidentLog } = this.options.ports;
     const id = effect.kind === "chat" ? effect.incidentId : effect.incident.incidentId;
@@ -1447,9 +1486,12 @@ export class IncidentService {
       }
     } catch (error) {
       this.options.log(
-        `${OWED_LABEL[effect.kind]} failed for ${id}; it is retried at the next start`,
+        `${OWED_LABEL[effect.kind]} failed for ${id}; retrying in ${retryMs / 1000} s`,
         error,
       );
+      this.retryLater(retryMs, (next) => {
+        if (this.owed.includes(effect)) void this.settle(effect, threads, next);
+      });
       return;
     }
     this.owed = this.owed.filter((known) => known !== effect);

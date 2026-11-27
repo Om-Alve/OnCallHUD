@@ -13,7 +13,12 @@ import { describe, expect, it } from "vitest";
 import { DEFAULT_HANDLES } from "./chat-text";
 import { demoAlert } from "./demo-alerts";
 import { createFakePorts, type FakePorts, FakeRepository, FakeSourceControl } from "./fakes";
-import { type CommandResult, IncidentService, MERGE_POLL_MS } from "./incident-service";
+import {
+  type CommandResult,
+  IncidentService,
+  MERGE_POLL_MS,
+  RETRY_FIRST_MS,
+} from "./incident-service";
 import { FileStateStore, fakeRepositoryFile, MemoryStateStore, type StateStore } from "./state";
 
 const T0 = 1_764_000_000_000;
@@ -1112,6 +1117,57 @@ describe("a restart", () => {
     expect(second.ports.runbooks.queries).toHaveLength(1);
     expect(second.incident("INC-204").runbook?.title).toBe("Null Cart Guard");
     expect(second.phaseOf("INC-204")).toBe("ready");
+  });
+
+  it("closes a rejected incident's PRs while it runs, once GitHub answers again", async () => {
+    const { service, ports, clock, state, logged } = await openReady({ blame: true });
+    const discard = ports.sourceControl.discardBranch.bind(ports.sourceControl);
+    let failures = 0;
+    ports.sourceControl.discardBranch = async (branch, note) => {
+      // GitHub drops the first two attempts at each branch, as a reused connection can.
+      if (failures++ < 4) throw new Error("Could not reach GitHub: fetch failed");
+      return discard(branch, note);
+    };
+    service.command({ type: "REJECT", incidentId: "INC-204" });
+    await flush();
+    expect(ports.repository.openPullRequests()).toHaveLength(2);
+
+    await clock.advance(RETRY_FIRST_MS);
+    expect(ports.repository.openPullRequests()).toHaveLength(2);
+    await clock.advance(2 * RETRY_FIRST_MS);
+    expect(ports.repository.openPullRequests()).toEqual([]);
+    expect(ports.repository.branches()).toEqual([]);
+    expect(state.load().branches).toEqual([]);
+    expect(logged.filter((line) => line.startsWith("Closing "))).toEqual([
+      "Closing fix/inc-204-null-cart-guard failed for INC-204; retrying in 5 s",
+      "Closing revert/inc-204-3f2a1c9 failed for INC-204; retrying in 5 s",
+      "Closing fix/inc-204-null-cart-guard failed for INC-204; retrying in 10 s",
+      "Closing revert/inc-204-3f2a1c9 failed for INC-204; retrying in 10 s",
+    ]);
+  });
+
+  it("pages the backup while it runs once Slack answers again", async () => {
+    const { service, ports, clock, state } = await openReady();
+    await flush();
+    const [channel] = ports.chat;
+    if (!channel) throw new Error("no chat channel");
+    const post = channel.post.bind(channel);
+    channel.post = async () => {
+      throw new Error("Slack is down");
+    };
+    service.command({ type: "REJECT", incidentId: "INC-204" });
+    await flush();
+    expect(state.load().owed.map((effect) => effect.kind)).toEqual(["chat"]);
+
+    channel.post = post;
+    await clock.advance(RETRY_FIRST_MS);
+    expect(channel.posts.at(-1)).toEqual(
+      expect.objectContaining({
+        threadRef: "fake-chat-1",
+        text: "❌ @om rejected the AI proposals for INC-204 — paging @maya for manual triage.",
+      }),
+    );
+    expect(state.load().owed).toEqual([]);
   });
 
   it("pages the backup at the next start when Slack failed as the incident closed", async () => {
