@@ -2,6 +2,8 @@
 
 Fix production crashes from your glasses. When your app breaks, a Claude agent writes a fix and tests it, and you approve it on your Even G2 with a two-second hold.
 
+**Demo:** [watch it on YouTube](https://youtu.be/a02BT1VoLOs)
+
 [![Watch the demo](https://img.youtube.com/vi/a02BT1VoLOs/maxresdefault.jpg)](https://youtu.be/a02BT1VoLOs)
 
 I built this for the Even Realities Heads Up Hackathon.
