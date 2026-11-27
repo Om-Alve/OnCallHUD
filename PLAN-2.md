@@ -155,6 +155,7 @@ Events every open phase takes: `annotated` (`errorRateSeries?`, `notionIncidentP
 | diagnosing | `agent_failed {reason, at}` | failed | Nothing to offer; a person is paged |
 | ready | `revise_requested {instruction, via}` | fix `revising`, notice cleared. Only from a `tested` or `failed` fix | A failed re-test is fixed by asking the agent, so revising a failed fix is allowed |
 | ready | `proposal_ready {proposal, value, at}` | fix revising → tested, the tweak appended to `appliedTweaks`; fix retesting → tested; revert preparing or retesting → tested | A revision, re-test or revert finished |
+| ready, regressed | `proposal_recovered {proposal, value, notice?}` | the slot holding `value`'s PR becomes `tested` with `value` (settled against main, so a stale one re-tests), from any status that has that PR; `notice` replaces the stage's notice when given | The PR holds a commit the workshop recorded as tested before it pushed it, and the server stopped before saving the result (section 6.9) |
 | ready | `proposal_failed {proposal, reason, at}` | fix revising → tested with the old version and notice `Revision failed: …`; fix retesting → failed (PR kept); revert preparing → failed; revert retesting → failed (PR kept). If no fix exists and the revert failed: failed | A failed revision leaves the PR at the old version, which stays acceptable, as today |
 | ready | `accept {proposal, headSha, at, by?}` | undo_window, `undoDeadline = at + 3000` | Refused unless `acceptable` and `headSha` equals the slot's PR head (section 3) |
 | ready | `reject {at, by?}` | escalated `rejected` | Closes every PR the incident holds |
@@ -334,9 +335,15 @@ As today: the server's timer from `undoDeadline`, cancelled by `pendingWork` whe
 
 Merges on one repository are serialized with a mutex. Inside it, before calling GitHub, the server reads main's head. If it differs from the accepted proposal's `testedOn`, it does not merge: it dispatches `main_moved` with that sha (no `mergedBy`) to every open incident on the repository, which sends this one back to ready with its proposal re-testing. Otherwise it marks the PR ready and merges with the head sha, as today (`HeadMovedError` → `merge_failed`). After a successful merge it dispatches `merged`, then `mainMovedEvents`. An incident whose phase left `merging` while it waited for the mutex is not merged.
 
+Before a `HeadMovedError` becomes `merge_failed`, the server compares the PR's head with the push it recorded for that branch (section 6.9). If the head is that push, it dispatches `merge_failed` and then `proposal_recovered` with the notice `PR got a tested update. Review it again.`: the engineer sees the version on the PR and accepts it with a new hold. Any other head is someone else's, and the refusal stands.
+
+**`ACCEPT_MODE=ready`.** The server marks the PR ready for review and merges nothing; a person merges it on GitHub. The truthful state until then is `merging`: the engineer has accepted, the undo window is over, and the change is not on main. So the incident stays `merging` (the lens says `Merging PR #41…`), the server posts once to the incident's thread that the PR waits for a merge on GitHub, and every `MERGE_POLL_MS` (10 s), outside the mutex, it asks GitHub whether the PR merged. When it has, the server dispatches `merged` with GitHub's merge commit, as after its own merge: the watch starts then, and `mainMovedEvents` follow. A PR closed without a merge is `merge_failed` with `PR #41 was closed on GitHub without a merge`. A merge by someone else while it waits sends it back to re-test like any accepted proposal; the PR stays marked ready on GitHub. It was rejected to treat a PR marked ready as merged (the old behaviour): the lens said merged, the watch watched a change that was not deployed, and a rollback would have reverted a commit that was not on main.
+
 ### 6.7 The watch
 
 `watch` work polls the incident's issues, or `events-stats` for them, once every few seconds, counts events after `mergedAt + WATCH_GRACE_MS`, and dispatches `watch_progress`, `errors_continued` or `watch_passed`. A regression alert for one of its issues after the grace period is `errors_continued` at once. Because `watchUntil` is absolute, a restarted watch whose time has passed decides immediately from the counts.
+
+`eventsSinceMerge`, the number on the lens, is Sentry's count of the incident's events since the merge, the count the watch decides on. Alerts are never added to it: an alert's event is in Sentry's count once Sentry has ingested it, and the poller and the webhook report the same event. Until Sentry has counted them, the events alerts reported since the merge (one per event time) stand in, so the number is the larger of the two and never their sum.
 
 ### 6.8 One-shot effects on entering a phase
 
@@ -349,23 +356,31 @@ Merges on one repository are serialized with a mutex. Inside it, before calling 
 | resolved | Slack resolved (incidents and status channels); Notion post-mortem, which now includes the watch result and `acceptedBy` when present |
 | escalated | Close every PR still open; Slack message mentioning the backup; Notion needs-human with the reason |
 | failed | As today |
-| any closed phase | Release the fixer's workspaces; move the incident to `recent`; drop its stored alerts (`alertsToKeep`) |
+| any closed phase | Release the fixer's workspaces; move the incident to `recent`; drop its stored alerts (`alertsToKeep`); close and delete every branch its attempts pushed; keep the chat message, post-mortem and needs-human mark as owed until done (section 6.9) |
 
 ### 6.9 Restart
 
-At boot: `parsePersistedState`, then `restoreAfterRestart` on each incident, then start `pendingWork` for each, then `agentsToStart`. `restoreAfterRestart` is the whole policy:
+At boot: `parsePersistedState`; for each open incident, the pushes it never took up (below); `restoreAfterRestart` on each incident; the owed effects are retried; what earlier attempts left on GitHub is closed; then `pendingWork` starts for each, then `agentsToStart`. `restoreAfterRestart` is the policy for work that was running:
 
 | Stored phase | After restart | Why |
 | --- | --- | --- |
 | queued | unchanged | |
 | diagnosing | queued, `queuedAt = openedAt` | The agent run is lost; the incident keeps its place in the queue |
-| ready with a revising fix | the fix back to `tested` at the old version; notice `Restarted · revision lost · speak again` | The agent run is lost; the PR still holds the old version |
-| ready with preparing or re-testing slots | unchanged; the work restarts | Mechanical work can be redone from stored inputs |
+| ready with a revising fix | the fix back to `tested` at the old version; notice `Restarted · revision lost · speak again`, unless the revision had already been pushed (below) | The agent run is lost; the PR still holds the old version |
+| ready with preparing or re-testing slots | unchanged; the work restarts, unless a re-test had already been pushed (below) | Mechanical work can be redone from stored inputs |
 | undo_window | the stage before the accept, notice `Restarted before the merge · accept again` | The timer is gone and the engineer may have looked away. Nothing merges without a live undo window |
 | merging | unchanged; the `merge` work first asks GitHub whether the PR is already merged and, if so, dispatches `merged` with its merge sha | The merge call may have completed before the crash |
 | watching, regressed | unchanged; the work restarts | |
 
 Before restarting work the server reads main's head for each repository and dispatches `main_moved` to incidents whose `main` differs, so a push made while it was down is caught.
+
+**The server and GitHub disagree when the process stops between a call to GitHub and the save of its result.** The rules that keep them agreeing:
+
+- *Every push is recorded before it is made.* The workshop calls `beforePush({ branch, headSha, proposal? })` once the commit is made and its tests passed; the server writes a branch record (`branches` in the state file) and only then does the push go ahead. For a push to an open PR (a revision, a re-test), the record holds the proposal the slot would become, tweak included. `beforePush` throws when the work is no longer wanted (cancelled, the incident closed, the server stopping), and then nothing is pushed.
+- *A tested push is taken up; anyone else's is not.* At boot, for each proposal whose branch has a record with a different head, the server reads the PR's head from GitHub. If it is the recorded commit, the server dispatches `proposal_recovered` with the recorded proposal: on the stage as stored when it takes it (so a recovered revision lands as it would have), else after `restoreAfterRestart`. The recorded sha is the commit the workshop made and tested, and git's sha covers the tree, the parents and the message, so nobody else's push can match it; a commit message alone is not trusted. Any other head is someone else's push and is never taken up, tested or merged: the accept is refused at the merge (section 6.6). If GitHub cannot be reached at boot, the record stays and the merge does the same check.
+- *What an interrupted attempt created is closed, then the work runs again.* A record whose branch no proposal of an open incident holds (a diagnosis or revert cut off after it pushed or opened its PR, an unchosen PR the watch had not closed yet) is discarded at boot, before any work starts: every open PR from the branch is closed with a note and the branch is deleted. The repeated work then opens the only PR for its slot.
+- *Closing an incident closes everything its attempts made.* Entering a closed phase discards every branch the incident holds or has a record of (the PRs closed with the rejection note, the merged ones only deleted). A record is dropped only once GitHub has done it, so a close the process did not outlive is finished at the next boot.
+- *A close's effects are owed until done.* The last chat message (resolved, the page to the backup), the post-mortem and the needs-human mark are kept in the state file (`owed`) with the close, and dropped once done; the next boot retries what remains. A retried one may be done twice if the process stopped after the service did it and before the save.
 
 ## 7. The lens
 
@@ -577,22 +592,28 @@ Gestures as the reject confirm: tap sends `REJECT`, scroll or double tap goes ba
 
 ## 8. Persistence
 
-The state file (`.data/state.json` or `STATE_FILE`) becomes:
+The state file (`.data/state.json` or `STATE_FILE`) is:
 
 ```json
 {
-  "version": 2,
+  "version": 3,
   "nextIncidentNumber": 219,
   "incidents": [ /* open incidents exactly as last transitioned */ ],
   "alerts": [ /* AlertFacts for every issue of every open incident */ ],
-  "recent": [ /* the last closed incidents, newest first, at most 10 */ ]
+  "recent": [ /* the last closed incidents, newest first, at most 10 */ ],
+  "notes": [ /* per open incident: the root cause and its chat threads */ ],
+  "closedIssues": [ /* { issueId, incidentId } of closed incidents, newest first, at most 200 */ ],
+  "branches": [ /* every branch the workshop pushed, recorded before the push, until deleted */ ],
+  "owed": [ /* chat messages, post-mortems and needs-human marks a close still owes */ ]
 }
 ```
 
-- Written after every transition, atomically (write a temporary file, then rename), as `FileStateStore` does now. A failed write is logged and does not stop the incident.
-- `parsePersistedState` validates it: every incident open, every incident's first issue has a stored alert. A version 1 file (`{ nextIncidentNumber }`) is read as version 2 with no incidents, so the counter survives the upgrade. An invalid file is logged and the server starts empty from `FIRST_INCIDENT_NUMBER`, as now.
+- Written after every transition, and after every branch record, atomically (write a temporary file, then rename), as `FileStateStore` does. A failed write is logged and does not stop the incident.
+- `parsePersistedState` validates it: every incident open, every incident's first issue has a stored alert. A version 2 file (the first five fields) is read as version 3 with no notes, closed issues, branches or owed effects, so the counter and the open incidents survive the upgrade; a version 1 file (`{ nextIncidentNumber }`) is read with no incidents. An invalid file is logged and the server starts empty from `FIRST_INCIDENT_NUMBER`.
 - Incidents are stored as transitioned, not restored; `restoreAfterRestart` runs on load (section 6.9).
-- Not stored: timers, the fixer's checkouts, chat thread references (the server posts a new thread after a restart and says so), the error series cache.
+- `notes` keeps what the incident does not carry: the agent's root cause, which the stage drops after the accept and the post-mortem needs, and the chat thread of each channel, so a restart continues the incident's own thread. `closedIssues` gives a repeat of a closed incident's issue its `previousIncidentId` after a restart.
+- Not stored: timers, the fixer's checkouts, the error series cache, the alerts counted since a merge (Sentry's count replaces them at the next watch read).
+- In fake mode the fake repository (main, branches, PR heads, PR numbers) is kept beside the state file as `<name>.fake-github.json`, so a fake-mode restart finds GitHub as it left it.
 
 ## 9. Decisions and the alternatives rejected
 
@@ -613,6 +634,9 @@ The state file (`.data/state.json` or `STATE_FILE`) becomes:
 | Watch, then resolve; a regression offers a rollback and then escalates | Resolve at merge; or retry automatically after a rollback | A merge is not a fix until errors stop; an automatic retry loop on a production regression is worse than a person |
 | The rollback needs the same confirm and hold | A hold directly on the regressed card | Every merge goes through one confirm screen, so a hold on a card means only "speak" |
 | Restart reopens the stage before an undo window | Resume the timer | The engineer may have looked away; never merge without a live undo window |
+| Record every push before it is made, with the commit and the proposal it makes | Trust the PR's head after a restart; or tell our commits by their message or author | A head the server tested and pushed is adopted; a commit message or author anyone can write. The worst case of the record is a re-test, never a merge of something untested |
+| Close and delete what an interrupted attempt left, then run the work again | Adopt a half-finished diagnosis | The agent's run is not resumable; one PR per slot is what the engineer and GitHub must agree on |
+| `ACCEPT_MODE=ready` stays `merging` until GitHub merges the PR | Count marking ready as a merge; or escalate | The lens must not say merged for a change that is not on main, and the watch must start when it is |
 | `uncounted` test result | `0/0` or a nullable count | `0/0` already means "nothing ran" and must stay refused |
 
 ## 10. After migration: what to delete
