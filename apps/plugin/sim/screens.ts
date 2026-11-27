@@ -276,12 +276,13 @@ await runScenario("sim:screens", { snapshot: STANDBY }, async (rig) => {
   await shot(rig, "7-accept-refused", "accept refused with the protocol's reason");
 
   // 8. A re-test that starts mid-hold closes the confirm; the hold never fires.
-  await show(rig, board([readyTwo, OTHERS.search]), "cockpit", "both proposals tested again", (p) =>
-    has(p, "Fix #41 · 18/18 √"),
-  );
-  // Any input answers the refusal on the hint; at the top of the menu a scroll up moves nothing.
-  await input(rig, "up", "cockpit", "the refusal answered", (p) =>
-    hint(p).startsWith("HOLD speak"),
+  // The card changed, so the refusal no longer holds and leaves the hint on its own.
+  await show(
+    rig,
+    board([readyTwo, OTHERS.search]),
+    "cockpit",
+    "both proposals tested again",
+    (p) => has(p, "Fix #41 · 18/18 √") && hint(p).startsWith("HOLD speak"),
   );
   await input(rig, "click", "accept_confirm", "the fix confirm");
   const beforeInterrupted = rig.hub.log.length;
