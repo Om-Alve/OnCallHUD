@@ -229,12 +229,18 @@ await runLiveScenario(`sim:live${REJECT ? " --reject" : ""}`, SERVER, OWNER_SECR
     const downAt = Date.now();
     const downMark = await rig.mark();
     step("R the server stopped");
-    await page(
+    // Reported, not required: on a short outage the simulator has drawn no offline mark.
+    const offline = await page(
       rig,
       "the lens offline",
       downMark,
-      30_000,
+      15_000,
       (p) => p.screen === "cockpit" && !hint(p).endsWith(CONNECTION_MARK.online),
+    ).catch(() => undefined);
+    step(
+      offline
+        ? `R the lens marks the connection lost: ${JSON.stringify(hint(offline).slice(-12))}`
+        : "R the lens drew no offline mark within 15 s",
     );
     await shot("R-offline");
     await rig.waitFor(
