@@ -25,6 +25,8 @@ export interface Submission {
   proposedFixOneLiner: string;
   prTitle: string;
   prSummary: string;
+  /** The commit the agent says introduced the bug, as it wrote it; checked before it is used. */
+  suspectCommit?: string;
 }
 
 export interface SubmitRules {
@@ -34,6 +36,8 @@ export interface SubmitRules {
   testsBefore: number | Promise<number>;
   /** Diagnose requires a new test (count goes up); a tweak only must not lose one. */
   requireAddedTest: boolean;
+  /** Files a merge left with conflict markers, which must be resolved before submitting. */
+  conflicted?: string[];
 }
 
 export interface AgentResult {
@@ -109,9 +113,32 @@ const SubmitInput = z.object({
   proposedFixOneLiner: z.string().trim().min(1),
   prTitle: z.string().trim().min(1).max(120),
   prSummary: z.string().trim().min(1).max(4000),
+  suspectCommit: z.string().trim().max(64).optional(),
 });
 
+/** The tools with `submit` also taking the commit that introduced the bug, for a diagnosis. */
+export const DIAGNOSE_TOOLS: Anthropic.Tool[] = TOOLS.map((tool) =>
+  tool.name === SUBMIT
+    ? {
+        ...tool,
+        input_schema: {
+          ...tool.input_schema,
+          properties: {
+            ...(tool.input_schema.properties as Record<string, unknown>),
+            suspectCommit: {
+              type: "string",
+              description:
+                "Optional. The sha of the commit in git_log that introduced this bug, only when blame shows it wrote the lines your fix changes and its diff shows it brought in the faulty behaviour. Omit it when unsure.",
+            },
+          },
+        },
+      }
+    : tool,
+);
+
 const MAX_READ_CHARS = 40_000;
+
+const CONFLICT_MARKER = /^(<{7} |={7}$|>{7} )/m;
 
 class ToolError extends Error {}
 
@@ -268,18 +295,11 @@ class Session {
         "no test file differs from main; the test runner gives no count, so add the regression test to a test file",
       );
     }
-    const { maxFiles, maxLines } = this.workspace.policy.limits;
-    if (maxFiles !== undefined || maxLines !== undefined) {
-      const stat = await this.workspace.diffStat(this.rules.baseRef);
-      if (maxFiles !== undefined && stat.files > maxFiles) {
-        problems.push(
-          `the change touches ${stat.files} files; this repository allows at most ${maxFiles}`,
-        );
-      }
-      if (maxLines !== undefined && stat.lines > maxLines) {
-        problems.push(
-          `the change adds and removes ${stat.lines} lines; this repository allows at most ${maxLines}`,
-        );
+    problems.push(...(await this.workspace.limitProblems(this.rules.baseRef)));
+    for (const path of this.rules.conflicted ?? []) {
+      const content = await this.workspace.readFile(path).catch(() => "");
+      if (CONFLICT_MARKER.test(content)) {
+        problems.push(`${path} still holds conflict markers; resolve them`);
       }
     }
     if (problems.length > 0 || !last) {
@@ -298,6 +318,8 @@ export interface RunAgentInput {
   maxTurns: number;
   signal: AbortSignal;
   ready?: Promise<void>;
+  /** Offer `submit` the suspect commit field (DIAGNOSE_TOOLS); otherwise it is dropped. */
+  askSuspect?: boolean;
   onTurn?: (turn: number, reply: ModelReply) => void;
   onTool?: (name: string, result: { ok: boolean; text: string }) => void;
 }
@@ -314,7 +336,7 @@ export async function runAgent(input: RunAgentInput): Promise<AgentResult> {
     if (input.signal.aborted) throw abortError(input.signal);
     const reply = await input.model.next({
       system: input.system,
-      tools: TOOLS,
+      tools: input.askSuspect ? DIAGNOSE_TOOLS : TOOLS,
       messages,
       signal: input.signal,
     });
@@ -342,11 +364,19 @@ export async function runAgent(input: RunAgentInput): Promise<AgentResult> {
         results.push(toolResult(use.id, "not run: an earlier call in this turn failed", true));
         continue;
       }
+      // A reply that arrives after an abort must not edit a checkout that is being removed.
+      if (input.signal.aborted) throw abortError(input.signal);
       try {
         const outcome = await session.execute(use.name, use.input);
         if ("submission" in outcome) {
           input.onTool?.(use.name, { ok: true, text: "accepted" });
-          return { submission: outcome.submission, tests: outcome.tests, turns: turn };
+          const { suspectCommit, ...submission } = outcome.submission;
+          return {
+            submission:
+              input.askSuspect && suspectCommit ? { ...submission, suspectCommit } : submission,
+            tests: outcome.tests,
+            turns: turn,
+          };
         }
         input.onTool?.(use.name, { ok: true, text: outcome.text });
         results.push(toolResult(use.id, outcome.text, false));
