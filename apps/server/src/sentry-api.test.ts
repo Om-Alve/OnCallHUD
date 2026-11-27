@@ -82,18 +82,32 @@ describe("SentryMetrics", () => {
     ]);
   });
 
-  it("counts the events from the first whole minute after a time until now", async () => {
-    const { calls, fetch } = fakeFetch(() => ({ status: 200, body: STATS_RESPONSE }));
+  it("counts the events after a time to the second, also within that time's minute", async () => {
+    // A Sentry that holds these events and answers the Discover count with exact bounds.
+    const events = ["16:58:50", "16:59:05", "16:59:40", "17:02:00", "17:05:20"].map((time) =>
+      Date.parse(`2026-11-25T${time}Z`),
+    );
+    const { calls, fetch } = fakeFetch((call) => {
+      const url = new URL(call.url);
+      const params = url.searchParams;
+      if (!url.pathname.endsWith("/organizations/none-w04/events/")) return { status: 404 };
+      expect([params.get("dataset"), params.get("field"), params.get("query")]).toEqual([
+        "errors",
+        "count()",
+        "issue.id:[7867363950]",
+      ]);
+      const start = Date.parse(params.get("start") ?? "");
+      const end = Date.parse(params.get("end") ?? "");
+      const count = events.filter((at) => at >= start && at <= end).length;
+      return { status: 200, body: { data: [{ "count()": count }], meta: {} } };
+    });
     const metrics = new SentryMetrics(api(fetch), () => NOW);
-    // 16:59:10 rounds up to 16:59:00 + 1 min = 17:00, so the buckets at 17:04 and 17:05 count,
-    // and the one at 16:59 does not.
-    const since = Date.parse("2026-11-25T16:59:10Z");
-    expect(await metrics.eventsSince(["7867363950"], since)).toBe(7 + 12 + 50);
-    expect(calls.map((call) => call.url)).toEqual([
-      "https://sentry.io/api/0/organizations/none-w04/events-stats/?dataset=errors&yAxis=count%28%29&interval=1m&start=2026-11-25T17%3A00%3A00.000Z&end=2026-11-25T17%3A06%3A00.000Z&query=issue.id%3A%5B7867363950%5D",
-    ]);
+    // 16:59:40 is in the same minute as 16:59:10 and counts; 16:59:05 is before it and does not.
+    expect(await metrics.eventsSince(["7867363950"], Date.parse("2026-11-25T16:59:10Z"))).toBe(3);
+    expect(await metrics.eventsSince(["7867363950"], Date.parse("2026-11-25T17:05:21Z"))).toBe(0);
+    expect(calls).toHaveLength(2);
     expect(await metrics.eventsSince(["7867363950"], NOW + 60_000)).toBe(0);
-    expect(calls).toHaveLength(1);
+    expect(calls).toHaveLength(2);
   });
 
   it("fails with the status and Sentry's message", async () => {

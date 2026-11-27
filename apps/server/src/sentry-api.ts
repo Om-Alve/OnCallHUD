@@ -32,6 +32,9 @@ const EventsStatsSchema = z.object({
   data: z.array(z.tuple([z.number(), z.array(z.object({ count: z.number() }))])),
 });
 
+// The Discover events endpoint with field=count() answers one row: { data: [{ "count()": n }] }.
+const EventsCountSchema = z.object({ data: z.array(z.object({ "count()": z.number() })) });
+
 const IssueListSchema = z.array(z.object({ id: z.string() }));
 
 const MintedTokenSchema = z.object({ token: z.string().min(1), expiresAt: z.string() });
@@ -168,20 +171,21 @@ export class SentryApi {
   }
 
   /**
-   * Error events of these issues from `sinceMs` to now. Sentry buckets by the minute, so the
-   * minute holding `sinceMs` is left out: an event in it may have happened before.
+   * Error events of these issues from `sinceMs` to now, counted by Discover with the exact times
+   * as bounds. events-stats would bucket them by the minute, and an event in the minute holding
+   * `sinceMs` could not be told from one before it.
    */
   async issuesEventsSince(issueIds: string[], sinceMs: number, nowMs: number): Promise<number> {
-    const startMs = Math.ceil(sinceMs / MINUTE_MS) * MINUTE_MS;
-    const endMs = (Math.floor(nowMs / MINUTE_MS) + 1) * MINUTE_MS;
-    if (startMs >= endMs) return 0;
-    const { data } = EventsStatsSchema.parse(await this.eventsStats(issueIds, startMs, endMs));
-    return data
-      .filter(([seconds]) => seconds * 1000 >= startMs)
-      .reduce(
-        (sum, [, values]) => sum + values.reduce((total, value) => total + value.count, 0),
-        0,
-      );
+    if (sinceMs >= nowMs) return 0;
+    const query = new URLSearchParams({
+      dataset: "errors",
+      field: "count()",
+      query: `issue.id:[${issueIds.join(",")}]`,
+      start: new Date(sinceMs).toISOString(),
+      end: new Date(nowMs).toISOString(),
+    });
+    const body = await this.request("GET", `organizations/${this.options.org}/events/?${query}`);
+    return EventsCountSchema.parse(body).data.reduce((sum, row) => sum + row["count()"], 0);
   }
 
   private eventsStats(issueIds: string[], startMs: number, endMs: number): Promise<unknown> {
