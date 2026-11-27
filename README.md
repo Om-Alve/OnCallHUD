@@ -5,7 +5,7 @@ OnCall HUD turns a production crash into a reviewed fix that an on-call engineer
 From crash to merged PR:
 
 1. A request crashes `checkout-api`, and the Sentry SDK in that app reports the error.
-2. A Sentry issue alert calls `POST /webhooks/sentry` on the OnCall HUD server, which checks the signature and opens an incident.
+2. The OnCall HUD server sees the new or regressed issue by polling Sentry's issue list once a second, and opens an incident. Sentry's issue alert also calls `POST /webhooks/sentry`, about 15 s later; the server checks its signature, and an alert for an issue whose incident is open changes nothing.
 3. The server posts a triage message in a Slack thread, adds a row to the Notion incident log and looks for a matching Notion runbook.
 4. The Claude agent reads the stack trace and the repository, edits the code, adds a test, runs the suite and pushes a branch. The server opens a Draft PR.
 5. The glasses show the cockpit: a sparkline of errors per minute from the Sentry stats API, a one-line cause, a one-line fix and the test count.
@@ -19,7 +19,7 @@ These services are called for real when their credentials are set. Each one has 
 
 | Service | What the server does with it | Code |
 | --- | --- | --- |
-| Sentry | Receives the issue alert webhook (HMAC-checked), reads errors per minute from `events-stats`, resolves open issues on `demo:reset` | `apps/server/src/sentry.ts`, `sentry-api.ts` |
+| Sentry | Polls the project's unresolved issues and reads the latest event of a new or regressed one, receives the issue alert webhook (HMAC-checked), reads errors per minute from `events-stats`, resolves open issues on `demo:reset` | `apps/server/src/sentry.ts`, `sentry-api.ts`, `sentry-poller.ts` |
 | Claude | Runs the remediation agent through the Anthropic Messages API (`messages.create` with tools) | `apps/server/src/fixer/` |
 | GitHub | Pushes the fix branch, opens a Draft PR, marks it ready and squash-merges it, or closes it with a note. Authenticates as a GitHub App installation with one-hour tokens, or with a personal token | `apps/server/src/github.ts` |
 | Notion | Searches runbooks, writes the incident log row, marks it as needing a human, writes the post-mortem page | `apps/server/src/notion/` |
@@ -81,6 +81,7 @@ The live numbers come from runs against real Sentry, Claude, GitHub, Slack, Noti
 
 - **Final series**: `pnpm sim:live` run from `main` on 2026-11-26, three accept runs and one `--reject` run, driven on the simulator lens. The voice audio in these runs was speech synthesized on the Mac with `say`, not a person at a microphone. Read from the console; not in this repository.
 - **run1.log**: one run on 2026-11-25 whose log is kept outside version control (`artifacts/live/run1.log`, git-ignored).
+- **Poll series**: six runs of `pnpm demo:up` and the crash trigger on 2026-11-27, three with `SENTRY_POLL` on and three with it off, `pnpm demo:reset` and a fresh stack before each. The clock starts when the trigger request is sent and stops when `/api/incidents/active` first shows the incident. Each run posted to Slack and opened a Draft PR.
 - **Earlier console runs**: live runs on 2026-11-25 and 2026-11-26 before the final series, read from the console and not kept.
 
 | What | Measured | Runs |
@@ -89,6 +90,8 @@ The live numbers come from runs against real Sentry, Claude, GitHub, Slack, Noti
 | Crash to resolved on the lens, accept runs, each with a voice tweak | 52.9, 52.9 and 58.0 s; each PR merged with two commits, the fix and the tweak | Final series |
 | Crash to cockpit, then to escalated, reject run | 27.5 s, then 30.1 s (PR #43, closed) | Final series |
 | Time to resolve from the alert, as Notion recorded it | 38, 37 and 38 s | Final series |
+| Crash to incident opened, polling on (the poller opened each one) | 7.7, 7.6 and 6.4 s; the webhook arrived at 20.5, 22.2 and 16.8 s and was ignored as a duplicate | Poll series |
+| Crash to incident opened, polling off (the webhook) | 16.7, 25.6 and 22.9 s | Poll series |
 | Crash to Sentry alert at the webhook | 24.2 s | run1.log |
 | Alert to Draft PR on the lens (agent run) | 11.7 s | run1.log |
 | Crash to cockpit card | 35.9 s | run1.log |
@@ -103,9 +106,9 @@ The live numbers come from runs against real Sentry, Claude, GitHub, Slack, Noti
 | Deepgram transcription of one spoken sentence | about 1.5 s | `stt:smoke` |
 | Accept hold, press to `ACCEPT_FIX` at the hub | 2005 to 2009 ms | Simulator, `sim:restore` (`docs/even-hub-notes.md`) |
 
-The spec hoped for about 15 s from crash to cockpit; most of the gap is Sentry's alert. Polling Sentry's issue list once a second saw the crash 4.4 to 4.9 s after it happened in three samples, 8.5 to 16.4 s before the alert webhook arrived; the project does not poll today.
+The spec hoped for about 15 s from crash to cockpit; most of the gap is Sentry's alert. The server now polls Sentry's issue list once a second, which opens the incident 6.4 to 7.7 s after the crash instead of 16.7 to 25.6 s; crash to cockpit on the lens has not been measured again with polling on. Sentry's rate limit, read from the `X-Sentry-Rate-Limit-*` headers of real calls on 2026-11-27, is per endpoint in a window of 1 second (the reset header moves on each second): 20 requests on the organization issue list the poller uses, 15 on an issue's latest event, 5 on the project issue list, with at most 25 concurrent; one list call takes about 0.5 s. One poll a second uses a twentieth of the list's limit, and the poller backs off, doubling up to 30 s, on 429 and on any other failure.
 
-Not yet measured: Sentry's API rate limit for one request a second, any of these on G2 hardware, Bluetooth latency between phone and glasses, and how long the phone keeps the plugin alive while locked.
+Not yet measured: any of these on G2 hardware, Bluetooth latency between phone and glasses, and how long the phone keeps the plugin alive while locked.
 
 ## How it differs from spec.md
 
@@ -150,6 +153,7 @@ Ports and adapters. Config picks the real adapter when all of its credentials ar
 | `ChatChannel` | Slack | `SLACK_BOT_TOKEN` and both channel ids |
 | `IncidentLog`, `Runbooks` | Notion | `NOTION_TOKEN`, `NOTION_PARENT_PAGE_ID` |
 | `Metrics` | Sentry stats | the Sentry group (see below) |
+| `AlertSource` | Sentry issue poller | the Sentry group, unless `SENTRY_POLL=off` |
 | `Transcriber` | Deepgram | `DEEPGRAM_API_KEY` |
 
 Ports in use:
@@ -182,7 +186,7 @@ cp .env.example .env
 - Claude: `ANTHROPIC_API_KEY` and `ANTHROPIC_MODEL`; `ANTHROPIC_BASE_URL` and `ANTHROPIC_EFFORT` are optional. The agent also needs the GitHub group.
 - Slack: `SLACK_BOT_TOKEN` (scopes `chat:write`, `chat:write.public`), `SLACK_INCIDENTS_CHANNEL`, `SLACK_STATUS_CHANNEL`. `ONCALL_HANDLE` and `BACKUP_HANDLE` are the names the messages mention.
 - Notion: `NOTION_TOKEN` and `NOTION_PARENT_PAGE_ID` of a page shared with the integration.
-- Sentry: `SENTRY_ORG`, `SENTRY_PROJECT`, `SENTRY_CLIENT_ID`, `SENTRY_INSTALLATION_ID` with `SENTRY_WEBHOOK_SECRET`; `sentry:setup` writes the last three. `SENTRY_DSN` is for the demo app.
+- Sentry: `SENTRY_ORG`, `SENTRY_PROJECT`, `SENTRY_CLIENT_ID`, `SENTRY_INSTALLATION_ID` with `SENTRY_WEBHOOK_SECRET`; `sentry:setup` writes the last three. `SENTRY_DSN` is for the demo app. With the group set, the server polls the issue list every `SENTRY_POLL_INTERVAL_MS` (default 1000, at least 500); `SENTRY_POLL=off` leaves only the webhook.
 - Deepgram: `DEEPGRAM_API_KEY`, optional `DEEPGRAM_MODEL`.
 - Demo: `DEMO_APP_URL` makes `trigger-crash` crash the real demo app instead of opening a fake incident.
 

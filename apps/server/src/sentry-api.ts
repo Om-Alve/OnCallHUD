@@ -154,6 +154,11 @@ export class SentryApi {
     return text ? JSON.parse(text) : undefined;
   }
 
+  /** A GET on the API, path relative to /api/0/; the answer is the parsed JSON. */
+  get(path: string): Promise<unknown> {
+    return this.request("GET", path);
+  }
+
   /** Error events of one issue per minute over the 15 minutes ending with the current minute. */
   async issueErrorsPerMinute(issueId: string, nowMs: number): Promise<number[]> {
     const endMs = (Math.floor(nowMs / MINUTE_MS) + 1) * MINUTE_MS;
