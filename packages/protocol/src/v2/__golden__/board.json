@@ -1,0 +1,312 @@
+{
+  "type": "BOARD",
+  "serverTime": 1795626052000,
+  "services": ["checkout-api", "cart-api", "billing-worker"],
+  "agents": {
+    "running": 1,
+    "max": 2
+  },
+  "incidents": [
+    {
+      "incidentId": "INC-212",
+      "service": "checkout-api",
+      "severity": "P1",
+      "repository": "acme/checkout-api",
+      "groupKey": "suspect|checkout-api|checkout-api@2.14.3|/srv/checkout-api/src/checkout.ts|firstItemPromotion",
+      "issues": [
+        {
+          "issueId": "7867363950",
+          "title": "TypeError: Cannot read properties of undefined (reading 'price')",
+          "culprit": "POST /checkout",
+          "url": "https://acme.sentry.io/issues/7867363950/",
+          "level": "error",
+          "events": 1,
+          "firstSeenAt": 1795625962000,
+          "lastSeenAt": 1795625962000
+        },
+        {
+          "issueId": "7867363999",
+          "title": "TypeError: Cannot read properties of undefined (reading 'length')",
+          "culprit": "POST /checkout/preview",
+          "url": "https://acme.sentry.io/issues/7867363999/",
+          "level": "error",
+          "events": 4,
+          "firstSeenAt": 1795625982000,
+          "lastSeenAt": 1795626012000
+        }
+      ],
+      "errorRateSeries": [0, 3, 18, 42, 61, 58],
+      "openedAt": 1795625962000,
+      "stage": {
+        "phase": "ready",
+        "rootCause": "Empty cart reaches firstItemPromotion",
+        "fix": {
+          "status": "tested",
+          "proposal": {
+            "summary": "Guard empty cart → return 400",
+            "pullRequest": {
+              "number": 41,
+              "url": "https://github.com/acme/checkout-api/pull/41",
+              "branch": "oncall/inc-204-41",
+              "status": "DRAFT",
+              "headSha": "4f6c2a1e9b0d3c5a7e8f9a0b1c2d3e4f5a6b7c8d"
+            },
+            "tests": {
+              "kind": "counted",
+              "command": "npm test",
+              "passed": 18,
+              "total": 18
+            },
+            "testedOn": "1111111111111111111111111111111111111111"
+          }
+        },
+        "revert": {
+          "status": "preparing",
+          "commit": {
+            "sha": "3f2a1c9b8e7d6c5b4a39281706f5e4d3c2b1a090",
+            "subject": "Add first-item promotion"
+          }
+        }
+      },
+      "runbook": {
+        "title": "Null Cart Guard",
+        "notionPageId": "runbook-4",
+        "steps": ["Check last deploy", "Guard empty cart", "Verify error rate"],
+        "checkedSteps": [0]
+      }
+    },
+    {
+      "incidentId": "INC-213",
+      "service": "billing-worker",
+      "severity": "P1",
+      "repository": "acme/billing",
+      "groupKey": "suspect|checkout-api|checkout-api@2.14.3|/srv/checkout-api/src/checkout.ts|firstItemPromotion",
+      "issues": [
+        {
+          "issueId": "7867363950",
+          "title": "TypeError: Cannot read properties of undefined (reading 'price')",
+          "culprit": "POST /checkout",
+          "url": "https://acme.sentry.io/issues/7867363950/",
+          "level": "error",
+          "events": 1,
+          "firstSeenAt": 1795625962000,
+          "lastSeenAt": 1795625962000
+        }
+      ],
+      "errorRateSeries": [2, 6, 9],
+      "openedAt": 1795625962000,
+      "stage": {
+        "phase": "ready",
+        "rootCause": "Empty cart reaches firstItemPromotion",
+        "fix": {
+          "status": "tested",
+          "proposal": {
+            "summary": "Guard empty cart → return 400",
+            "pullRequest": {
+              "number": 41,
+              "url": "https://github.com/acme/checkout-api/pull/41",
+              "branch": "oncall/inc-204-41",
+              "status": "DRAFT",
+              "headSha": "4f6c2a1e9b0d3c5a7e8f9a0b1c2d3e4f5a6b7c8d"
+            },
+            "tests": {
+              "kind": "uncounted",
+              "command": "make check"
+            },
+            "testedOn": "1111111111111111111111111111111111111111"
+          }
+        },
+        "revert": {
+          "status": "tested",
+          "commit": {
+            "sha": "3f2a1c9b8e7d6c5b4a39281706f5e4d3c2b1a090",
+            "subject": "Add first-item promotion"
+          },
+          "proposal": {
+            "summary": "Revert 3f2a1c9 Add first-item promotion",
+            "pullRequest": {
+              "number": 42,
+              "url": "https://github.com/acme/checkout-api/pull/42",
+              "branch": "oncall/inc-204-42",
+              "status": "DRAFT",
+              "headSha": "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"
+            },
+            "tests": {
+              "kind": "counted",
+              "command": "npm test",
+              "passed": 18,
+              "total": 18
+            },
+            "testedOn": "1111111111111111111111111111111111111111"
+          }
+        }
+      }
+    },
+    {
+      "incidentId": "INC-210",
+      "service": "cart-api",
+      "severity": "P1",
+      "repository": "acme/checkout-api",
+      "groupKey": "suspect|checkout-api|checkout-api@2.14.3|/srv/checkout-api/src/checkout.ts|firstItemPromotion",
+      "issues": [
+        {
+          "issueId": "7867363950",
+          "title": "TypeError: Cannot read properties of undefined (reading 'price')",
+          "culprit": "POST /checkout",
+          "url": "https://acme.sentry.io/issues/7867363950/",
+          "level": "error",
+          "events": 1,
+          "firstSeenAt": 1795625962000,
+          "lastSeenAt": 1795625962000
+        }
+      ],
+      "errorRateSeries": [5, 9],
+      "openedAt": 1795625962000,
+      "stage": {
+        "phase": "ready",
+        "rootCause": "Empty cart reaches firstItemPromotion",
+        "fix": {
+          "status": "retesting",
+          "proposal": {
+            "summary": "Guard empty cart → return 400",
+            "pullRequest": {
+              "number": 41,
+              "url": "https://github.com/acme/checkout-api/pull/41",
+              "branch": "oncall/inc-204-41",
+              "status": "DRAFT",
+              "headSha": "4f6c2a1e9b0d3c5a7e8f9a0b1c2d3e4f5a6b7c8d"
+            },
+            "tests": {
+              "kind": "counted",
+              "command": "npm test",
+              "passed": 18,
+              "total": 18
+            },
+            "testedOn": "1111111111111111111111111111111111111111"
+          },
+          "mergedBy": "INC-207"
+        },
+        "revert": {
+          "status": "preparing",
+          "commit": {
+            "sha": "3f2a1c9b8e7d6c5b4a39281706f5e4d3c2b1a090",
+            "subject": "Add first-item promotion"
+          }
+        }
+      }
+    },
+    {
+      "incidentId": "INC-215",
+      "service": "checkout-api",
+      "severity": "P1",
+      "repository": "acme/checkout-api",
+      "groupKey": "suspect|checkout-api|checkout-api@2.14.3|/srv/checkout-api/src/checkout.ts|firstItemPromotion",
+      "issues": [
+        {
+          "issueId": "7867363950",
+          "title": "TypeError: Cannot read properties of undefined (reading 'price')",
+          "culprit": "POST /checkout",
+          "url": "https://acme.sentry.io/issues/7867363950/",
+          "level": "error",
+          "events": 1,
+          "firstSeenAt": 1795625962000,
+          "lastSeenAt": 1795625962000
+        }
+      ],
+      "errorRateSeries": [0, 3, 18, 42],
+      "openedAt": 1795625967000,
+      "stage": {
+        "phase": "diagnosing",
+        "startedAt": 1795625963000,
+        "steps": [
+          {
+            "id": "trace",
+            "label": "Pulled stack trace",
+            "status": "done"
+          }
+        ]
+      }
+    },
+    {
+      "incidentId": "INC-216",
+      "service": "checkout-api",
+      "severity": "P1",
+      "repository": "acme/checkout-api",
+      "groupKey": "suspect|checkout-api|checkout-api@2.14.3|/srv/checkout-api/src/checkout.ts|firstItemPromotion",
+      "issues": [
+        {
+          "issueId": "7867363950",
+          "title": "TypeError: Cannot read properties of undefined (reading 'price')",
+          "culprit": "POST /checkout",
+          "url": "https://acme.sentry.io/issues/7867363950/",
+          "level": "error",
+          "events": 1,
+          "firstSeenAt": 1795625962000,
+          "lastSeenAt": 1795625962000
+        }
+      ],
+      "errorRateSeries": [],
+      "openedAt": 1795625968000,
+      "stage": {
+        "phase": "queued",
+        "queuedAt": 1795625962000
+      }
+    },
+    {
+      "incidentId": "INC-218",
+      "service": "checkout-api",
+      "severity": "P1",
+      "repository": "acme/checkout-api",
+      "groupKey": "suspect|checkout-api|checkout-api@2.14.3|/srv/checkout-api/src/checkout.ts|firstItemPromotion",
+      "issues": [
+        {
+          "issueId": "7867363950",
+          "title": "TypeError: Cannot read properties of undefined (reading 'price')",
+          "culprit": "POST /checkout",
+          "url": "https://acme.sentry.io/issues/7867363950/",
+          "level": "error",
+          "events": 1,
+          "firstSeenAt": 1795625962000,
+          "lastSeenAt": 1795625962000
+        }
+      ],
+      "errorRateSeries": [500, 0],
+      "openedAt": 1795625962000,
+      "stage": {
+        "phase": "watching",
+        "merged": {
+          "kind": "fix",
+          "proposal": {
+            "summary": "Guard empty cart → return 400",
+            "pullRequest": {
+              "number": 41,
+              "url": "https://github.com/acme/checkout-api/pull/41",
+              "branch": "oncall/inc-204-41",
+              "status": "MERGED",
+              "headSha": "4f6c2a1e9b0d3c5a7e8f9a0b1c2d3e4f5a6b7c8d"
+            },
+            "tests": {
+              "kind": "counted",
+              "command": "npm test",
+              "passed": 18,
+              "total": 18
+            },
+            "testedOn": "1111111111111111111111111111111111111111"
+          },
+          "mergeSha": "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e",
+          "mergedAt": 1795626022000
+        },
+        "watchUntil": 1795626322000,
+        "eventsSinceMerge": 0
+      }
+    }
+  ],
+  "recent": [
+    {
+      "incidentId": "INC-203",
+      "service": "checkout-api",
+      "outcome": "resolved",
+      "closedAt": 1795625961999
+    }
+  ]
+}
