@@ -261,7 +261,7 @@ One-shot side effects (Slack posts, Notion rows, closing PRs) are not work; they
 { type: "ERROR", code, message, incidentId? }
 ```
 
-`BOARD` replaces both `STANDBY` and `INCIDENT_UPDATE`. It is the whole truth: every open incident in inbox order, plus the last closed ones in `recent` (`{ incidentId, service, outcome: resolved | escalated | failed, closedAt }`, newest first, at most 10). An empty `incidents` is the standby status. The server sends it on connect, on `SYNC`, and after every change to any incident. The plugin replaces its copy each time and never merges partial updates.
+`BOARD` replaces both `STANDBY` and `INCIDENT_UPDATE`. It is the whole truth: every open incident in inbox order, plus the last closed ones in `recent` (`{ incidentId, service, stage }`, where `stage` is the closed stage the incident ended in: resolved, escalated or failed, with its merged change, reason and time; `closedAt(stage)` gives the time; newest first, at most 10). The closed card and the recent list are drawn from it, so they are right even when the lens was not watching as the incident closed. An empty `incidents` is the standby status. The server sends it on connect, on `SYNC`, and after every change to any incident. The plugin replaces its copy each time and never merges partial updates.
 
 The cost is size: a board with five incidents each holding a fix and a revert with full diffs (120 lines of 160 characters each) is roughly 200 KB. That crosses the internet to the phone, not Bluetooth to the glasses, and arrives a few times a minute at most. Deltas were rejected (section 9).
 

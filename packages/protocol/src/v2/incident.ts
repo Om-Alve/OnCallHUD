@@ -257,6 +257,48 @@ export const EscalationReasonSchema = z.enum([
 ]);
 export type EscalationReason = z.infer<typeof EscalationReasonSchema>;
 
+export const ResolvedStageSchema = z.strictObject({
+  phase: z.literal("resolved"),
+  merged: MergedChangeSchema,
+  resolvedAt: z.number(),
+});
+
+export const EscalatedStageSchema = z.strictObject({
+  phase: z.literal("escalated"),
+  reason: EscalationReasonSchema,
+  escalatedAt: z.number(),
+  by: DeviceIdentitySchema.optional(),
+  /** The change that stayed on main (kept_after_regression) or was rolled back (rolled_back). */
+  merged: MergedChangeSchema.optional(),
+  /** The rollback that was merged (rolled_back). */
+  rollback: MergedChangeSchema.optional(),
+});
+
+export const FailedStageSchema = z.strictObject({
+  phase: z.literal("failed"),
+  reason: z.string(),
+  failedAt: z.number(),
+});
+
+/** How an incident ended. `recent` carries it, so a closed card can say what happened. */
+export const ClosedStageSchema = z.discriminatedUnion("phase", [
+  ResolvedStageSchema,
+  EscalatedStageSchema,
+  FailedStageSchema,
+]);
+export type ClosedStage = z.infer<typeof ClosedStageSchema>;
+
+export function closedAt(stage: ClosedStage): number {
+  switch (stage.phase) {
+    case "resolved":
+      return stage.resolvedAt;
+    case "escalated":
+      return stage.escalatedAt;
+    case "failed":
+      return stage.failedAt;
+  }
+}
+
 export const StageSchema = z.discriminatedUnion("phase", [
   QueuedStageSchema,
   DiagnosingStageSchema,
@@ -280,26 +322,9 @@ export const StageSchema = z.discriminatedUnion("phase", [
     eventsSinceMerge: z.number().int().nonnegative(),
   }),
   RegressedStageSchema,
-  z.strictObject({
-    phase: z.literal("resolved"),
-    merged: MergedChangeSchema,
-    resolvedAt: z.number(),
-  }),
-  z.strictObject({
-    phase: z.literal("escalated"),
-    reason: EscalationReasonSchema,
-    escalatedAt: z.number(),
-    by: DeviceIdentitySchema.optional(),
-    /** The change that stayed on main (kept_after_regression) or was rolled back (rolled_back). */
-    merged: MergedChangeSchema.optional(),
-    /** The rollback that was merged (rolled_back). */
-    rollback: MergedChangeSchema.optional(),
-  }),
-  z.strictObject({
-    phase: z.literal("failed"),
-    reason: z.string(),
-    failedAt: z.number(),
-  }),
+  ResolvedStageSchema,
+  EscalatedStageSchema,
+  FailedStageSchema,
 ]);
 export type Stage = z.infer<typeof StageSchema>;
 export type Phase = Stage["phase"];

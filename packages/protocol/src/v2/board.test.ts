@@ -265,9 +265,7 @@ describe("the golden BOARD message", () => {
       services: ["checkout-api", "cart-api", "billing-worker"],
       agents: { running: 1, max: 2 },
       incidents: inbox([queuedOld, retesting, grouped, diagnosing, uncounted, watching]),
-      recent: [
-        { incidentId: "INC-203", service: "checkout-api", outcome: "resolved", closedAt: T0 - 1 },
-      ],
+      recent: [{ incidentId: "INC-203", service: "checkout-api", stage: stages.resolved }],
     };
     if (process.env.UPDATE_GOLDEN === "1") {
       writeFileSync(GOLDEN, `${JSON.stringify(board, null, 2)}\n`);

@@ -1,13 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { alertsToKeep, type PersistedState, parsePersistedState } from "./persist";
-import { alert, samples, secondIssue } from "./test-fixtures";
+import { alert, samples, secondIssue, stages } from "./test-fixtures";
 
 const state: PersistedState = {
   version: 2,
   nextIncidentNumber: 219,
   incidents: [samples.ready, samples.watching],
   alerts: [alert],
-  recent: [{ incidentId: "INC-203", service: "checkout-api", outcome: "resolved", closedAt: 1 }],
+  recent: [{ incidentId: "INC-203", service: "checkout-api", stage: stages.resolved }],
 };
 
 describe("parsePersistedState", () => {

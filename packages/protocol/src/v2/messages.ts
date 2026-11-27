@@ -1,13 +1,19 @@
 import { z } from "zod";
 import { PcmBase64Schema, VOICE_SAMPLE_RATE } from "../messages";
-import { DeviceIdentitySchema, IncidentIdSchema, IncidentSchema, ShaSchema } from "./incident";
+import {
+  ClosedStageSchema,
+  DeviceIdentitySchema,
+  IncidentIdSchema,
+  IncidentSchema,
+  ShaSchema,
+} from "./incident";
 import type { IncidentEvent } from "./transition";
 
+/** A closed incident: what the lens needs for its closed card and for the recent list. */
 export const RecentIncidentSchema = z.strictObject({
   incidentId: IncidentIdSchema,
   service: z.string(),
-  outcome: z.enum(["resolved", "escalated", "failed"]),
-  closedAt: z.number(),
+  stage: ClosedStageSchema,
 });
 export type RecentIncident = z.infer<typeof RecentIncidentSchema>;
 

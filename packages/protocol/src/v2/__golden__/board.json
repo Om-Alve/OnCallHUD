@@ -305,8 +305,32 @@
     {
       "incidentId": "INC-203",
       "service": "checkout-api",
-      "outcome": "resolved",
-      "closedAt": 1795625961999
+      "stage": {
+        "phase": "resolved",
+        "merged": {
+          "kind": "fix",
+          "proposal": {
+            "summary": "Guard empty cart → return 400",
+            "pullRequest": {
+              "number": 41,
+              "url": "https://github.com/acme/checkout-api/pull/41",
+              "branch": "oncall/inc-204-41",
+              "status": "MERGED",
+              "headSha": "4f6c2a1e9b0d3c5a7e8f9a0b1c2d3e4f5a6b7c8d"
+            },
+            "tests": {
+              "kind": "counted",
+              "command": "npm test",
+              "passed": 18,
+              "total": 18
+            },
+            "testedOn": "1111111111111111111111111111111111111111"
+          },
+          "mergeSha": "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e",
+          "mergedAt": 1795626022000
+        },
+        "resolvedAt": 1795626322000
+      }
     }
   ]
 }
