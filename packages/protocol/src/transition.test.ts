@@ -38,6 +38,7 @@ const events: { [T in IncidentEventType]: IncidentEventOf<T> } = {
     reason: "conflicts",
     at: T0 + 20_000,
   },
+  proposal_recovered: { type: "proposal_recovered", proposal: "fix", value: revisedFix },
   revise_requested: { type: "revise_requested", instruction: "Also warn to Sentry", via: "voice" },
   main_moved: { type: "main_moved", main: { sha: SHA.mainAfter, mergedBy: "INC-207" } },
   accept: { type: "accept", proposal: "fix", headSha: SHA.fixHead, at: T0 + 40_000 },
@@ -66,11 +67,27 @@ const OPEN = [
 const legal: Record<Phase, IncidentEventType[]> = {
   queued: [...OPEN, "agent_started"],
   diagnosing: [...OPEN, "progress", "diagnosed", "agent_failed"],
-  ready: [...OPEN, "proposal_ready", "proposal_failed", "revise_requested", "accept", "reject"],
+  ready: [
+    ...OPEN,
+    "proposal_ready",
+    "proposal_failed",
+    "proposal_recovered",
+    "revise_requested",
+    "accept",
+    "reject",
+  ],
   undo_window: [...OPEN, "undo", "undo_window_elapsed", "proposal_ready", "proposal_failed"],
   merging: [...OPEN, "merged", "merge_failed", "proposal_ready", "proposal_failed"],
   watching: [...OPEN, "watch_progress", "watch_passed", "errors_continued"],
-  regressed: [...OPEN, "proposal_ready", "proposal_failed", "accept", "reject", "watch_progress"],
+  regressed: [
+    ...OPEN,
+    "proposal_ready",
+    "proposal_failed",
+    "proposal_recovered",
+    "accept",
+    "reject",
+    "watch_progress",
+  ],
   resolved: [],
   escalated: [],
   failed: [],
@@ -328,6 +345,64 @@ describe("transition: main moved under a tested proposal", () => {
   it("a main move while merging goes back to ready", () => {
     const next = ok(samples.ready, events.accept, events.undo_window_elapsed, events.main_moved);
     expect(next.stage).toMatchObject({ phase: "ready", fix: { status: "retesting" } });
+  });
+});
+
+describe("transition: a pushed result recovered after a restart", () => {
+  it("puts the recorded version on a tested fix, keeping the notice unless told otherwise", () => {
+    const noticed = incident({ ...readyStage, notice: "Restarted before the merge · accept again" });
+    expect(ok(noticed, events.proposal_recovered).stage).toEqual({
+      ...readyStage,
+      fix: { status: "tested", proposal: revisedFix },
+      notice: "Restarted before the merge · accept again",
+    });
+    expect(
+      ok(noticed, { ...events.proposal_recovered, notice: "Newer tested version on PR #41" }).stage,
+    ).toMatchObject({ notice: "Newer tested version on PR #41" });
+  });
+
+  it("lands a revision that was in progress", () => {
+    const revising = ok(samples.ready, events.revise_requested);
+    expect(ok(revising, events.proposal_recovered).stage).toMatchObject({
+      fix: { status: "tested", proposal: revisedFix },
+    });
+  });
+
+  it("re-tests a recovered version tested on a main the incident has moved past", () => {
+    const moved = ok(samples.ready, events.main_moved);
+    expect(ok(moved, events.proposal_recovered).stage).toMatchObject({
+      fix: { status: "retesting", proposal: revisedFix, mergedBy: "INC-207" },
+    });
+  });
+
+  it("recovers a revert whose re-test failed, and a rollback", () => {
+    const retested = { ...revert, pullRequest: { ...revert.pullRequest, headSha: SHA.mainAfter } };
+    const failedRevert = incident({
+      ...readyStage,
+      revert: { status: "failed", commit: suspectCommit, proposal: revert, reason: "conflicts" },
+    });
+    expect(
+      ok(failedRevert, { type: "proposal_recovered", proposal: "revert", value: retested }).stage,
+    ).toMatchObject({ revert: { status: "tested", commit: suspectCommit, proposal: retested } });
+    const newer = { ...rollback, pullRequest: { ...rollback.pullRequest, headSha: SHA.mainAfter } };
+    expect(
+      ok(samples.regressed, { type: "proposal_recovered", proposal: "rollback", value: newer })
+        .stage,
+    ).toMatchObject({ rollback: { status: "tested", proposal: newer } });
+  });
+
+  it("refuses a version of another PR, and a slot that has no PR yet", () => {
+    const other = { ...revisedFix, pullRequest: { ...revisedFix.pullRequest, number: 77 } };
+    expect(
+      transition(frozen(samples.ready), { ...events.proposal_recovered, value: other }),
+    ).toMatchObject({ ok: false });
+    expect(
+      transition(frozen(samples.ready), {
+        type: "proposal_recovered",
+        proposal: "revert",
+        value: revert,
+      }),
+    ).toMatchObject({ ok: false });
   });
 });
 

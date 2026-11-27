@@ -36,6 +36,12 @@ export type IncidentEvent =
   /** A revert or rollback was prepared, a revision landed, or a re-test passed. */
   | { type: "proposal_ready"; proposal: ProposalKind; value: Proposal; at: number }
   | { type: "proposal_failed"; proposal: ProposalKind; reason: string; at: number }
+  /**
+   * The proposal's PR holds a commit the workshop recorded as tested just before it pushed it,
+   * and the server never saved the result (it stopped in between). `value` is what the slot
+   * would have held; `notice` replaces the stage's notice when given.
+   */
+  | { type: "proposal_recovered"; proposal: ProposalKind; value: Proposal; notice?: string }
   | { type: "revise_requested"; instruction: string; via: TweakSource }
   /** Main of this incident's repository moved: another incident merged, or someone pushed. */
   | { type: "main_moved"; main: MainRef }
@@ -246,6 +252,47 @@ function regressedProposalFailed(
   return null;
 }
 
+/** The slot that holds `value`'s PR, now tested at `value`; null when no slot holds that PR. */
+function recovered<S extends Slot>(
+  slot: S | undefined,
+  value: Proposal,
+  main: MainRef | undefined,
+): S | null {
+  if (slot === undefined || !("proposal" in slot) || slot.proposal === undefined) return null;
+  if (slot.proposal.pullRequest.number !== value.pullRequest.number) return null;
+  const commit = "commit" in slot ? { commit: slot.commit } : {};
+  return settle({ ...commit, status: "tested", proposal: value } as S, main);
+}
+
+function readyProposalRecovered(
+  stage: ReadyStage,
+  event: IncidentEventOf<"proposal_recovered">,
+  main: MainRef | undefined,
+): ReadyStage | null {
+  let next: ReadyStage;
+  if (event.proposal === "fix") {
+    const fix = recovered(stage.fix, event.value, main);
+    if (fix === null) return null;
+    next = { ...stage, fix };
+  } else if (event.proposal === "revert") {
+    const revert = recovered(stage.revert, event.value, main);
+    if (revert === null) return null;
+    next = { ...stage, revert };
+  } else return null;
+  return withNotice(next, event.notice ?? stage.notice);
+}
+
+function regressedProposalRecovered(
+  stage: RegressedStage,
+  event: IncidentEventOf<"proposal_recovered">,
+  main: MainRef | undefined,
+): RegressedStage | null {
+  if (event.proposal !== "rollback") return null;
+  const rollback = recovered(stage.rollback, event.value, main);
+  if (rollback === null) return null;
+  return withNotice({ ...stage, rollback }, event.notice ?? stage.notice);
+}
+
 function applyStageResult(
   incident: Incident,
   result: StageResult<ReadyStage | RegressedStage>,
@@ -453,6 +500,10 @@ const table: { [P in Phase]: Handlers<P> } = {
       ),
     proposal_failed: (incident, event) =>
       applyStageResult(incident, readyProposalFailed(incident.stage, event), event.at),
+    proposal_recovered: (incident, event) => {
+      const stage = readyProposalRecovered(incident.stage, event, incident.main);
+      return stage && withStage(incident, stage);
+    },
     revise_requested: (incident, { instruction, via }) => {
       const fix = incident.stage.fix;
       if (fix?.status !== "tested" && fix?.status !== "failed") return null;
@@ -537,6 +588,10 @@ const table: { [P in Phase]: Handlers<P> } = {
       ),
     proposal_failed: (incident, event) =>
       applyStageResult(incident, regressedProposalFailed(incident.stage, event), event.at),
+    proposal_recovered: (incident, event) => {
+      const stage = regressedProposalRecovered(incident.stage, event, incident.main);
+      return stage && withStage(incident, stage);
+    },
     accept,
     reject: (incident, { at, by }) =>
       withStage(incident, {
