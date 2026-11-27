@@ -7,7 +7,7 @@ import { loadFixtureAlert } from "../src/sentry";
 
 const config = loadConfig({
   SENTRY_WEBHOOK_SECRET: "unused",
-  HUD_TOKEN: "unused-by-live-fix-0123456789abcdef",
+  OWNER_SECRET: "unused-by-live-fix-0123456789abcdef",
   ...process.env,
 });
 if (!config.anthropic || !config.github) {

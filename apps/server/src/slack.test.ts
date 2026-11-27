@@ -154,7 +154,7 @@ describe("the slack config group", () => {
     const logged: string[] = [];
     const config = loadConfig({
       SENTRY_WEBHOOK_SECRET: "x",
-      HUD_TOKEN: "0123456789abcdef0123456789abcdef",
+      OWNER_SECRET: "0123456789abcdef0123456789abcdef",
       SLACK_BOT_TOKEN: "xoxb-test",
       SLACK_INCIDENTS_CHANNEL: "C1",
       SLACK_STATUS_CHANNEL: "C1",
@@ -171,7 +171,7 @@ describe("the slack config group", () => {
     expect(
       loadConfig({
         SENTRY_WEBHOOK_SECRET: "x",
-        HUD_TOKEN: "0123456789abcdef0123456789abcdef",
+        OWNER_SECRET: "0123456789abcdef0123456789abcdef",
         SLACK_BOT_TOKEN: "",
         SLACK_STATUS_CHANNEL: " ",
       }).slack,
@@ -195,7 +195,7 @@ describe("the slack config group", () => {
     expect(() =>
       loadConfig({
         SENTRY_WEBHOOK_SECRET: "x",
-        HUD_TOKEN: "0123456789abcdef0123456789abcdef",
+        OWNER_SECRET: "0123456789abcdef0123456789abcdef",
         ...env,
       }),
     ).toThrow(message);

@@ -1,6 +1,7 @@
 import {
   type AlertFacts,
   acceptedProposal,
+  type DeviceIdentity,
   type Incident,
   type IncidentIn,
   type Proposal,
@@ -24,6 +25,14 @@ export function testsText(tests: TestRun): string {
     ? `${tests.passed}/${tests.total} tests ✓`
     : `${tests.command} passed ✓`;
 }
+
+/** The paired glasses a decision came from, by the name the owner gave them. */
+function fromDevice(by: DeviceIdentity | undefined): string {
+  return by === undefined ? "via Even G2" : `from ${by.name}`;
+}
+
+const fromDeviceIfKnown = (by: DeviceIdentity | undefined) =>
+  by === undefined ? "" : ` from ${by.name}`;
 
 function minutes(ms: number): string {
   const value = Math.round(ms / 60_000);
@@ -84,9 +93,9 @@ export function watchingText(
   watchMs: number,
   handles: Handles,
 ): string {
-  const { kind, proposal } = incident.stage.merged;
+  const { kind, proposal, acceptedBy } = incident.stage.merged;
   const pr = proposal.pullRequest;
-  return `✅ ${handles.onCall} approved the ${KIND[kind]} for ${incident.incidentId} (PR #${pr.number}) via Even G2 — merged, watching errors for ${minutes(watchMs)}.\n${pr.url}`;
+  return `✅ ${handles.onCall} approved the ${KIND[kind]} for ${incident.incidentId} (PR #${pr.number}) ${fromDevice(acceptedBy)} — merged, watching errors for ${minutes(watchMs)}.\n${pr.url}`;
 }
 
 /** ACCEPT_MODE=ready: the accepted PR is ready for review, and a person merges it on GitHub. */
@@ -106,23 +115,23 @@ export function resolvedText(
   watchMs: number,
   handles: Handles,
 ): string {
-  const { kind, proposal } = incident.stage.merged;
+  const { kind, proposal, acceptedBy } = incident.stage.merged;
   const pr = proposal.pullRequest;
-  return `✅ ${incident.incidentId} resolved: no errors for ${minutes(watchMs)} after ${handles.onCall} merged the ${KIND[kind]} (PR #${pr.number}) via Even G2.\n${pr.url}`;
+  return `✅ ${incident.incidentId} resolved: no errors for ${minutes(watchMs)} after ${handles.onCall} merged the ${KIND[kind]} (PR #${pr.number}) ${fromDevice(acceptedBy)}.\n${pr.url}`;
 }
 
 export function escalatedText(incident: IncidentIn<"escalated">, handles: Handles): string {
   const stage = incident.stage;
   switch (stage.reason) {
     case "rejected":
-      return `❌ ${handles.onCall} rejected the AI proposals for ${incident.incidentId} — paging ${handles.backup} for manual triage.`;
+      return `❌ ${handles.onCall} rejected the AI proposals for ${incident.incidentId}${fromDeviceIfKnown(stage.by)} — paging ${handles.backup} for manual triage.`;
     case "kept_after_regression": {
       const pr = stage.merged?.proposal.pullRequest;
-      return `❌ ${handles.onCall} kept PR #${pr?.number} for ${incident.incidentId} although errors continued — paging ${handles.backup} for manual triage.${pr ? `\n${pr.url}` : ""}`;
+      return `❌ ${handles.onCall} kept PR #${pr?.number} for ${incident.incidentId}${fromDeviceIfKnown(stage.by)} although errors continued — paging ${handles.backup} for manual triage.${pr ? `\n${pr.url}` : ""}`;
     }
     case "rolled_back": {
       const pr = stage.rollback?.proposal.pullRequest;
-      return `↩️ ${handles.onCall} rolled back ${incident.incidentId} via PR #${pr?.number}; the original error is back — paging ${handles.backup} for manual triage.${pr ? `\n${pr.url}` : ""}`;
+      return `↩️ ${handles.onCall} rolled back ${incident.incidentId} via PR #${pr?.number}${fromDeviceIfKnown(stage.rollback?.acceptedBy ?? stage.by)}; the original error is back — paging ${handles.backup} for manual triage.${pr ? `\n${pr.url}` : ""}`;
     }
   }
 }
@@ -145,6 +154,13 @@ export function leftoverNote(incidentId: string): string {
 /** On a PR of an incident that closed before its PRs were all closed. */
 export function closedNote(incidentId: string): string {
   return `Closed by OnCall HUD: ${incidentId} is closed.`;
+}
+
+/** The squash commit's message: who approved the merge, from which paired glasses. */
+export function mergeNote(by: DeviceIdentity | undefined): string {
+  return by === undefined
+    ? "Approved on OnCall HUD."
+    : `Approved on OnCall HUD from ${by.name} (device ${by.deviceId}).`;
 }
 
 export function unchosenNote(incidentId: string, merged: Proposal): string {

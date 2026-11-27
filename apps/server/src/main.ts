@@ -1,5 +1,6 @@
 import { type BuiltPorts, buildPorts } from "./compose";
 import { type Config, loadConfig } from "./config";
+import { DeviceRegistry, FileDeviceStore } from "./devices";
 import type { Logger } from "./incident-service";
 import { startServer } from "./server";
 import { FileStateStore } from "./state";
@@ -9,8 +10,10 @@ const log: Logger = (message, error) =>
 
 let config: Config;
 let ports: BuiltPorts;
+let devices: DeviceRegistry;
 try {
   config = loadConfig(process.env);
+  devices = new DeviceRegistry(new FileDeviceStore(config.devicesFile), Date.now);
   ports = buildPorts(config, log);
   await ports.ready();
 } catch (error) {
@@ -20,6 +23,7 @@ try {
 
 const server = await startServer(config, {
   ports,
+  devices,
   now: Date.now,
   state: new FileStateStore(config.stateFile, log),
   setTimer: (fn, ms) => {

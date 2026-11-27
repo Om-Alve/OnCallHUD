@@ -134,7 +134,7 @@ Advance widths in px, measured by drawing each character 20 times (`src/text.ts`
 
 ### Real server (`sim:e2e`)
 
-- `apps/server` runs from source with its own `tsx` in a process group, with only `PATH`, `HOME`, `PORT`, `HUD_TOKEN`, a `STATE_FILE` in a fresh temporary directory and the scenario's own settings (`SENTRY_WEBHOOK_SECRET`, `FAKE_AGENT_STEP_MS`, the watch and agent limits) in its environment, so every adapter is fake. Before the state file was its own, the server shared the developer's `.data/state.json`: a failed run left its incident open there, and the next run would have restored it beside the new one. `tsx` starts the server as a child process: stopping only the parent leaves port 8796 held, so the rig kills the group.
+- `apps/server` runs from source with its own `tsx` in a process group, with only `PATH`, `HOME`, `PORT`, a fresh `OWNER_SECRET`, a `STATE_FILE` in a fresh temporary directory (the devices file goes beside it) and the scenario's own settings (`SENTRY_WEBHOOK_SECRET`, `FAKE_AGENT_STEP_MS`, the watch and agent limits) in its environment, so every adapter is fake. Before the state file was its own, the server shared the developer's `.data/state.json`: a failed run left its incident open there, and the next run would have restored it beside the new one. `tsx` starts the server as a child process: stopping only the parent leaves port 8796 held, so the rig kills the group.
 - The fake metrics adapter delivers the error series while the incident is still diagnosing, so the diagnosing screen already shows `peak 42/min ▲`.
 
 ## P11 findings (voice, 2026-11-25)
@@ -156,6 +156,7 @@ From `sim:restore`, `sim:build` and throwaway probes on simulator 0.9.5.
 - `bridge.setLocalStorage` answers `true`, and `getLocalStorage` reads the value back while the same simulator process runs. After the simulator process is killed and launched again on the same URL, `getLocalStorage` returns `""` for every key. Bridge storage lives only as long as the simulator process ☆.
 - The WebView's own `window.localStorage` and cookies for the page origin (`http://127.0.0.1:5183`) survive the relaunch, and they also survive from one scenario run to the next.
 - The plugin therefore writes each snapshot to both stores under `oncall-hud.snapshot` and restores the copy with the later `savedAt`. `sim:restore` prints which store it restored from; on this simulator it is always the WebView. On hardware, check whether bridge storage survives a WebView restart ☆.
+- The plugin's device token is stored the same way, under `oncall-hud.device`, with the server's origin. A `localStorage` value set less than about a second before the simulator is killed can be missing after the relaunch: with the relaunch right after pairing, the plugin came back without its token in 3 of 12 scenario runs (2026-11-27), and with a 2 s wait it kept it every time. The rig waits 2 s. Whether a phone loses a value the same way is not known ☆.
 - Because WebView storage outlives a run, every scenario now starts from the snapshot the previous run left behind, marked `Saved HH:MM` until the hub's first snapshot replaces it a few hundred milliseconds later. The scenarios wait for the hub's snapshot, so this does not change their results.
 
 ### What a restored snapshot may do

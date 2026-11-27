@@ -510,6 +510,8 @@ export class FakeTranscriber implements Transcriber {
 
 export class FakeSourceControl implements SourceControl {
   readonly mergeCalls: PullRequest[] = [];
+  /** The commit message each merge call asked for. */
+  readonly mergeNotes: string[] = [];
   /** Every PR a discard closed, with its note. */
   readonly closeCalls: { pullRequest: Pick<PullRequest, "number">; note: string }[] = [];
   readonly discarded: string[] = [];
@@ -551,8 +553,9 @@ export class FakeSourceControl implements SourceControl {
     return { headSha: pull.head, open: pull.state === "open" };
   }
 
-  async mergePullRequest(pullRequest: PullRequest): Promise<MergeResult> {
+  async mergePullRequest(pullRequest: PullRequest, note: string): Promise<MergeResult> {
     this.mergeCalls.push(pullRequest);
+    this.mergeNotes.push(note);
     const pull = this.pull(pullRequest.number);
     if (pull.state === "merged" && pull.mergeSha) {
       return { status: "MERGED", mergeSha: pull.mergeSha };

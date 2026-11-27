@@ -191,7 +191,7 @@ export class GitHubSourceControl implements SourceControl {
     return pull.merged ? (pull.merge_commit_sha ?? undefined) : undefined;
   }
 
-  async mergePullRequest(pullRequest: PullRequest): Promise<MergeResult> {
+  async mergePullRequest(pullRequest: PullRequest, note: string): Promise<MergeResult> {
     const pull = await this.getPull(pullRequest.number);
     if (pull.merged) {
       return {
@@ -215,7 +215,7 @@ export class GitHubSourceControl implements SourceControl {
       answer = await this.request(
         "PUT",
         `/repos/${this.repo}/pulls/${pull.number}/merge`,
-        { merge_method: "squash", sha: pullRequest.headSha },
+        { merge_method: "squash", sha: pullRequest.headSha, commit_message: note },
         `merge PR #${pull.number}`,
       );
     } catch (error) {

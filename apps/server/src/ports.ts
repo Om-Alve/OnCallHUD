@@ -23,8 +23,8 @@ export interface SourceControl {
   /** The merge commit when the PR is already merged, else undefined. */
   mergedSha(pullRequest: Pick<PullRequest, "number">): Promise<string | undefined>;
   /** Merges the PR only while its head is still `pullRequest.headSha`; otherwise throws
-   * HeadMovedError and leaves it unmerged. */
-  mergePullRequest(pullRequest: PullRequest): Promise<MergeResult>;
+   * HeadMovedError and leaves it unmerged. `note` is the merge commit's message. */
+  mergePullRequest(pullRequest: PullRequest, note: string): Promise<MergeResult>;
   /** The commit the PR's branch points at now, and whether the PR is still open. */
   pullRequestHead(
     pullRequest: Pick<PullRequest, "number">,

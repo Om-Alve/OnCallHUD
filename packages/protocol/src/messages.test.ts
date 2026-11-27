@@ -85,10 +85,10 @@ describe("parseClientMessage", () => {
       incidentId: "INC-204",
       proposal: "rollback",
       headSha: SHA.rollbackHead,
-      device: { deviceId: "g2-7f3a" },
+      device: { deviceId: "g2-7f3a", name: "Rahul's G2" },
     },
     { type: "UNDO_ACCEPT", incidentId: "INC-204" },
-    { type: "REJECT", incidentId: "INC-204", device: { deviceId: "g2-7f3a" } },
+    { type: "REJECT", incidentId: "INC-204", device: { deviceId: "g2-7f3a", name: "Rahul's G2" } },
     { type: "TWEAK_TEXT", incidentId: "INC-204", instruction: "Also warn to Sentry" },
     { type: "VOICE_TWEAK", incidentId: "INC-204", sampleRate: 16000, pcmBase64: "AAAAAA==" },
     { type: "RUNBOOK_STEP_CHECK", incidentId: "INC-204", stepIndex: 1, checked: true },
@@ -103,7 +103,7 @@ describe("parseClientMessage", () => {
     [{ type: "ACCEPT", incidentId: "INC-204", proposal: "fix" }],
     [{ type: "ACCEPT", incidentId: "INC-204", proposal: "fix", headSha: "4f6c2a1" }],
     [{ type: "ACCEPT", incidentId: "INC-204", proposal: "hotfix", headSha: SHA.fixHead }],
-    [{ type: "REJECT", incidentId: "INC-204", device: { deviceId: "" } }],
+    [{ type: "REJECT", incidentId: "INC-204", device: { deviceId: "", name: "Rahul's G2" } }],
     [{ type: "ACCEPT_FIX", incidentId: "INC-204" }],
   ])("rejects %o", (message) => {
     expect(parseClientMessage(message)).toMatchObject({ ok: false });
@@ -146,7 +146,7 @@ describe("parseClientMessage", () => {
 });
 
 describe("commandEvent", () => {
-  const by = { deviceId: "g2-7f3a" };
+  const by = { deviceId: "g2-7f3a", name: "Rahul's G2" };
 
   it("turns an accept into the accept event with the proposal, head and device", () => {
     expect(

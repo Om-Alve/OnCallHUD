@@ -42,6 +42,7 @@ import {
   failedText,
   type Handles,
   leftoverNote,
+  mergeNote,
   readyText,
   regressedText,
   rejectionNote,
@@ -1108,7 +1109,8 @@ export class IncidentService {
           });
           return;
         }
-        mergeSha = (await sourceControl.mergePullRequest(pullRequest)).mergeSha;
+        mergeSha = (await sourceControl.mergePullRequest(pullRequest, mergeNote(stage.by)))
+          .mergeSha;
         if (mergeSha === undefined) {
           this.options.log(
             `PR #${pullRequest.number} of ${id} is ready for review; waiting for a merge on GitHub`,

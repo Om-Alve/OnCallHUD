@@ -14,6 +14,7 @@
     "sim:e2e": "node --import ./sim/register.ts sim/e2e.ts && node --import ./sim/register.ts sim/e2e-board.ts",
     "sim:restore": "node --import ./sim/register.ts sim/restore.ts",
     "sim:build": "node --import ./sim/register.ts sim/build.ts",
+    "sim:pair": "node --import ./sim/register.ts sim/pair.ts",
     "sim:live": "node --import ./sim/register.ts sim/live.ts",
     "sim:film-lens": "node --import ./sim/register.ts sim/film-lens.ts",
     "sim:e2e-board": "node --import ./sim/register.ts sim/e2e-board.ts"

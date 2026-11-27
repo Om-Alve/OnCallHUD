@@ -1,9 +1,17 @@
+import { randomBytes, randomInt } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import {
   type BoardMessage,
   base64DecodedLength,
   type ClientMessage,
+  type DeviceIdentity,
   HUD_SUBPROTOCOL,
+  PAIR_CLAIM_PATH,
+  PAIR_START_PATH,
+  PAIRING_CODE_ALPHABET,
+  PAIRING_CODE_LENGTH,
+  type PairClaimAnswer,
+  type PairStartAnswer,
   parseClientMessage,
   type ServerMessage,
   tokenFromAuthorization,
@@ -18,8 +26,10 @@ export type ExtraRoute = (req: IncomingMessage, res: ServerResponse) => boolean;
 
 /**
  * Stands in for apps/server on the wire: /ws/hud sends the current BOARD on connect and on SYNC,
- * and GET /api/incidents/active returns it, the same way the real server answers. Like the server,
- * it refuses both without the HUD token, so a scenario that gets this far proves the plugin sent it.
+ * and GET /api/incidents/active returns it, the same way the real server answers. It pairs devices
+ * like the server (/pair/start, /pair/claim), except that the rig approves a code through
+ * `approve` instead of the owner's routes, and like the server it refuses /ws/hud and /api without
+ * a token it issued, so a scenario that gets this far proves the plugin presented one.
  */
 export interface Received {
   /** Date.now() when the frame arrived. */
@@ -32,22 +42,46 @@ export class ScriptedHub {
   readonly received: ClientMessage[] = [];
   readonly log: Received[] = [];
   readonly rejected: string[] = [];
-  /** Requests refused for a missing or wrong HUD token, as "METHOD path". */
+  /** Requests refused for a missing or unknown device token, as "METHOD path". */
   readonly refused: string[] = [];
-  /** Sockets and /api requests that presented the token. */
+  /** Sockets and /api requests (other than GET /api/device) that presented a token it issued. */
   readonly authorized = { sockets: 0, api: 0 };
   private snapshot: Snapshot;
   private readonly extraRoute: ExtraRoute | undefined;
   private server: Server | null = null;
   private wss: WebSocketServer | null = null;
+  /** By pairing id. */
+  private readonly pairings = new Map<string, { code: string; name: string | null }>();
+  private readonly devices = new Map<string, DeviceIdentity>();
 
-  private readonly token: string;
-
-  constructor(port: number, snapshot: Snapshot, token: string, extraRoute?: ExtraRoute) {
+  constructor(port: number, snapshot: Snapshot, extraRoute?: ExtraRoute) {
     this.port = port;
-    this.token = token;
     this.snapshot = snapshot;
     this.extraRoute = extraRoute;
+  }
+
+  /** The codes waiting for approval, as the lens shows them. */
+  pendingCodes(): string[] {
+    return [...this.pairings.values()].filter((p) => p.name === null).map((p) => p.code);
+  }
+
+  /** The owner's approval, which the real server takes on /owner/api/pairings/approve. */
+  approve(code: string, name: string): void {
+    const pairing = [...this.pairings.values()].find((p) => p.code === code && p.name === null);
+    if (pairing === undefined) throw new Error(`no pairing waits with code ${code}`);
+    pairing.name = name;
+  }
+
+  /** A token for the rig's own requests. */
+  issue(name: string): string {
+    return this.mint(name).token;
+  }
+
+  private mint(name: string): { token: string; device: DeviceIdentity } {
+    const token = randomBytes(32).toString("base64url");
+    const device = { deviceId: `dev_${randomBytes(6).toString("hex")}`, name };
+    this.devices.set(token, device);
+    return { token, device };
   }
 
   get running(): boolean {
@@ -84,7 +118,8 @@ export class ScriptedHub {
         socket.destroy();
         return;
       }
-      if (tokenFromProtocols(req.headers["sec-websocket-protocol"]) !== this.token) {
+      const token = tokenFromProtocols(req.headers["sec-websocket-protocol"]);
+      if (token === undefined || !this.devices.has(token)) {
         this.refused.push("GET /ws/hud");
         socket.end("HTTP/1.1 401 Unauthorized\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
         return;
@@ -134,6 +169,31 @@ export class ScriptedHub {
     });
   }
 
+  private async pair(path: string, req: IncomingMessage, res: ServerResponse): Promise<void> {
+    res.setHeader("content-type", "application/json");
+    if (path === PAIR_START_PATH) {
+      const pairingId = randomBytes(32).toString("base64url");
+      const code = newCode();
+      this.pairings.set(pairingId, { code, name: null });
+      const answer: PairStartAnswer = { pairingId, code, expiresInMs: 600_000, pollMs: 1000 };
+      res.statusCode = 201;
+      res.end(JSON.stringify(answer));
+      return;
+    }
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    const { pairingId } = JSON.parse(body || "{}") as { pairingId?: string };
+    const pairing = pairingId === undefined ? undefined : this.pairings.get(pairingId);
+    let answer: PairClaimAnswer;
+    if (pairing === undefined || pairingId === undefined) answer = { status: "expired" };
+    else if (pairing.name === null) answer = { status: "pending", expiresInMs: 600_000 };
+    else {
+      this.pairings.delete(pairingId);
+      answer = { status: "approved", ...this.mint(pairing.name) };
+    }
+    res.end(JSON.stringify(answer));
+  }
+
   private send(ws: WebSocket, message: ServerMessage): void {
     if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(message));
   }
@@ -141,21 +201,39 @@ export class ScriptedHub {
   private handle(req: IncomingMessage, res: ServerResponse): void {
     res.setHeader("access-control-allow-origin", "*");
     const path = new URL(req.url ?? "/", "http://hub").pathname;
-    if (req.method === "OPTIONS" && path.startsWith("/api/")) {
-      res.setHeader("access-control-allow-methods", "GET,POST");
-      res.setHeader("access-control-allow-headers", "Authorization");
+    if (req.method === "OPTIONS" && (path.startsWith("/api/") || path.startsWith("/pair/"))) {
+      res.setHeader("access-control-allow-methods", path.startsWith("/api/") ? "GET,POST" : "POST");
+      res.setHeader(
+        "access-control-allow-headers",
+        path.startsWith("/api/") ? "Authorization" : "Content-Type",
+      );
       res.statusCode = 204;
       res.end();
       return;
     }
+    if (req.method === "POST" && (path === PAIR_START_PATH || path === PAIR_CLAIM_PATH)) {
+      void this.pair(path, req, res);
+      return;
+    }
+    let device: DeviceIdentity | undefined;
     if (path.startsWith("/api/")) {
-      if (tokenFromAuthorization(req.headers.authorization) !== this.token) {
+      const token = tokenFromAuthorization(req.headers.authorization);
+      device = token === undefined ? undefined : this.devices.get(token);
+      if (device === undefined) {
         this.refused.push(`${req.method} ${path}`);
         res.statusCode = 401;
-        res.end("missing or wrong HUD token");
+        res.setHeader("content-type", "application/json");
+        res.end(
+          JSON.stringify({ error: token === undefined ? "missing_token" : "unknown_device" }),
+        );
         return;
       }
-      this.authorized.api += 1;
+      if (path !== "/api/device") this.authorized.api += 1;
+    }
+    if (req.method === "GET" && path === "/api/device") {
+      res.setHeader("content-type", "application/json");
+      res.end(JSON.stringify({ device }));
+      return;
     }
     if (req.method === "GET" && path === "/api/incidents/active") {
       res.setHeader("content-type", "application/json");
@@ -166,6 +244,15 @@ export class ScriptedHub {
     res.statusCode = 404;
     res.end("not found");
   }
+}
+
+/** A code in the server's alphabet; the hub keeps no expiry, since a scenario approves at once. */
+function newCode(): string {
+  let code = "";
+  for (let i = 0; i < PAIRING_CODE_LENGTH; i++) {
+    code += PAIRING_CODE_ALPHABET[randomInt(PAIRING_CODE_ALPHABET.length)];
+  }
+  return code;
 }
 
 /** Milliseconds of 16 kHz 16-bit mono audio in a VOICE_TWEAK. */

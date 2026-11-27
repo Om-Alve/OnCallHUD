@@ -25,7 +25,8 @@ export class Backoff {
 
 export interface SocketHandlers {
   open(): void;
-  close(): void;
+  /** `code` is the WebSocket close code; a refused upgrade gives 1006, like a lost network. */
+  close(code?: number): void;
   message(data: unknown): void;
 }
 
@@ -38,7 +39,7 @@ export interface SocketLike {
 function browserSocket(url: string, handlers: SocketHandlers, protocols: string[]): SocketLike {
   const ws = new WebSocket(url, protocols);
   ws.onopen = () => handlers.open();
-  ws.onclose = () => handlers.close();
+  ws.onclose = (event) => handlers.close(event.code);
   ws.onmessage = (event) => handlers.message(event.data);
   return {
     isOpen: () => ws.readyState === WebSocket.OPEN,
@@ -53,6 +54,9 @@ export interface HudSocketOptions {
   protocols?: string[];
   onEvent: (event: SocketEvent) => void;
   onWarning?: (message: string) => void;
+  /** Told of every close this client did not ask for, after the reconnect is scheduled; calling
+   * close() from here stops it. */
+  onClose?: (code: number | undefined) => void;
   createSocket?: (url: string, handlers: SocketHandlers, protocols: string[]) => SocketLike;
   schedule?: (fn: () => void, ms: number) => unknown;
   cancel?: (handle: unknown) => void;
@@ -110,12 +114,13 @@ export class HudSocket {
           this.options.onEvent({ type: "socket_opened" });
         },
         message: (data) => this.receive(data),
-        close: () => {
+        close: (code) => {
           // A socket this client already let go of (close(), or replaced) reports nothing.
           if (this.socket !== socket) return;
           this.socket = null;
           this.options.onEvent({ type: "socket_closed" });
           if (!this.stopped) this.timer = this.schedule(() => this.connect(), this.backoff.next());
+          this.options.onClose?.(code);
         },
       },
       this.options.protocols ?? [],

@@ -850,7 +850,8 @@ describe("a restart", () => {
         ? proposal.before.fix.proposal.pullRequest
         : undefined;
     if (!pullRequest) throw new Error("no accepted fix");
-    if (alreadyMerged) await first.ports.sourceControl.mergePullRequest(pullRequest);
+    if (alreadyMerged)
+      await first.ports.sourceControl.mergePullRequest(pullRequest, "Approved on OnCall HUD.");
 
     const second = await restart(first);
     await flush();
