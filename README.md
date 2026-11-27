@@ -5,13 +5,14 @@ OnCall HUD turns a production crash into a reviewed fix that an on-call engineer
 From crash to merged PR:
 
 1. A request crashes `checkout-api`, and the Sentry SDK in that app reports the error.
-2. The OnCall HUD server sees the new or regressed issue by polling Sentry's issue list once a second, and opens an incident. Sentry's issue alert also calls `POST /webhooks/sentry`, about 15 s later; the server checks its signature, and an alert for an issue whose incident is open counts one more event on it. A new issue thrown in the same function of the same release joins the open incident instead of opening another; at most `MAX_AGENTS` agents (default 2) diagnose at once, and further incidents wait for one.
-3. The server posts a triage message in a Slack thread, adds a row to the Notion incident log and looks for a matching Notion runbook.
-4. The Claude agent reads the stack trace and the repository, edits the code, adds a test, runs the suite and pushes a branch. The server opens a Draft PR.
-5. The glasses show the cockpit: a sparkline of errors per minute from the Sentry stats API, a one-line cause, a one-line fix and the test count.
+2. The OnCall HUD server learns of it by polling Sentry's issue list once a second, and again from Sentry's issue alert at `POST /webhooks/sentry` about 15 s later, whose signature it checks. Both go through one intake: an alert for an issue an open incident already covers counts one more event on it; a new issue thrown in the same function of the same release joins that incident; anything else opens a new incident.
+3. The server posts a triage message in a Slack thread, adds a row to the Notion incident log and looks for a matching Notion runbook. At most `MAX_AGENTS` agents (default 2) diagnose at once; a further incident waits in the queue, most urgent first.
+4. The Claude agent reads the stack trace and the repository, edits the code, adds a test, runs the suite and pushes a branch, and the server opens a Draft PR. If the agent names the commit that introduced the bug, the server also reverts that commit on a branch of its own, runs the suite and opens a second Draft PR, with no model.
+5. The glasses show the incident's card, the cockpit: a sparkline of errors per minute from the Sentry stats API, a one-line cause, and the fix and the revert with their test results. With more than one incident open, a double tap leads to the inbox, which lists them by what needs the engineer first; a new alert only changes a count on the card being read.
 6. Optionally, the engineer holds the ring and speaks a change. Deepgram transcribes it, the agent revises the same PR and reruns the tests, and the card updates.
-7. The engineer opens the accept screen and holds for 2 seconds. A 3-second undo window follows. A double tap on the accept screen first opens the PR screen: the changed files and the diff, six lines at a time.
-8. The server checks that `main` has not moved past the commit the tests ran on, marks the PR ready for review and squash-merges it, and posts to Slack. It then watches the incident's errors for `WATCH_MS` (default 5 minutes, the first minute not counted); if none come it resolves the incident and writes a Notion post-mortem, and if errors continue it offers a rollback of the merge.
+7. The engineer picks the fix or the revert, opens the accept screen and holds for 2 seconds. A 3-second undo window follows. A double tap on the accept screen first opens the PR screen: the changed files and the diff, six lines at a time.
+8. Merges on a repository run one at a time. The server checks that `main` has not moved past the commit the tests ran on, marks the PR ready for review, squash-merges it, closes the other proposal's PR and posts to Slack. Every other open incident whose proposals were tested on the old `main` re-tests them before they can be accepted.
+9. The server then watches the incident's errors for `WATCH_MS` (default 5 minutes, the first `WATCH_GRACE_MS`, default 1 minute, not counted). If none come it resolves the incident and writes a Notion post-mortem. If errors continue it offers a rollback of the merge, with the same hold; a rollback, or keeping the merge, hands the incident to the backup on-call.
 
 ## What is real
 
@@ -21,12 +22,14 @@ These services are called for real when their credentials are set. Each one has 
 | --- | --- | --- |
 | Sentry | Polls the project's unresolved issues and reads the latest event of a new or regressed one, receives the issue alert webhook (HMAC-checked), reads errors per minute from `events-stats`, resolves open issues on `demo:reset` | `apps/server/src/sentry.ts`, `sentry-api.ts`, `sentry-poller.ts` |
 | Claude | Runs the remediation agent through the Anthropic Messages API (`messages.create` with tools) | `apps/server/src/fixer/` |
-| GitHub | Pushes the fix branch, opens a Draft PR, marks it ready and squash-merges it, or closes it with a note. Authenticates as a GitHub App installation with one-hour tokens, or with a personal token | `apps/server/src/github.ts` |
+| GitHub | Pushes the fix, revert and rollback branches and opens a Draft PR for each, merges `main` into a PR branch to re-test it, marks a PR ready and squash-merges it, or closes it with a note. Authenticates as a GitHub App installation with one-hour tokens, or with a personal token | `apps/server/src/github.ts` |
 | Notion | Searches runbooks, writes the incident log row, marks it as needing a human, writes the post-mortem page | `apps/server/src/notion/` |
-| Slack | Posts the triage message, then threads the ready, tweaked, resolved and escalated messages under it. With one channel for incidents and status, each update is a plain reply in that thread; with two channels, the status updates are also posted at the top of the status channel | `apps/server/src/slack.ts` |
+| Slack | Posts the triage message, then threads the ready, tweaked, merged-and-watching, errors-back, resolved and escalated messages under it. With one channel for incidents and status, each update is a plain reply in that thread; with two channels, the status updates are also posted at the top of the status channel | `apps/server/src/slack.ts` |
 | Deepgram | Transcribes the voice tweak (pre-recorded API, model `nova-3` unless `DEEPGRAM_MODEL` says otherwise) | `apps/server/src/deepgram.ts` |
 
 The glasses side runs on the Even Hub simulator 0.9.5, not on G2 hardware. Every screen, gesture and timing in this repository comes from the simulator. There is no Telegram or Discord adapter.
+
+The board (several incidents, the revert beside the fix, re-tests after a merge, the watch and the rollback) has run end to end only with fake adapters: in `pnpm check` and in `sim:e2e`. Every live run against the real services, including all of [Measured numbers](#measured-numbers), was on the single-incident server it replaced. No live run has used the board yet.
 
 ## Safety model
 
@@ -72,12 +75,12 @@ This is what the code enforces, with the file that enforces it.
 - What it cannot change: the five tools, the stripped environment, the path rules above, the other `submit` rules, the agent's turn limit and time budget, the Draft PR, the hold and the undo window. No field can unprotect a file or give the agent a tool.
 - The commands it names run unsandboxed as the server's user, like the test run. Whoever can push to `main` of the repository can therefore run any program on the server host the next time an alert fires. Point the server only at a repository whose `main` you trust as much as the server's own code.
 - How `report` counts: `tap` reads the `# tests` and `# pass` lines node:test prints; `unittest` reads Python's `Ran N tests` line and the `OK` or `FAILED (...)` line after it, counting errors as failures; `go-test` counts each `--- PASS`, `--- FAIL` and `--- SKIP` line of `go test -v`, subtests included; `vitest` reads its final `Tests` line. A skipped test counts as not passed, so a suite with skips cannot be submitted, as with node:test. Output a parser cannot count fails the run. These four were checked against the real runners on this machine (Python 3.15, Go 1.27, vitest 5.1); jest and pytest were not, so use `exit-code` for them.
-- `exit-code` is the fallback for a runner the server cannot count: the run passes when the command exits 0. The server then cannot know whether the suite grew, so a diagnosis must instead change or add a test file, and a revision is not checked for removed tests. The PR body says the run gave no count, and the cockpit shows `Tests 0/0 ×` because the incident carries only numbers.
+- `exit-code` is the fallback for a runner the server cannot count: the run passes when the command exits 0. The server then cannot know whether the suite grew, so a diagnosis must instead change or add a test file, and a revision is not checked for removed tests. The PR body says the run gave no count; the cockpit shows `Tests passed √` (or `passed √` beside a revert) instead of a count, and the accept screen names the command.
 - Files the test run writes into the checkout and the repository does not ignore, such as `__pycache__/` without a `.gitignore` entry, count as changed files and are committed with the fix.
 
 ## Measured numbers
 
-The live numbers come from runs against real Sentry, Claude, GitHub, Slack, Notion and Deepgram on 2026-11-25 and 2026-11-26. Each row names the runs it came from:
+The live numbers come from runs against real Sentry, Claude, GitHub, Slack, Notion and Deepgram on 2026-11-25, 2026-11-26 and the morning of 2026-11-27. All of them were measured on the single-incident server, before the board replaced it: one incident at a time, a fix with no revert beside it, and an incident resolved at the merge with no watch afterwards. None has been measured again on the board. The agent run, Sentry's delays, the voice tweak and the hold do not depend on the board and should carry over; the rows that end at "resolved" do not, because on the board resolved comes after the watch, five minutes after the merge by default. Each row names the runs it came from:
 
 - **Final series**: `pnpm sim:live` run from `main` on 2026-11-26, three accept runs and one `--reject` run, driven on the simulator lens. The voice audio in these runs was speech synthesized on the Mac with `say`, not a person at a microphone. Read from the console; not in this repository.
 - **run1.log**: one run on 2026-11-25 whose log is kept outside version control (`artifacts/live/run1.log`, git-ignored).
@@ -95,7 +98,7 @@ The live numbers come from runs against real Sentry, Claude, GitHub, Slack, Noti
 | Crash to Sentry alert at the webhook | 24.2 s | run1.log |
 | Alert to Draft PR on the lens (agent run) | 11.7 s | run1.log |
 | Crash to cockpit card | 35.9 s | run1.log |
-| Undo window | 3.0 s (`undo_window` at 69.8 s, `executing` at 72.8 s) | run1.log |
+| Undo window | 3.0 s (`undo_window` at 69.8 s, `executing`, the old name of `merging`, at 72.8 s) | run1.log |
 | Crash to Sentry alert at the webhook | about 16 to 25 s, median about 19 s | Earlier console runs |
 | Alert to Draft PR on the lens (agent run) | about 11 to 13 s | Earlier console runs |
 | Crash to cockpit card | about 30 s | Earlier console runs |
@@ -104,7 +107,7 @@ The live numbers come from runs against real Sentry, Claude, GitHub, Slack, Noti
 | Undo bar to the resolved screen: the 3 s undo window, then the merge, Slack and Notion | 7.9 s | One earlier `sim:live` run |
 | Voice tweak, ring release to the updated card, real model | about 12 s | Earlier console runs |
 | Deepgram transcription of one spoken sentence | about 1.5 s | `stt:smoke` |
-| Accept hold, press to `ACCEPT_FIX` at the hub | 2005 to 2009 ms | Simulator, `sim:restore` (`docs/even-hub-notes.md`) |
+| Accept hold, press to `ACCEPT_FIX` (now `ACCEPT`) at the hub | 2005 to 2009 ms | Simulator, `sim:restore` (`docs/even-hub-notes.md`) |
 
 The spec hoped for about 15 s from crash to cockpit; most of the gap is Sentry's alert. The server now polls Sentry's issue list once a second, which opens the incident 6.4 to 7.7 s after the crash instead of 16.7 to 25.6 s; crash to cockpit on the lens has not been measured again with polling on. Sentry's rate limit, read from the `X-Sentry-Rate-Limit-*` headers of real calls on 2026-11-27, is per endpoint in a window of 1 second (the reset header moves on each second): 20 requests on the organization issue list the poller uses, 15 on an issue's latest event, 5 on the project issue list, with at most 25 concurrent; one list call takes about 0.5 s. One poll a second uses a twentieth of the list's limit, and the poller backs off, doubling up to 30 s, on 429 and on any other failure.
 
@@ -112,7 +115,7 @@ Not yet measured: any of these on G2 hardware, Bluetooth latency between phone a
 
 ## How it differs from spec.md
 
-- The server sends one `BOARD` message carrying every open incident in inbox order and the latest closed ones, plus `ERROR`, instead of separate `AGENT_PROGRESS`, `INCIDENT_READY` and `INCIDENT_RESOLVED` messages (`packages/protocol/src/v2/messages.ts`).
+- The server sends one `BOARD` message carrying every open incident in inbox order and the latest closed ones, plus `ERROR`, instead of separate `AGENT_PROGRESS`, `INCIDENT_READY` and `INCIDENT_RESOLVED` messages (`packages/protocol/src/messages.ts`).
 - The plugin draws the sparkline from the error series with `renderSparkline`; the server sends numbers, not an image.
 - The sparkline is 280x128, not 288x144, so it fits beside the right-hand panel (`apps/plugin/src/screens/cockpit.ts`).
 - The cockpit shows the cause line without a `CAUSE:` label.
@@ -126,8 +129,8 @@ Not yet measured: any of these on G2 hardware, Bluetooth latency between phone a
 
 | Path | Holds |
 | --- | --- |
-| `packages/protocol` | Incident types, the `transition` state machine, the WebSocket message schemas (zod), glass text limits and the sparkline renderer. No I/O. |
-| `apps/server` | Hono HTTP server, the `/ws/hud` WebSocket hub, the incident service, ports with fake and real adapters, and the Claude remediation agent. |
+| `packages/protocol` | Incident types, the per-incident `transition` state machine, `acceptable`, the board's functions (inbox order, agent limit, the work each incident needs, restart policy), grouping, the WebSocket message schemas (zod), the state file's schema, glass text limits and the sparkline renderer. No I/O. One import path, `@oncall-hud/protocol`. |
+| `apps/server` | Hono HTTP server, the `/ws/hud` WebSocket hub, the incident service (the board), ports with fake and real adapters, and the workshop: the Claude agent and the mechanical revert, rollback and re-test (`src/fixer/`). |
 | `apps/plugin` | The Even Hub plugin: Vite and TypeScript, a pure reducer from events to state, and screens as pure functions from state to SDK containers. |
 | `demo/checkout-api` | The crash target, an Express app with a test suite and the Sentry SDK. It is pushed to its own GitHub repository. |
 
@@ -147,6 +150,8 @@ watching -> regressed                  (errors continued; a rollback is prepared
 regressed -> undo_window -> merging -> escalated   (the rollback was accepted and merged)
 regressed -> escalated                 (the engineer kept the merge)
 ```
+
+The incident service holds every open incident. After each transition it compares the work `pendingWork` lists (diagnose, revise, prepare a revert or rollback, re-test, the undo timer, the merge, the watch) with what is running, starts what appeared and cancels what went away; at boot it does the same from the state file, so a restart is the same code path as a transition. After every change it writes the state file and sends every plugin one `BOARD` with all open incidents in inbox order and the ten latest closed ones. The plugin keeps only what the wearer is doing (the card in focus, the inbox cursor, which incidents it has seen) and draws everything else from the last `BOARD`.
 
 Ports and adapters. Config picks the real adapter when all of its credentials are set, otherwise the fake (`apps/server/src/compose.ts`).
 
@@ -169,7 +174,8 @@ Ports in use:
 | 8781 | The demo app (`DEMO_APP_PORT`) |
 | 9911 | Simulator automation API in the scenario scripts |
 | 8795 | The scripted hub in `sim:standby`, `sim:screens`, `sim:restore` and `sim:build` |
-| 8796 | The real server with fake adapters in `sim:e2e` |
+| 8796 | The real server with fake adapters in `sim:e2e`'s single-incident run |
+| 8798 | The real server with fake adapters in `sim:e2e`'s board run (`sim:e2e-board`) |
 | 8790 | The demo control panel (`DEMO_CONTROL_PORT`) |
 | 5193 | The plugin's Vite server when the control panel starts it (`DEMO_PLUGIN_PORT`) |
 | 8797 | The local page of `github:app-setup` while it runs (`--port`) |
@@ -180,8 +186,11 @@ Prerequisites: Node 22 or later, pnpm 11.24.0, git and npm. The live demo also n
 
 ```
 pnpm install
+(cd demo/checkout-api && npm ci)   # the demo app's dependencies; needs the network
 cp .env.example .env
 ```
+
+Without the demo app's dependencies, `pnpm check` skips the demo stack test (`apps/server/src/demo-stack.test.ts`), because installing them needs the network and the check must not. Vitest prints it as skipped and the file warns `SKIPPED demo stack`; check the count before trusting a pass.
 
 `.env.example` describes every variable. The groups are all-or-nothing:
 
@@ -200,7 +209,6 @@ One-time setup for the live services:
 pnpm --filter @oncall-hud/server notion:setup    # creates the Runbooks and Incident Log databases
 pnpm --filter @oncall-hud/server sentry:setup    # creates the integration and alert, writes ids to .env
 pnpm --filter @oncall-hud/server github:app-setup  # creates the GitHub App, waits for you to install it
-(cd demo/checkout-api && npm ci)                 # dependencies for pnpm demo:app
 pnpm demo:reset                                  # pushes the buggy 2.14.3 history to GITHUB_REPO
 ```
 
@@ -227,7 +235,7 @@ The flow has been tested only against a fake GitHub (`apps/server/src/github-app
 
 ### Fake mode, no credentials
 
-With only `SENTRY_WEBHOOK_SECRET` and `HUD_TOKEN` set, every adapter is its fake: a scripted agent, an in-memory PR, a fake transcriber that always hears one sentence.
+With only `SENTRY_WEBHOOK_SECRET` and `HUD_TOKEN` set, every adapter is its fake: a scripted agent, an in-memory repository with its PRs, a fake transcriber that always hears one sentence. The fake agent finds the same empty-cart bug for every crash, writes the same fix and blames the same commit, so every fake incident offers a fix and a revert with the same text. `FAKE_AGENT_STEP_MS` sets how long each step takes, `FAKE_RETEST_MS` a re-test. The fake repository lives in memory: after a server restart its `main` and its PR numbers start over, so every restored proposal re-tests "on the new main" and new PRs can reuse numbers the restored ones hold.
 
 ```
 pnpm check                    # typecheck, lint, unit and integration tests; no network
@@ -244,8 +252,8 @@ The simulator scenarios start their own processes and need no credentials, excep
 | Script | Checks |
 | --- | --- |
 | `sim:standby` | Standby from an empty `BOARD`, `SYNC` on tap, offline and reconnect, a hydrate over HTTP with the token when the system panel opens, exit on double tap |
-| `sim:screens` | Every screen against a scripted hub that speaks v2: a second alert arriving mid-hold changes only the title count and the hold still sends one `ACCEPT`; the cockpit with a fix and a revert, accepting the revert; the undo bar; a re-testing fix refused with the protocol's reason, and a re-test mid-hold closing the confirm; the inbox with two and with seven incidents, switching cards, the queued card; watching, regressed, the rollback accepted with the same hold, the keep confirm; the resolved, escalated, rolled-back and failed cards; reject of both PRs, the runbook, voice and the PR screen |
-| `sim:e2e` | The real server with fake adapters, from `trigger-crash` through a voice tweak, the merge and a short watch (`WATCH_MS=6000`) to resolved. Not yet run against the v2 server |
+| `sim:screens` | Every screen against a scripted hub that speaks the board protocol: a second alert arriving mid-hold changes only the title count and the hold still sends one `ACCEPT`; the cockpit with a fix and a revert, accepting the revert; the undo bar; a re-testing fix refused with the protocol's reason, and a re-test mid-hold closing the confirm; the inbox with two and with seven incidents, switching cards, the queued card; watching, regressed, the rollback accepted with the same hold, the keep confirm; the resolved, escalated, rolled-back and failed cards; reject of both PRs, the runbook, voice and the PR screen |
+| `sim:e2e` | Two runs against the real server with fake adapters, each with its own state file. The first: one incident from `trigger-crash` to the cockpit with a fix and a revert, a voice tweak that revises the fix, the accept, the merge and a short watch (`WATCH_MS=6000`) to resolved and back to standby. The second (`sim:e2e-board` alone): with one agent, two crashes, the second queued and its card saying why; a third alert joining the first incident and changing only its title's count; the inbox with both, in order; accepting the first one's fix; the other re-testing because of that merge, its accept refused on the lens with the reason, then acceptable again; and the first one's errors coming back after the grace period, leading the inbox, with its rollback tested. Screenshots `e2e-*.png` and `board-*.png` |
 | `sim:restore` | Kills and relaunches the simulator with the hub down, checks the saved inbox of two incidents, opens a saved card, and checks that a hold sends nothing until the hub is back |
 | `sim:build` | The standby checks against a production build served by `vite preview` |
 | `sim:live` | The live run on the lens against a stack that is already running; see below |
@@ -291,6 +299,7 @@ This refuses to run without a valid `VITE_HUD_TOKEN`, builds the plugin with tha
 - On the simulator, `FOREGROUND_ENTER` arrives when a system overlay opens and `FOREGROUND_EXIT` when it closes. The plugin hydrates on both and closes its socket only on the exit events.
 - The simulator keeps `setLocalStorage` values only while its process runs. The plugin also saves the last `BOARD` to the WebView's `localStorage`, which survives a relaunch; whether bridge storage survives a WebView restart on a phone is not known.
 - The simulator sometimes hands a ring press to the plugin a few hundred ms late, and then holds up its timers. The plugin therefore also completes an accept hold on a release that comes after 2 s, not only on the tick at 2 s; `sim:screens` allows `ACCEPT` up to 2.8 s after the rig posted the press, never before 2 s.
+- The inbox names each incident by its service, the number of Sentry issues it covers, its status and its peak error rate. Two incidents in the same service therefore read alike until one is opened (`board-2-inbox.png`: `checkout-api ×2` above `checkout-api`); the card's title has the incident id.
 - The inbox shows six rows at once and scrolls with the cursor; the lens has room for no more beside the title and hint. Its four columns use all eight text containers a page may have, so a row cannot be brighter than the others: the cursor is the `▶` alone.
 - `shutDownPageContainer(1)` clears the lens at once on the simulator, with no confirmation and no exit event.
 - Locked-phone behaviour, Bluetooth latency and the hardware image limits are not verified. `docs/even-hub-notes.md` marks every such item with ☆.
