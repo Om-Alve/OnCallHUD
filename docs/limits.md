@@ -6,6 +6,8 @@ I've only run OnCall HUD on the Even Hub simulator, version 0.9.5. It hasn't run
 
 [Even Hub notes](even-hub-notes.md) marks with ☆ each simulator behaviour that may differ on hardware.
 
+The published build reaches a server over Tailscale through a wildcard entry in its network whitelist, `https://*.ts.net`. Even's docs say wildcards aren't supported, though published apps use them, and the simulator has no whitelist, so I haven't seen this entry work. The address form on the phone page hasn't been typed into in the simulator either, whose automation can't reach that page. [Publishing](publishing.md#what-is-not-confirmed) has the details.
+
 ## GitHub
 
 Two paths have only run against the fake GitHub in the tests, never against GitHub itself. One is `ACCEPT_MODE=ready`, where the server marks the PR ready and waits for someone to merge it. The other is authenticating as a GitHub App instead of with a personal token.

@@ -70,4 +70,14 @@ describe("pairing", () => {
     await h.fire();
     expect(await paired).toEqual({ token: TOKEN, device: DEVICE });
   });
+
+  it("asks nothing more once it is stopped", async () => {
+    const h = harness([started()]);
+    void h.pairing.run();
+    await h.settle();
+    h.pairing.stop();
+    await expect(h.fire()).rejects.toThrow("nothing scheduled");
+    expect(h.requests).toHaveLength(1);
+    expect(h.views.at(-1)).toMatchObject({ kind: "code" });
+  });
 });

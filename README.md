@@ -45,9 +45,25 @@ To see the incident on the lens, run `pnpm dev:plugin` and open `http://127.0.0.
 
 To run it against the real services, put your Sentry, Claude, GitHub, Slack, Notion and Deepgram credentials in `.env`. Each service switches on when its keys are there. [Setup](docs/setup.md) walks through each one, and [Running](docs/running.md) covers the live demo.
 
-So far I've only run the plugin on the Even Hub simulator, not on real G2 glasses.
+## On your glasses
 
-A packaged build of the plugin is in [`release/oncall-hud-0.1.0.ehpk`](release/oncall-hud-0.1.0.ehpk). I packed it for a server at `http://localhost:8787`, which a phone can't reach. To install the plugin on glasses, pack it again with your server's address, as [Setup](docs/setup.md#packaging-the-plugin) describes.
+The plugin holds no server address. You run your own server, and your glasses reach it over your own [Tailscale](https://tailscale.com) network, so the server stays off the public internet.
+
+1. On the server's machine, share the server inside your tailnet:
+
+   ```
+   tailscale serve --bg 8787
+   ```
+
+2. Turn Tailscale on on your phone and open OnCall HUD in the Even Realities app.
+3. On the phone, enter the machine's Tailscale name, such as `my-server.my-tailnet.ts.net`.
+4. Approve the pairing code the lens shows, at `/owner` on the same address or with `pnpm --filter @oncall-hud/server pair <code> --name "My G2"`.
+
+[Setup](docs/setup.md#reaching-the-server-from-the-glasses) has the details, including a server that isn't on Tailscale.
+
+Version 0.2.0 is on Even Hub as a beta, which only invited testers can install. It hasn't been through the review for the public store yet; [Publishing](docs/publishing.md) has the remaining steps. The same build is in [`release/oncall-hud-0.2.0.ehpk`](release/oncall-hud-0.2.0.ehpk).
+
+So far I've only run the plugin on the Even Hub simulator, not on real G2 glasses.
 
 ## Safety
 
@@ -64,11 +80,12 @@ The agent proposes a fix and you decide what happens to it.
 
 ## Docs
 
-- [Setup](docs/setup.md) covers the environment variables, the live services, the GitHub App, pairing the glasses and packaging the plugin.
+- [Setup](docs/setup.md) covers the environment variables, the live services, the GitHub App, connecting and pairing the glasses and packaging the plugin.
 - [Running](docs/running.md) covers fake mode, the simulator scenarios, the live demo and its control panel.
 - [Architecture](docs/architecture.md) has the full flow, the code layout, the incident state machine and the timings.
 - [Safety model](docs/safety-model.md) lists what the code enforces, and explains the per-repository policy file.
 - [Testing](docs/testing.md) says what `pnpm check` runs.
+- [Publishing](docs/publishing.md) covers the Even Hub upload, the beta test and the review.
 - [Limitations](docs/limits.md) lists what hasn't run on hardware yet, and what I'd like Even Hub to add.
 - [Even Hub notes](docs/even-hub-notes.md) is what I learned about the simulator and the SDK, for anyone else writing a plugin.
 

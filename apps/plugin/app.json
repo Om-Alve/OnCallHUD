@@ -2,15 +2,24 @@
   "package_id": "com.omalve.oncallhud",
   "edition": "202601",
   "name": "OnCall HUD",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "min_app_version": "2.2.10",
   "min_sdk_version": "0.0.16",
   "entrypoint": "index.html",
   "permissions": [
     {
       "name": "network",
-      "desc": "Receives live incident updates from the OnCall HUD server and sends your approvals back to it.",
-      "whitelist": ["http://localhost:8787"]
+      "desc": "Connects only to the OnCall HUD server you enter, over your own Tailscale network, to show its incidents and send your decisions back to it.",
+      "whitelist": [
+        "https://*.ts.net",
+        "wss://*.ts.net",
+        "https://*.ts.net:8787",
+        "wss://*.ts.net:8787"
+      ]
+    },
+    {
+      "name": "g2-microphone",
+      "desc": "Hold the ring to say a change to a fix. The recording goes to your own OnCall HUD server, which turns it into text for you to confirm."
     }
   ],
   "supported_languages": ["en"]

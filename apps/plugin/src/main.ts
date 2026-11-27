@@ -13,22 +13,33 @@ import {
   VOICE_SAMPLE_RATE,
 } from "@oncall-hud/protocol";
 import { joinPcm, pcmBytes, pcmLevel, toBase64 } from "./audio";
-import { type Config, deviceAuth, parseConfig } from "./config";
+import {
+  type Config,
+  deviceAuth,
+  isTailscale,
+  parseConfig,
+  parseServerAddress,
+  serverFromLink,
+} from "./config";
 import { GlassDriver } from "./glass";
 import { toAppEvent } from "./input";
 import { textContents } from "./page";
 import { Pairing, type PairView } from "./pairing";
 import {
   forgetDevice,
+  forgetServer,
   readDevice,
   readSaved,
+  readServer,
   type StoredDevice,
   type WebStorage,
   writeDevice,
   writeSaved,
+  writeServer,
 } from "./persist";
+import { type PhonePage, phonePage } from "./phone";
 import { nextTickIn, reduce, render } from "./reduce";
-import { renderPair } from "./screens/pair";
+import { renderPair, renderSetup } from "./screens/pair";
 import { HudSocket } from "./socket";
 import { type AppEvent, type Effect, initialState } from "./state";
 
@@ -46,19 +57,101 @@ function webStorage(): WebStorage | null {
 const warn = (tag: string) => (message: string) => console.warn(`[${tag}] ${message}`);
 
 interface Shell {
-  config: Config;
   bridge: EvenAppBridge;
   web: WebStorage | null;
   glass: GlassDriver;
-  /** Where the bridge's events go: the pairing screen or the HUD, whichever runs. */
+  phone: PhonePage;
+  /** Where the bridge's events go: the setup or pairing screen or the HUD, whichever runs. */
   setInput(handler: (payload: EvenHubEvent) => void): void;
 }
 
-/** Shows a pairing code until the owner approves it, and returns the device token. */
-async function pair(shell: Shell, refusal: AuthRefusal | null): Promise<StoredDevice> {
-  const { config, bridge, glass } = shell;
+/** The server this session talks to. `leave` is the phone's "Change server", which ends the
+ * session; it is null in a build packed for one server, which has nothing to change to. */
+interface Session {
+  config: Config;
+  left: AbortSignal;
+  leave: (() => void) | null;
+}
+
+const whenLeft = (signal: AbortSignal) =>
+  new Promise<null>((resolve) => {
+    if (signal.aborted) resolve(null);
+    else signal.addEventListener("abort", () => resolve(null), { once: true });
+  });
+
+/** Where `pnpm dev:server` listens. Only the dev server uses it: a production bundle must not
+ * hold an address outside its network whitelist. */
+const DEV_SERVER_URL = "http://localhost:8787";
+
+/** The server a build was packed for, or the development default; null in the published build,
+ * where the wearer enters it. */
+function builtInServer(): Config | null {
+  const packed = import.meta.env.VITE_SERVER_URL;
+  if (packed !== undefined && packed !== "") return parseConfig(packed);
+  return import.meta.env.DEV ? parseConfig(DEV_SERVER_URL) : null;
+}
+
+/**
+ * The server saved by an earlier launch, or else the one the wearer now enters on the phone while
+ * the lens says to look there. `link` is the address of a "#server=" link: it replaces the saved
+ * one, and when it is not empty it is entered as typed.
+ */
+async function chooseServer(shell: Shell, link: string | null): Promise<Config> {
+  const { bridge, web, glass, phone } = shell;
+  if (link !== null) forgetServer(bridge, web, warn("persist"));
+  const saved =
+    link === null ? await readServer(bridge, web, RESTORE_TIMEOUT_MS, warn("restore")) : null;
+  if (saved !== null) return parseConfig(saved);
+  glass.submit(renderSetup());
+  shell.setInput((payload) => {
+    if (toAppEvent(payload)?.type === "double_tap") void bridge.shutDownPageContainer(1);
+  });
+  let typed = link === "" ? null : link;
+  let error: string | null = null;
+  for (;;) {
+    const address = parseServerAddress(typed ?? (await phone.askServer(error)));
+    typed = null;
+    if (address.ok) {
+      writeServer(bridge, web, address.origin, warn("persist"));
+      return parseConfig(address.origin);
+    }
+    error = address.error;
+  }
+}
+
+/** What the phone says while the lens shows the pairing screen. */
+function pairingLines(view: PairView, session: Session): string[] {
+  const { httpBase, ownerPageUrl } = session.config;
+  if (view.kind !== "unreachable") {
+    return [`Pairing with ${httpBase}.`, `Approve the code on your glasses at ${ownerPageUrl}.`];
+  }
+  const lines = [
+    `Cannot reach ${httpBase}.`,
+    "Check that the server is running and that Tailscale is on on this phone.",
+  ];
+  // Only an address the wearer chose can be one this build is not allowed to reach.
+  if (session.leave !== null && !isTailscale(httpBase)) {
+    lines.push(
+      "From the Even Hub store, this app can only reach Tailscale addresses such as my-server.my-tailnet.ts.net, on the default port or 8787.",
+    );
+  }
+  return lines;
+}
+
+/** Shows a pairing code until the owner approves it, and returns the device token; null when the
+ * wearer left for another server first. */
+async function pair(
+  shell: Shell,
+  session: Session,
+  refusal: AuthRefusal | null,
+): Promise<StoredDevice | null> {
+  const { bridge, glass, phone } = shell;
+  const { config } = session;
   let view: PairView = { kind: "asking" };
-  const show = () => glass.submit(renderPair(view, refusal, config.ownerPageUrl, Date.now()));
+  const show = () => {
+    glass.submit(renderPair(view, refusal, config.ownerPageUrl, Date.now()));
+    phone.showServer(pairingLines(view, session), session.leave);
+  };
   const pairing = new Pairing({
     httpBase: config.httpBase,
     fetch: (url, init) => fetch(url, init),
@@ -80,18 +173,23 @@ async function pair(shell: Shell, refusal: AuthRefusal | null): Promise<StoredDe
   const ticker = setInterval(() => {
     if (view.kind === "unreachable" || view.kind === "limited") show();
   }, 1000);
-  const paired = await pairing.run();
+  const paired = await Promise.race([pairing.run(), whenLeft(session.left)]);
   clearInterval(ticker);
-  return { server: config.httpBase, ...paired };
+  pairing.stop();
+  return paired === null ? null : { server: config.httpBase, ...paired };
 }
 
-/** The HUD for a paired device, until the server refuses its token; resolves with why. */
-async function runHud(shell: Shell, stored: StoredDevice): Promise<AuthRefusal> {
-  const { config, bridge, web, glass } = shell;
+/** Why the HUD ended: the server refused the device token, or the wearer left for another server. */
+type HudEnd = AuthRefusal | "left";
+
+/** The HUD for a paired device, until the server refuses its token or the wearer leaves. */
+async function runHud(shell: Shell, session: Session, stored: StoredDevice): Promise<HudEnd> {
+  const { bridge, web, glass } = shell;
+  const { config } = session;
   const auth = deviceAuth(stored.token);
-  let refuse: (refusal: AuthRefusal) => void = () => {};
-  const refused = new Promise<AuthRefusal>((resolve) => {
-    refuse = resolve;
+  let end: (why: HudEnd) => void = () => {};
+  const ended = new Promise<HudEnd>((resolve) => {
+    end = resolve;
   });
 
   let state = initialState(Date.now());
@@ -121,15 +219,16 @@ async function runHud(shell: Shell, stored: StoredDevice): Promise<AuthRefusal> 
     return parsed.success ? parsed.data : "unknown_device";
   };
 
-  const stop = (refusal: AuthRefusal): void => {
+  const stop = (why: HudEnd): void => {
     if (stopped) return;
     stopped = true;
     if (tickTimer !== null) clearTimeout(tickTimer);
     closeMic();
     socket.close();
     window.removeEventListener("pagehide", closeMic);
-    refuse(refusal);
+    end(why);
   };
+  void whenLeft(session.left).then(() => stop("left"));
 
   // A refused upgrade looks like a lost network to the WebSocket API, so after a close the plugin
   // asks over HTTP whether its token is still good.
@@ -274,11 +373,11 @@ async function runHud(shell: Shell, stored: StoredDevice): Promise<AuthRefusal> 
     dispatch({ type: "restored", message: saved.message, savedAt: saved.savedAt });
   }
   socket.start();
-  return refused;
+  return ended;
 }
 
 async function main(): Promise<void> {
-  const config = parseConfig(import.meta.env.VITE_SERVER_URL);
+  const packed = builtInServer();
   const bridge = await waitForEvenAppBridge();
   const web = webStorage();
 
@@ -296,25 +395,51 @@ async function main(): Promise<void> {
   let input: (payload: EvenHubEvent) => void = () => {};
   bridge.onEvenHubEvent((payload) => input(payload));
   const shell: Shell = {
-    config,
     bridge,
     web,
     glass,
+    phone: phonePage(document),
     setInput: (handler) => {
       input = handler;
     },
   };
 
+  let link = serverFromLink(window.location.hash);
+  for (;;) {
+    const leaving = new AbortController();
+    const session: Session =
+      packed !== null
+        ? { config: packed, left: leaving.signal, leave: null }
+        : {
+            config: await chooseServer(shell, link),
+            left: leaving.signal,
+            leave: () => leaving.abort(),
+          };
+    await runSession(shell, session);
+    // Only "Change server" ends a session: the next one forgets this server and asks for another.
+    link = "";
+  }
+}
+
+/** Pairs with the session's server when the glasses hold no token for it, then runs the HUD; a
+ * refused token is forgotten and paired again. Returns when the wearer leaves for another server. */
+async function runSession(shell: Shell, session: Session): Promise<void> {
+  const { bridge, web, phone } = shell;
+  const { httpBase } = session.config;
   // A device token from an earlier launch connects at once; without one, or once the server
   // refuses it, the glasses pair, and the board saved under the old token is forgotten.
-  let stored = await readDevice(bridge, web, config.httpBase, RESTORE_TIMEOUT_MS, warn("restore"));
+  let stored = await readDevice(bridge, web, httpBase, RESTORE_TIMEOUT_MS, warn("restore"));
   let refusal: AuthRefusal | null = null;
-  for (;;) {
+  while (!session.left.aborted) {
     if (stored === null) {
-      stored = await pair(shell, refusal);
+      stored = await pair(shell, session, refusal);
+      if (stored === null) return;
       writeDevice(bridge, web, stored, warn("persist"));
     }
-    refusal = await runHud(shell, stored);
+    phone.showServer([`Paired with ${httpBase} as ${stored.device.name}.`], session.leave);
+    const end = await runHud(shell, session, stored);
+    if (end === "left") return;
+    refusal = end;
     console.warn(`[auth] the server refused the device token: ${refusal}`);
     forgetDevice(bridge, web, warn("persist"));
     stored = null;

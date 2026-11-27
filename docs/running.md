@@ -69,6 +69,7 @@ Run each one as `pnpm <script>`.
 | `sim:restore` | Kills and relaunches the simulator with the hub down, checks the saved inbox of two incidents, opens a saved cockpit, and checks that a hold sends nothing until the hub is back |
 | `sim:build` | The standby checks against a production build served by `vite preview`, paired through the hub |
 | `sim:pair` | The pairing flow against the real server with fake adapters and a fresh devices file (see below). Screenshots `pair-*.png` |
+| `sim:setup` | The published build, which holds no server address (see below). Screenshots `setup-*.png` |
 | `sim:live` | The live run on the lens against a stack that's already running. See [sim:live](#simlive) |
 | `sim:live-board` | Two live incidents on the lens, a re-test, errors after a merge and the rollback, against a running stack with `MAX_AGENTS=1`. See [sim:live-board](#simlive-board) |
 
@@ -105,6 +106,12 @@ The second run, which you can also run on its own with `pnpm sim:e2e-board`, use
 #### sim:pair
 
 `sim:pair` runs the real server with fake adapters and a fresh devices file. It checks the pairing code on the lens, its approval with `pnpm --filter @oncall-hud/server pair`, standby, and that `devices list` shows the glasses connected. Then it accepts a fix and checks that the merged change names the glasses, and that a relaunch reconnects without pairing. Last, it runs `devices revoke`, which sends the lens back to pairing with the reason, and checks that a relaunch after the revoke shows only the pairing screen.
+
+#### sim:setup
+
+`sim:setup` serves the published build, the one `pnpm plugin:pack` packs without `VITE_SERVER_URL`. It checks that with no server the lens shows the setup screen and the hub hears nothing, that an entered address leads to pairing and the board, that a relaunch reconnects without pairing, and that forgetting the server returns to the setup screen. It also saves screenshots of the plugin's page on the phone.
+
+The simulator's automation can't type into the phone page. So the scenario gives the address in the page's link, as `#server=<address>`, which the plugin takes as typed. An empty `#server=` forgets the saved server. The form's own submit and the **Change server** button are covered by unit tests only (`apps/plugin/src/phone.test.ts`).
 
 ## Live demo
 

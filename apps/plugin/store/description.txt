@@ -1,0 +1,19 @@
+OnCall HUD puts your production incidents on your Even G2 glasses, and lets you decide what happens to the fix without taking out a laptop.
+
+When an error reaches Sentry, your OnCall HUD server opens an incident. A Claude agent reads the stack trace and your repository, writes a fix with a test, runs the suite and opens a draft pull request. Your glasses show the incident on one card: the error rate, the cause in one line, and the fix with its test results.
+
+From the glasses you can:
+- Read the diff of the pull request, six lines at a time.
+- Hold the ring and say what you want changed. The lens shows what it heard, and nothing reaches the agent until you confirm it.
+- Accept with a 2-second hold, with a 3-second window to undo. Only the commit that was tested is merged.
+- Reject the fix, which hands the incident to your backup on-call.
+- Follow a matching runbook step by step.
+
+After a merge the server keeps watching the errors. If they stop, it resolves the incident and writes a post-mortem. If they don't, it offers a rollback behind the same hold.
+
+OnCall HUD is self-hosted and open source. You run the server yourself, with your own Sentry, GitHub, Slack, Notion and Claude credentials, and the app talks only to that server over your own Tailscale network. Nothing is sent to the developer of this app.
+
+Setup:
+1. Run the OnCall HUD server from github.com/Om-Alve/OnCallHUD.
+2. Share it inside your tailnet with "tailscale serve", and turn Tailscale on on your phone.
+3. Open the app, enter your server's Tailscale name on the phone, and approve the pairing code your glasses show.

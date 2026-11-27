@@ -55,6 +55,13 @@ export class Pairing {
     });
   }
 
+  /** Ends the pairing without a token: no request or timer of it does anything afterwards. */
+  stop(): void {
+    this.generation += 1;
+    this.clearTimer();
+    this.done = null;
+  }
+
   /** A tap: a new code when the last one is gone or the server was not reached. */
   tap(): void {
     if (this.view.kind === "expired" || this.view.kind === "unreachable") void this.ask();

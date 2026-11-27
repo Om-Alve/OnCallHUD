@@ -40,6 +40,8 @@ export class ScriptedHub {
   readonly refused: string[] = [];
   /** Sockets and /api requests (other than GET /api/device) that presented a token it issued. */
   readonly authorized = { sockets: 0, api: 0 };
+  /** How many pairing codes the hub has been asked for. */
+  pairingsStarted = 0;
   private snapshot: Snapshot;
   private server: Server | null = null;
   private wss: WebSocketServer | null = null;
@@ -166,6 +168,7 @@ export class ScriptedHub {
   private async pair(path: string, req: IncomingMessage, res: ServerResponse): Promise<void> {
     res.setHeader("content-type", "application/json");
     if (path === PAIR_START_PATH) {
+      this.pairingsStarted += 1;
       const pairingId = randomBytes(32).toString("base64url");
       const code = newCode();
       this.pairings.set(pairingId, { code, name: null });

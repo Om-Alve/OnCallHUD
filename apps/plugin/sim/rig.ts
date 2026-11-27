@@ -69,10 +69,15 @@ export interface RigOptions {
   path?: string;
   /** "build" serves a production build (vite build, then vite preview) instead of the dev server.
    * A production build writes no "[page]" or "[effect]" lines, so only the hub and screenshots
-   * can observe it. */
-  app?: "dev" | "build";
+   * can observe it. "published" is that build without a server address, as the Even Hub store
+   * carries it: the wearer enters the address, or a "#server=" link in `path` does. */
+  app?: App;
+  /** "manual" leaves pairing to the body; by default the rig approves the plugin's code first. */
+  pairing?: "manual";
   snapshot: Snapshot;
 }
+
+type App = "dev" | "build" | "published";
 
 export interface ServerRigOptions {
   /** The port apps/server listens on. */
@@ -115,9 +120,11 @@ export interface BaseRig {
     match: (page: PageLine) => boolean,
     options?: WaitOptions,
   ): Promise<PageLine>;
-  /** Stops the simulator this rig launched and launches it again on the same page, the way the
-   * WebView restarts on a phone. Console ids start again from 0 afterwards. */
-  relaunchSimulator(): Promise<void>;
+  /** Stops the simulator this rig launched and launches it again, on the same page or on `path`,
+   * the way the WebView restarts on a phone. Console ids start again from 0 afterwards. */
+  relaunchSimulator(path?: string): Promise<void>;
+  /** Saves a screenshot of the plugin's page on the phone and returns the file's path. */
+  phoneScreenshot(name: string): Promise<string>;
   pass(what: string): void;
 }
 
@@ -355,11 +362,19 @@ function parseLine<T>(entry: ConsoleEntry, prefix: string): T | null {
   }
 }
 
+async function saveScreenshot(of: "glasses" | "webview", name: string): Promise<string> {
+  const bytes = new Uint8Array(await (await automation(`/api/screenshot/${of}`)).arrayBuffer());
+  mkdirSync(ARTIFACTS_DIR, { recursive: true });
+  const file = join(ARTIFACTS_DIR, `${name}.png`);
+  writeFileSync(file, bytes);
+  return file;
+}
+
 function makeRig(
   serverUrl: string,
   ownerSecret: string | null,
   apiToken: string,
-  relaunchSimulator: () => Promise<void>,
+  relaunchSimulator: (path?: string) => Promise<void>,
 ): BaseRig {
   const consoleSince = async (since = -1): Promise<ConsoleEntry[]> => {
     const query = since >= 0 ? `?since_id=${since}` : "";
@@ -395,15 +410,8 @@ function makeRig(
         body: JSON.stringify({ action }),
       });
     },
-    async screenshot(name) {
-      const bytes = new Uint8Array(
-        await (await automation("/api/screenshot/glasses")).arrayBuffer(),
-      );
-      mkdirSync(ARTIFACTS_DIR, { recursive: true });
-      const file = join(ARTIFACTS_DIR, `${name}.png`);
-      writeFileSync(file, bytes);
-      return file;
-    },
+    screenshot: (name) => saveScreenshot("glasses", name),
+    phoneScreenshot: (name) => saveScreenshot("webview", name),
     async mark() {
       const entries = await consoleSince();
       return entries.reduce((max, e) => Math.max(max, e.id), -1);
@@ -497,7 +505,7 @@ const BUILD_DIR = join(ARTIFACTS_DIR, "build");
 async function run<R>(
   name: string,
   path: string | undefined,
-  app: "dev" | "build",
+  app: App,
   backend: Backend,
   makeBody: (base: BaseRig) => R,
   body: (rig: R) => Promise<void>,
@@ -530,17 +538,18 @@ async function run<R>(
 
     const vite = join(PLUGIN_DIR, "node_modules/.bin/vite");
     const listen = ["--port", String(VITE_PORT), "--strictPort", "--host", "127.0.0.1"];
-    if (app === "build") {
+    if (app !== "dev") {
       execFileSync(vite, ["build", "--outDir", BUILD_DIR, "--emptyOutDir"], {
         cwd: PLUGIN_DIR,
-        env: { ...process.env, VITE_SERVER_URL: backend.url },
+        env: { ...process.env, VITE_SERVER_URL: app === "build" ? backend.url : "" },
         stdio: "ignore",
       });
       processes.start("vite", vite, ["preview", "--outDir", BUILD_DIR, ...listen], {});
     } else {
       processes.start("vite", vite, listen, { VITE_SERVER_URL: backend.url });
     }
-    const appUrl = `http://127.0.0.1:${VITE_PORT}${path ?? "/"}`;
+    const appOrigin = `http://127.0.0.1:${VITE_PORT}`;
+    let appUrl = `${appOrigin}${path ?? "/"}`;
     await poll("the Vite server", async () => (await fetch(appUrl)).ok, { timeoutMs: 20000 });
 
     const audio = audioDeviceArgs();
@@ -558,7 +567,8 @@ async function run<R>(
       );
     };
     await launchSimulator();
-    const relaunch = async () => {
+    const relaunch = async (onPath?: string) => {
+      if (onPath !== undefined) appUrl = `${appOrigin}${onPath}`;
       await saveConsole(`${slug}-before-relaunch`);
       await processes.stop("simulator");
       await poll(
@@ -611,6 +621,21 @@ export async function runScenario(
   const port = hubPort();
   const hub = new ScriptedHub(port, options.snapshot);
   const hubUrl = `http://127.0.0.1:${port}`;
+  // A production build logs no "[page]" lines, so the code comes from the hub that issued it.
+  const pairPlugin = async (rig: BaseRig): Promise<void> => {
+    const code = await rig.waitFor("a pairing code from the plugin", () => hub.pendingCodes()[0], {
+      timeoutMs: 30000,
+    });
+    hub.approve(code, SIM_DEVICE_NAME);
+    await rig.waitFor("the paired plugin's socket", () => hub.clients > 0, {
+      timeoutMs: 20000,
+    });
+    // The token a previous run left in the WebView is refused before the plugin pairs.
+    const stale = hub.refused.splice(0);
+    rig.pass(
+      `paired the plugin with code ${code}${stale.length > 0 ? ` (its stale token was refused ${stale.length}×)` : ""}`,
+    );
+  };
   await run(
     name,
     options.path,
@@ -624,25 +649,7 @@ export async function runScenario(
       },
       stop: () => hub.stop(),
       apiToken: async () => hub.issue("sim rig"),
-      // A production build logs no "[page]" lines, so the code comes from the hub that issued it.
-      async pairPlugin(rig) {
-        const code = await rig.waitFor(
-          "a pairing code from the plugin",
-          () => hub.pendingCodes()[0],
-          {
-            timeoutMs: 30000,
-          },
-        );
-        hub.approve(code, SIM_DEVICE_NAME);
-        await rig.waitFor("the paired plugin's socket", () => hub.clients > 0, {
-          timeoutMs: 20000,
-        });
-        // The token a previous run left in the WebView is refused before the plugin pairs.
-        const stale = hub.refused.splice(0);
-        rig.pass(
-          `paired the plugin with code ${code}${stale.length > 0 ? ` (its stale token was refused ${stale.length}×)` : ""}`,
-        );
-      },
+      ...(options.pairing === "manual" ? {} : { pairPlugin }),
       async verify() {
         if (hub.refused.length > 0) {
           throw new Error(`the hub refused requests without a device token: ${hub.refused}`);

@@ -3,10 +3,13 @@ import { mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "n
 import { join, relative, resolve } from "node:path";
 import { PAIR_START_PATH } from "@oncall-hud/protocol";
 import { parseConfig } from "../src/config";
+import { outsideWhitelist } from "./bundle-urls";
 
-// Builds the plugin for one server and packs it into an .ehpk whose network whitelist is exactly
-// that server's origin. The server's address is the only value fixed at build time: the glasses
-// pair with that server on first launch and keep their own token. Nothing here logs in or uploads.
+// Builds the plugin and packs it into an .ehpk. Without VITE_SERVER_URL it is the published build:
+// the wearer enters the server's address on the phone, and the network whitelist is app.json's,
+// every Tailscale HTTPS name. With VITE_SERVER_URL it is a build for that one server, whose origin
+// is then the whole whitelist. Either way the glasses pair on first launch and keep their own
+// token. Nothing here logs in or uploads.
 
 const PLUGIN_DIR = resolve(import.meta.dirname, "..");
 const DIST = join(PLUGIN_DIR, "dist");
@@ -46,29 +49,40 @@ function files(dir: string): string[] {
   });
 }
 
-const serverUrl = process.env.VITE_SERVER_URL;
-if (serverUrl === undefined || serverUrl === "") {
-  fail("set VITE_SERVER_URL to the server the glasses will reach, e.g. https://hud.example.com");
-}
-const { httpBase } = parseConfig(serverUrl);
+const serverUrl = process.env.VITE_SERVER_URL ?? "";
+const config = serverUrl === "" ? null : parseConfig(serverUrl);
 
 run(join(PLUGIN_DIR, "node_modules/.bin/vite"), ["build"], { VITE_SERVER_URL: serverUrl });
-
-const bundle = files(DIST)
-  .map((f) => relative(DIST, f))
-  .filter((f) => f.endsWith(".js"))
-  .map((f) => readFileSync(join(DIST, f), "utf8"))
-  .join("\n");
-for (const devOnly of ["[page] ", "[effect] "]) {
-  if (bundle.includes(devOnly)) fail(`the build still logs "${devOnly.trim()}" lines`);
-}
-if (!bundle.includes(httpBase)) fail(`the build does not contain the server origin ${httpBase}`);
-if (!bundle.includes(PAIR_START_PATH)) fail("the build cannot pair: it has no pairing request");
 
 const manifest = JSON.parse(readFileSync(join(PLUGIN_DIR, "app.json"), "utf8")) as Manifest;
 const network = manifest.permissions.find((p): p is NetworkPermission => p.name === "network");
 if (network === undefined) fail("app.json has no network permission");
-network.whitelist = [httpBase];
+// Requests use the http(s) origin; the socket uses the matching ws(s) one.
+if (config !== null) network.whitelist = [config.httpBase, new URL(config.socketUrl).origin];
+
+const shipped = files(DIST)
+  .filter((f) => /\.(js|css|html|json)$/.test(f))
+  .map((f) => ({ path: relative(DIST, f), text: readFileSync(f, "utf8") }));
+const bundle = shipped
+  .filter((f) => f.path.endsWith(".js"))
+  .map((f) => f.text)
+  .join("\n");
+for (const devOnly of ["[page] ", "[effect] "]) {
+  if (bundle.includes(devOnly)) fail(`the build still logs "${devOnly.trim()}" lines`);
+}
+if (config !== null && !bundle.includes(config.httpBase)) {
+  fail(`the build does not contain the server origin ${config.httpBase}`);
+}
+if (!bundle.includes(PAIR_START_PATH)) fail("the build cannot pair: it has no pairing request");
+const strays = shipped.flatMap((f) =>
+  outsideWhitelist(f.text, network.whitelist).map((url) => `${url} (${f.path})`),
+);
+if (strays.length > 0) {
+  fail(
+    `the build mentions URLs outside the network whitelist, which the Even Hub review rejects:\n  ${strays.join("\n  ")}`,
+  );
+}
+
 mkdirSync(OUT_DIR, { recursive: true });
 const manifestPath = join(OUT_DIR, "app.json");
 writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
@@ -83,6 +97,7 @@ run(join(PLUGIN_DIR, "node_modules/.bin/evenhub"), [
   "--sdk-ver",
   SDK_VERSION,
 ]);
+const reaches = config === null ? `any server at ${network.whitelist[0]}` : config.httpBase;
 console.log(
-  `pack: ${relative(process.cwd(), output)} for ${httpBase} (${statSync(output).size} bytes)`,
+  `pack: ${relative(process.cwd(), output)} for ${reaches} (${statSync(output).size} bytes)`,
 );

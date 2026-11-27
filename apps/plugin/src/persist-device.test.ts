@@ -4,11 +4,15 @@ import {
   decodeDevice,
   encodeDevice,
   forgetDevice,
+  forgetServer,
   readDevice,
+  readServer,
+  SERVER_KEY,
   SNAPSHOT_KEY,
   type StorageBridge,
   type StoredDevice,
   writeDevice,
+  writeServer,
 } from "./persist";
 
 const SERVER = "https://hud.example.com";
@@ -55,6 +59,32 @@ describe("the stored device token", () => {
     await Promise.resolve();
     expect([web.get(DEVICE_KEY), web.get(SNAPSHOT_KEY)]).toEqual(["", ""]);
     expect([bridged.get(DEVICE_KEY), bridged.get(SNAPSHOT_KEY)]).toEqual(["", ""]);
+    expect(await readDevice(bridge, webStorage, SERVER, 50)).toBeNull();
+  });
+});
+
+describe("the server entered on the phone", () => {
+  it("is read back in a later launch", async () => {
+    const { bridge, webStorage } = stores();
+    writeServer(bridge, webStorage, SERVER);
+    expect(await readServer(bridge, webStorage, 50)).toBe(SERVER);
+  });
+
+  it("ignores a value that is not an origin", async () => {
+    const { bridge, web, webStorage } = stores();
+    web.set(SERVER_KEY, JSON.stringify({ v: 1, server: "https://hud.example.com/owner" }));
+    expect(await readServer(bridge, webStorage, 50)).toBeNull();
+    web.set(SERVER_KEY, "{");
+    expect(await readServer(bridge, webStorage, 50)).toBeNull();
+  });
+
+  it("is forgotten with the token it issued", async () => {
+    const { bridge, webStorage } = stores();
+    writeServer(bridge, webStorage, SERVER);
+    writeDevice(bridge, webStorage, STORED);
+    forgetServer(bridge, webStorage);
+    await Promise.resolve();
+    expect(await readServer(bridge, webStorage, 50)).toBeNull();
     expect(await readDevice(bridge, webStorage, SERVER, 50)).toBeNull();
   });
 });

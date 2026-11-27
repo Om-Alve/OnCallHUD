@@ -130,6 +130,8 @@ A request has to present the token of a paired, unrevoked device. Otherwise `/ws
 
 So the public tunnel address that `demo:up` gives Sentry doesn't let anyone accept, undo, reject, tweak, check a runbook step, read the incident or fire the demo crash.
 
+The published plugin reaches the server over Tailscale, at an address the wearer enters on the phone (`apps/plugin/src/main.ts`). The server then needs no public address for the glasses, and the traffic between the phone and the server passes through no third party. The plugin offers a device token only to the server that issued it (`apps/plugin/src/persist.ts`), and changing the server forgets the token.
+
 ### How pairing works
 
 Pairing lives in `apps/server/src/pairing.ts` and `auth-routes.ts`.
@@ -186,7 +188,7 @@ A revoke closes that device's sockets at once with close code 4401, and the serv
 
 ## CORS
 
-CORS on `/api/*` allows `GET` and `POST` with the `Authorization` header from any origin. The phone WebView's origin can't be known without hardware, so the origin stays open. No browser attaches the bearer token by itself, so a page on another site gains nothing from it.
+CORS on `/api/*` allows `GET` and `POST` with the `Authorization` header from any origin. I haven't confirmed the phone WebView's origin on hardware, so the origin stays open. No browser attaches the bearer token by itself, so a page on another site gains nothing from it.
 
 `/pair/*` allows `POST` with `Content-Type` from any origin for the same reason. `/owner/api/*` sends no CORS headers, so only the server's own page can read its answers.
 

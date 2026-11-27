@@ -29,6 +29,7 @@
     "sim:restore": "pnpm --filter @oncall-hud/plugin run sim:restore",
     "sim:build": "pnpm --filter @oncall-hud/plugin run sim:build",
     "sim:pair": "pnpm --filter @oncall-hud/plugin run sim:pair",
+    "sim:setup": "pnpm --filter @oncall-hud/plugin run sim:setup",
     "sim:live": "pnpm --filter @oncall-hud/plugin run sim:live",
     "sim:live-board": "pnpm --filter @oncall-hud/plugin run sim:live-board",
     "plugin:pack": "pnpm --filter @oncall-hud/plugin run pack"

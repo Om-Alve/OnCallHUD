@@ -1,6 +1,6 @@
 # Setup
 
-Here's how to install OnCall HUD, configure its environment, set up the live services, pair the glasses and package the plugin. Once that's done, [Running](running.md) covers running the server, the simulator scenarios and the live demo.
+Here's how to install OnCall HUD, configure its environment, set up the live services, connect and pair the glasses and package the plugin. Once that's done, [Running](running.md) covers running the server, the simulator scenarios and the live demo.
 
 ## Prerequisites
 
@@ -164,7 +164,7 @@ The setup and demo scripts read these, not the server. They aren't in `.env.exam
 | `DEMO_APP_PORT`, `DEMO_CONTROL_PORT`, `DEMO_PLUGIN_PORT` | the demo stack | Ports. See [Ports in use](running.md#ports-in-use). |
 | `DEMO_PM2_HOME` | the demo stack | The home of the stack's pm2 daemon. Default `.data/pm2`. The members' logs go to `demo-logs` beside it (see [The stack under pm2](running.md#the-stack-under-pm2)). |
 | `SIM_HUB_PORT`, `SIM_AUDIO_DEVICE` | the simulator scenarios | See [Simulator scenarios](running.md#simulator-scenarios). |
-| `VITE_SERVER_URL` | the plugin build | The server the plugin connects to (see [Packaging the plugin](#packaging-the-plugin)). |
+| `VITE_SERVER_URL` | the plugin build | Fixes a build to one server (see [A build for one server](#a-build-for-one-server)). Unset, a production build asks for the address on the phone, and the dev server uses `http://localhost:8787`. |
 
 ## One-time setup for the live services
 
@@ -219,7 +219,7 @@ I've only tested the flow against a fake GitHub (`apps/server/src/github-app-set
 
 ## Pairing the glasses
 
-The glasses hold no secret when they're installed. On first launch the plugin asks the server for a pairing code and shows it on the lens in a box, `K 7 Q M  -  4 X H T`, along with where to approve it and how long it stays valid (10 minutes).
+The glasses hold no secret when they're installed. Once the plugin knows its server, it asks the server for a pairing code and shows it on the lens in a box, `K 7 Q M  -  4 X H T`, along with where to approve it and how long it stays valid (10 minutes).
 
 ### Approve the code
 
@@ -251,18 +251,52 @@ Tools that don't have a lens pair the same way, with the owner secret. Each one 
 
 [Pairing and device tokens in the safety model](safety-model.md#pairing-and-device-tokens) explains how pairing and the tokens work.
 
+## Reaching the server from the glasses
+
+The plugin runs in the Even Realities app on your phone, so the phone has to reach the server. The published build does that over [Tailscale](https://tailscale.com), which keeps the server off the public internet.
+
+1. Install Tailscale on the server's machine and on the phone, and sign in to the same tailnet on both.
+2. In the Tailscale admin console, turn on MagicDNS and HTTPS certificates.
+3. On the server's machine, share the server inside the tailnet:
+
+   ```
+   tailscale serve --bg 8787
+   ```
+
+   It prints the address, `https://<machine>.<tailnet>.ts.net`.
+
+   If that machine already serves something else there, use port 8787 instead, and enter the address with `:8787` in the next step:
+
+   ```
+   tailscale serve --bg --https=8787 8787
+   ```
+4. Open OnCall HUD in the Even Realities app. The lens says to look at the phone, and the plugin's page on the phone asks for the server address. Enter the machine's Tailscale name, `<machine>.<tailnet>.ts.net`. A name without a scheme means `https`.
+5. The lens shows a pairing code. Approve it as [Pairing the glasses](#pairing-the-glasses) describes. The owner's page is at the same address, `/owner`.
+
+The plugin remembers the server and the token it was paired with. **Change server** on the phone page forgets both and asks again.
+
+The published build can only reach `https://*.ts.net` addresses, on the default port or 8787, because that is its network whitelist and the Even app blocks every other address. For a server at any other address, [pack a build for it](#a-build-for-one-server).
+
+Only the phone needs to reach the server this way. The server still calls Sentry, GitHub, Slack, Notion and Deepgram itself.
+
 ## Packaging the plugin
+
+```
+pnpm plugin:pack
+```
+
+This packs the published build into `apps/plugin/pkg/oncall-hud-<version>.ehpk`. It holds no server address and no secret: the wearer enters the address on the phone, and each install pairs on first launch. Its network whitelist is the one in `apps/plugin/app.json`: `https://*.ts.net` and `wss://*.ts.net`, each also with port 8787. You don't need an Even Hub login to pack it.
+
+The command checks that the build has no development logging and can pair. It also fails if the build mentions a URL outside the whitelist, because the Even Hub review rejects such a build. [Publishing](publishing.md) covers the upload and the review.
+
+Use `pnpm plugin:pack`, because `pnpm pack` on its own is pnpm's tarball command.
+
+### A build for one server
 
 ```
 VITE_SERVER_URL=https://your-server.example pnpm plugin:pack
 ```
 
-The server's address is the one value fixed at build time. The plugin has no way to find a server on its own.
+With `VITE_SERVER_URL` the build is fixed to that server. It shows no address form, and its whitelist is that server's origin alone. Use this for a server that isn't on Tailscale. To upload it to your own Even Hub account, change `package_id` in `apps/plugin/app.json` to one of your own first, since each id belongs to one account.
 
-The command builds the plugin with that server URL and checks that the build has no development logging and can pair. It then writes `apps/plugin/pkg/app.json`, with that server's origin as the only network whitelist entry, and runs `evenhub pack` into `apps/plugin/pkg/oncall-hud-0.1.0.ehpk`.
-
-The package holds no secret, so each install pairs on first launch. You don't need an Even Hub login to pack it.
-
-Use `pnpm plugin:pack`, because `pnpm pack` on its own is pnpm's tarball command.
-
-I've built the package and checked its build in the simulator, but I haven't installed it on a phone.
+I've built both packages and run both builds in the simulator, but I haven't installed either on a phone.

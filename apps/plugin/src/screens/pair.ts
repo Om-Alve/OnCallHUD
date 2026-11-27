@@ -83,22 +83,22 @@ function hint(view: PairView): string {
     : "2×TAP exit";
 }
 
-/**
- * The glasses before they hold a device token: the code to approve in a framed box, letters
- * spaced apart, then where the owner approves it, and why pairing started if the server refused
- * the token the glasses had.
- */
-export function renderPair(
-  view: PairView,
-  refusal: AuthRefusal | null,
-  ownerPageUrl: string,
-  now: number,
-): Page {
-  const { box, lines } = body(view, ownerPageUrl, now);
+interface Boxed {
+  screen: string;
+  title: string;
+  /** One line above the box, or empty. */
+  reason: string;
+  box: string;
+  lines: string[];
+  hint: string;
+}
+
+/** The layout of the screens before the HUD: a framed box, up to three lines under it. */
+function boxed({ screen, title, reason, box, lines, hint }: Boxed): Page {
   return {
-    screen: "pair",
+    screen,
     containers: [
-      ...header("ONCALL HUD · PAIR THESE GLASSES"),
+      ...header(title),
       text({
         id: 5,
         name: "reason",
@@ -106,7 +106,7 @@ export function renderPair(
         y: BODY_TOP,
         width: FULL_WIDTH,
         lines: 1,
-        content: refusal === null ? "" : fit(`× ${refusalLine(refusal)}`),
+        content: reason,
         brightness: 4,
       }),
       {
@@ -132,7 +132,43 @@ export function renderPair(
         content: lines.join("\n"),
         brightness: 2,
       }),
-      footer(hint(view), 1),
+      footer(hint, 1),
     ],
   };
+}
+
+/**
+ * The glasses before they hold a device token: the code to approve in a framed box, letters
+ * spaced apart, then where the owner approves it, and why pairing started if the server refused
+ * the token the glasses had.
+ */
+export function renderPair(
+  view: PairView,
+  refusal: AuthRefusal | null,
+  ownerPageUrl: string,
+  now: number,
+): Page {
+  return boxed({
+    screen: "pair",
+    title: "ONCALL HUD · PAIR THESE GLASSES",
+    reason: refusal === null ? "" : fit(`× ${refusalLine(refusal)}`),
+    ...body(view, ownerPageUrl, now),
+    hint: hint(view),
+  });
+}
+
+/** The glasses before they know their server: the address is typed on the phone, which has the
+ * keyboard. */
+export function renderSetup(): Page {
+  return boxed({
+    screen: "setup",
+    title: "ONCALL HUD · CHOOSE YOUR SERVER",
+    reason: "",
+    box: centred("ON YOUR PHONE"),
+    lines: [
+      "Open OnCall HUD in the Even app on your phone",
+      "and enter your server's Tailscale address.",
+    ],
+    hint: "2×TAP exit",
+  });
 }

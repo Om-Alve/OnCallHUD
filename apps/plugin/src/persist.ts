@@ -5,6 +5,7 @@ import {
   parseServerMessage,
   SECRET_PATTERN,
 } from "@oncall-hud/protocol";
+import { parseServerAddress } from "./config";
 
 export const SNAPSHOT_KEY = "oncall-hud.snapshot";
 // Version 1 held a single-incident snapshot; it is not read back.
@@ -197,4 +198,50 @@ export function forgetDevice(
 ): void {
   writeBoth(bridge, web, DEVICE_KEY, "", onWarning);
   writeBoth(bridge, web, SNAPSHOT_KEY, "", onWarning);
+}
+
+// --- The server the wearer chose ---------------------------------------------------------------
+
+export const SERVER_KEY = "oncall-hud.server";
+
+export function encodeServer(origin: string): string {
+  return JSON.stringify({ v: 1, server: origin });
+}
+
+/** The saved server origin, or null for an empty key or anything that is not one. */
+export function decodeServer(raw: string | null | undefined): string | null {
+  const json = parseObject(raw);
+  if (json === null || json.v !== 1 || typeof json.server !== "string") return null;
+  const address = parseServerAddress(json.server);
+  return address.ok && address.origin === json.server ? address.origin : null;
+}
+
+/** The server entered on the phone in an earlier launch, from either store. */
+export async function readServer(
+  bridge: StorageBridge,
+  web: WebStorage | null,
+  timeoutMs: number,
+  onWarning: (message: string) => void = () => {},
+): Promise<string | null> {
+  const raw = await readBoth(bridge, web, SERVER_KEY, timeoutMs, onWarning);
+  return decodeServer(raw.web) ?? decodeServer(raw.bridge);
+}
+
+export function writeServer(
+  bridge: StorageBridge,
+  web: WebStorage | null,
+  origin: string,
+  onWarning: (message: string) => void = () => {},
+): void {
+  writeBoth(bridge, web, SERVER_KEY, encodeServer(origin), onWarning);
+}
+
+/** Forgets the server, and with it the token it issued and the board it sent. */
+export function forgetServer(
+  bridge: StorageBridge,
+  web: WebStorage | null,
+  onWarning: (message: string) => void = () => {},
+): void {
+  writeBoth(bridge, web, SERVER_KEY, "", onWarning);
+  forgetDevice(bridge, web, onWarning);
 }

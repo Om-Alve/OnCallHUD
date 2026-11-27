@@ -2,7 +2,7 @@ import { GLASS_HEIGHT, GLASS_WIDTH, PAIRING_CODE_ALPHABET } from "@oncall-hud/pr
 import { describe, expect, it } from "vitest";
 import type { Page } from "../page";
 import { textWidth } from "../text";
-import { renderPair } from "./pair";
+import { renderPair, renderSetup } from "./pair";
 
 const NOW = new Date(2026, 10, 27, 14, 22).getTime();
 
@@ -35,5 +35,14 @@ describe("the pairing screen", () => {
     );
     fits(page);
     expect(byName(page, "how").content.split("\n")[0]).toMatch(/…$/);
+  });
+});
+
+describe("the setup screen", () => {
+  it("fits and sends the wearer to the phone", () => {
+    const page = renderSetup();
+    fits(page);
+    expect(byName(page, "code").content.trim()).toBe("ON YOUR PHONE");
+    expect(byName(page, "how").content).toContain("enter your server's Tailscale address");
   });
 });
