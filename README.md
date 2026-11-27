@@ -5,7 +5,7 @@ OnCall HUD turns a production crash into a reviewed fix that an on-call engineer
 From crash to merged PR:
 
 1. A request crashes `checkout-api`, and the Sentry SDK in that app reports the error.
-2. A Sentry issue alert calls `POST /webhooks/sentry` on the OnCall HUD server, which checks the signature and opens an incident.
+2. The OnCall HUD server sees the new or regressed issue by polling Sentry's issue list once a second, and opens an incident. Sentry's issue alert also calls `POST /webhooks/sentry`, about 15 s later; the server checks its signature, and an alert for an issue whose incident is open changes nothing.
 3. The server posts a triage message in a Slack thread, adds a row to the Notion incident log and looks for a matching Notion runbook.
 4. The Claude agent reads the stack trace and the repository, edits the code, adds a test, runs the suite and pushes a branch. The server opens a Draft PR.
 5. The glasses show the cockpit: a sparkline of errors per minute from the Sentry stats API, a one-line cause, a one-line fix and the test count.
@@ -19,7 +19,7 @@ These services are called for real when their credentials are set. Each one has 
 
 | Service | What the server does with it | Code |
 | --- | --- | --- |
-| Sentry | Receives the issue alert webhook (HMAC-checked), reads errors per minute from `events-stats`, resolves open issues on `demo:reset` | `apps/server/src/sentry.ts`, `sentry-api.ts` |
+| Sentry | Polls the project's unresolved issues and reads the latest event of a new or regressed one, receives the issue alert webhook (HMAC-checked), reads errors per minute from `events-stats`, resolves open issues on `demo:reset` | `apps/server/src/sentry.ts`, `sentry-api.ts`, `sentry-poller.ts` |
 | Claude | Runs the remediation agent through the Anthropic Messages API (`messages.create` with tools) | `apps/server/src/fixer/` |
 | GitHub | Pushes the fix branch, opens a Draft PR, marks it ready and squash-merges it, or closes it with a note | `apps/server/src/github.ts` |
 | Notion | Searches runbooks, writes the incident log row, marks it as needing a human, writes the post-mortem page | `apps/server/src/notion/` |
@@ -124,6 +124,7 @@ Ports and adapters. Config picks the real adapter when all of its credentials ar
 | `ChatChannel` | Slack | `SLACK_BOT_TOKEN` and both channel ids |
 | `IncidentLog`, `Runbooks` | Notion | `NOTION_TOKEN`, `NOTION_PARENT_PAGE_ID` |
 | `Metrics` | Sentry stats | the Sentry group (see below) |
+| `AlertSource` | Sentry issue poller | the Sentry group, unless `SENTRY_POLL=off` |
 | `Transcriber` | Deepgram | `DEEPGRAM_API_KEY` |
 
 Ports in use:
@@ -155,7 +156,7 @@ cp .env.example .env
 - Claude: `ANTHROPIC_API_KEY` and `ANTHROPIC_MODEL`; `ANTHROPIC_BASE_URL` and `ANTHROPIC_EFFORT` are optional. The agent also needs the GitHub group.
 - Slack: `SLACK_BOT_TOKEN` (scopes `chat:write`, `chat:write.public`), `SLACK_INCIDENTS_CHANNEL`, `SLACK_STATUS_CHANNEL`. `ONCALL_HANDLE` and `BACKUP_HANDLE` are the names the messages mention.
 - Notion: `NOTION_TOKEN` and `NOTION_PARENT_PAGE_ID` of a page shared with the integration.
-- Sentry: `SENTRY_ORG`, `SENTRY_PROJECT`, `SENTRY_CLIENT_ID`, `SENTRY_INSTALLATION_ID` with `SENTRY_WEBHOOK_SECRET`; `sentry:setup` writes the last three. `SENTRY_DSN` is for the demo app.
+- Sentry: `SENTRY_ORG`, `SENTRY_PROJECT`, `SENTRY_CLIENT_ID`, `SENTRY_INSTALLATION_ID` with `SENTRY_WEBHOOK_SECRET`; `sentry:setup` writes the last three. `SENTRY_DSN` is for the demo app. With the group set, the server polls the issue list every `SENTRY_POLL_INTERVAL_MS` (default 1000, at least 500); `SENTRY_POLL=off` leaves only the webhook.
 - Deepgram: `DEEPGRAM_API_KEY`, optional `DEEPGRAM_MODEL`.
 - Demo: `DEMO_APP_URL` makes `trigger-crash` crash the real demo app instead of opening a fake incident.
 
