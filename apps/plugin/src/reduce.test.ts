@@ -522,6 +522,38 @@ describe("an ERROR", () => {
     expect(step.state).toEqual({ ...state, now: T0 });
   });
 
+  it("on the card's incident outlasts boards about other incidents, not a change of the card", () => {
+    const shown = board([incident(stages.ready), OTHERS.billing]);
+    const refused = run(cockpit(shown), [
+      [{ type: "socket_message", message: shown }, T0],
+      [
+        {
+          type: "socket_message",
+          message: { type: "ERROR", code: "x", message: "Nope", incidentId: "INC-212" },
+        },
+        T0,
+      ],
+      [
+        {
+          type: "socket_message",
+          message: board([incident(stages.ready), { ...OTHERS.billing, errorRateSeries: [7] }]),
+        },
+        T0 + 1000,
+      ],
+    ]);
+    expect(hintOf(refused.state)).toMatch(/^× Nope /);
+    const revising = incident({
+      ...stages.ready,
+      fix: { status: "revising", proposal: FIX, instruction: "Log it", via: "voice" },
+    });
+    const changed = reduce(
+      refused.state,
+      { type: "socket_message", message: board([revising, OTHERS.billing]) },
+      T0 + 2000,
+    );
+    expect(hintOf(changed.state)).not.toMatch(/Nope/);
+  });
+
   it("without an incident shows on any screen until the next input", () => {
     const step = run(stateWith(initialLens, STANDBY), [
       [{ type: "socket_message", message: { type: "ERROR", code: "x", message: "Nope" } }, T0],

@@ -195,7 +195,8 @@ function freshCardNav(incident: DecisionIncident): CardNav {
   return { open: "cockpit", cursor: menuFor(incident)[0] ?? "reject" };
 }
 
-function sameStage(a: Incident, b: Incident): boolean {
+/** Whether two versions of an incident show the same stage; boards arrive as new objects. */
+export function sameStage(a: Incident, b: Incident): boolean {
   return a.stage === b.stage || JSON.stringify(a.stage) === JSON.stringify(b.stage);
 }
 

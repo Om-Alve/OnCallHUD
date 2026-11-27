@@ -20,6 +20,7 @@ import {
   type Lens,
   lensAfterBoard,
   micOpen,
+  sameStage,
   withSeen,
 } from "./view";
 import { advanceVoice, leaveVoice, voiceAfterSocketLoss, voiceTickIn, withLevel } from "./voice";
@@ -42,12 +43,13 @@ function receive(state: AppState, raw: ServerMessage): Step {
       effects: [],
     };
   }
+  const lens = lensAfterBoard(state.lens, state.board, message);
   return {
     state: {
       ...state,
-      error: null,
+      error: errorAfterBoard(state, lens),
       board: message,
-      lens: lensAfterBoard(state.lens, state.board, message),
+      lens,
       clockOffset: message.serverTime - state.now,
       restored: null,
       openedWithoutSnapshot: null,
@@ -55,6 +57,22 @@ function receive(state: AppState, raw: ServerMessage): Step {
     // The raw board, so a restart restores exactly what the server sent.
     effects: raw.type === "BOARD" ? [{ type: "persist", message: raw }] : [],
   };
+}
+
+/**
+ * A refusal stays until the next input or until the card it answered changes. With several
+ * incidents, boards about the others arrive every few seconds and must not wipe it. A board after
+ * a reconnect, or after a restored one, ends a "Not live" hint.
+ */
+function errorAfterBoard(state: AppState, lens: Lens): string | null {
+  const before = state.lens.focus;
+  const after = lens.focus;
+  if (state.error === null || state.connection !== "online" || state.restored !== null) return null;
+  if (before === null || after === null || before.phase === "closed" || after.phase === "closed") {
+    return null;
+  }
+  if (cardId(before) !== cardId(after) || !sameStage(before.incident, after.incident)) return null;
+  return state.error;
 }
 
 /** How long after the socket opens the plugin waits for a board before asking over HTTP. */
