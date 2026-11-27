@@ -1,7 +1,7 @@
 import { CONNECTION_MARK } from "../src/screens/chrome";
 import { board, closed, stages } from "./fixtures";
 import type { Snapshot } from "./hub";
-import { type PageLine, runScenario } from "./rig";
+import { has, hint, online, type PageLine, runScenario, sleep } from "./rig";
 
 const snapshot: Snapshot = board([], {
   recent: [
@@ -17,26 +17,23 @@ const snapshot: Snapshot = board([], {
   ],
 });
 
-const statusLine = (page: PageLine) => page.texts.at(-1) ?? "";
-const showsServices = (page: PageLine) =>
-  page.texts.some((t) => t.includes("checkout-api, auth-api, worker (0 active)"));
+const showsServices = (page: PageLine) => has(page, "checkout-api, auth-api, worker (0 active)");
 
 await runScenario("sim:standby", { snapshot }, async (rig) => {
   const start = await rig.mark();
   await rig.waitForPage(
     "standby with the hub's services and the online mark",
     start,
-    (p) =>
-      p.screen === "standby" && showsServices(p) && statusLine(p).endsWith(CONNECTION_MARK.online),
+    (p) => p.screen === "standby" && showsServices(p) && online(p),
   );
   rig.pass(`standby shows the hub's services and "${CONNECTION_MARK.online}"`);
   rig.pass(`saved ${await rig.screenshot("standby-online")}`);
 
-  const beforeTap = rig.hub.received.length;
+  const beforeTap = rig.hub.log.length;
   const tapMark = await rig.mark();
   await rig.input("click");
   await rig.waitFor("the hub to receive SYNC", () =>
-    rig.hub.received.slice(beforeTap).some((m) => m.type === "SYNC"),
+    rig.hub.log.slice(beforeTap).some((r) => r.message.type === "SYNC"),
   );
   await rig.waitFor("a send-SYNC effect line", async () =>
     (await rig.effects(tapMark)).some(
@@ -48,7 +45,7 @@ await runScenario("sim:standby", { snapshot }, async (rig) => {
   const stopMark = await rig.mark();
   await rig.hub.stop();
   const offline = await rig.waitForPage("the offline mark after the hub stops", stopMark, (p) =>
-    statusLine(p).endsWith(CONNECTION_MARK.offline),
+    hint(p).endsWith(CONNECTION_MARK.offline),
   );
   if (!showsServices(offline)) throw new Error("offline page dropped the last known services");
   rig.pass(`hub stopped: page shows "${CONNECTION_MARK.offline}" and keeps the last services`);
@@ -56,9 +53,7 @@ await runScenario("sim:standby", { snapshot }, async (rig) => {
 
   const restartMark = await rig.mark();
   await rig.hub.start();
-  await rig.waitForPage("the online mark after the hub restarts", restartMark, (p) =>
-    statusLine(p).endsWith(CONNECTION_MARK.online),
-  );
+  await rig.waitForPage("the online mark after the hub restarts", restartMark, online);
   rig.pass(`hub restarted: page shows "${CONNECTION_MARK.online}" again with no input`);
   rig.pass(`saved ${await rig.screenshot("standby-reconnected")}`);
 
@@ -67,14 +62,15 @@ await runScenario("sim:standby", { snapshot }, async (rig) => {
   const apiBefore = rig.hub.authorized.api;
   const panelMark = await rig.mark();
   await rig.input("context_menu");
-  await rig.waitFor("an authorized GET /api/incidents/active", () =>
-    rig.hub.authorized.api > apiBefore ? true : undefined,
+  await rig.waitFor(
+    "an authorized GET /api/incidents/active",
+    () => rig.hub.authorized.api > apiBefore,
   );
   const failed = (await rig.console(panelMark)).filter((e) => e.message.startsWith("[hydrate]"));
   if (failed.length > 0) throw new Error(`hydrate warned: ${failed[0]?.message}`);
   // A double click closes the panel without reaching the app.
   await rig.input("double_click");
-  await new Promise((r) => setTimeout(r, 500));
+  await sleep(500);
   rig.pass("the system panel made the plugin hydrate with the HUD token over HTTP");
 
   const exitMark = await rig.mark();
@@ -83,6 +79,6 @@ await runScenario("sim:standby", { snapshot }, async (rig) => {
     (await rig.effects(exitMark)).some((e) => e.effect.type === "exit"),
   );
   rig.pass("double_click produced the exit effect");
-  await new Promise((r) => setTimeout(r, 500));
+  await sleep(500);
   rig.pass(`saved ${await rig.screenshot("standby-exit")}`);
 });

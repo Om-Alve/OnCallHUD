@@ -2,9 +2,19 @@ import { execFile } from "node:child_process";
 import { resolve } from "node:path";
 import { promisify } from "node:util";
 import { parseServerMessage } from "@oncall-hud/protocol";
-import { CONNECTION_MARK } from "../src/screens/chrome";
-import { codeOnPage } from "./owner";
-import { type BaseRig, type PageLine, runServerScenario, SIM_DEVICE_NAME } from "./rig";
+import {
+  ACCEPT_HOLD_MS,
+  type BaseRig,
+  codeOnPage,
+  fail,
+  has,
+  hold,
+  online,
+  runServerScenario,
+  SIM_DEVICE_NAME,
+  sleep,
+  triggerCrash,
+} from "./rig";
 
 // Pairing from a fresh plugin to the inbox and back: the code on the lens, the owner's approval
 // through `pnpm --filter @oncall-hud/server pair`, the board, an accept the server stamps with the
@@ -14,13 +24,6 @@ import { type BaseRig, type PageLine, runServerScenario, SIM_DEVICE_NAME } from 
 const SERVER_PORT = 8799;
 const SERVER_DIR = resolve(import.meta.dirname, "../../server");
 const run = promisify(execFile);
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-const has = (page: PageLine, fragment: string) => page.texts.some((t) => t.includes(fragment));
-const online = (page: PageLine) => (page.texts.at(-1) ?? "").endsWith(CONNECTION_MARK.online);
-
-function fail(message: string): never {
-  throw new Error(message);
-}
 
 /** Runs one of the server's owner scripts as pnpm would, with OWNER_SECRET alone from the rig. */
 async function ownerScript(rig: BaseRig, script: string, args: string[]): Promise<string> {
@@ -37,13 +40,6 @@ async function ownerScript(rig: BaseRig, script: string, args: string[]): Promis
     },
   );
   return stdout.trim();
-}
-
-async function holdFor(rig: BaseRig, ms: number): Promise<void> {
-  const pressedAt = Date.now();
-  await rig.input("long_press");
-  await sleep(ms - (Date.now() - pressedAt));
-  await rig.input("long_press_release");
 }
 
 const env = {
@@ -89,12 +85,7 @@ await runServerScenario("sim:pair", { port: SERVER_PORT, env, pairing: "manual" 
 
   // 3. An accept from these glasses is stamped with their identity by the server.
   const crashMark = await rig.mark();
-  const crash = await fetch(`${rig.serverUrl}/api/demo/trigger-crash`, {
-    method: "POST",
-    headers: rig.apiHeaders,
-  });
-  if (crash.status !== 202) fail(`trigger-crash answered ${crash.status}`);
-  const { incidentId } = (await crash.json()) as { incidentId: string };
+  const { incidentId } = await triggerCrash(rig);
   await rig.waitForPage(
     "the cockpit with the fix",
     crashMark,
@@ -104,7 +95,7 @@ await runServerScenario("sim:pair", { port: SERVER_PORT, env, pairing: "manual" 
   await rig.input("click");
   await rig.waitForPage("the accept confirm", confirmMark, (p) => p.screen === "accept_confirm");
   const holdMark = await rig.mark();
-  await holdFor(rig, 2300);
+  await hold(rig, ACCEPT_HOLD_MS);
   await rig.waitForPage("the watch after the merge", holdMark, (p) => p.screen === "watching");
   const board = parseServerMessage(
     await (

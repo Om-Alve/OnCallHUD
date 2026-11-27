@@ -22,20 +22,25 @@ import {
   SUSPECT,
   stages,
 } from "./fixtures";
-import { type Snapshot, voiceMs } from "./hub";
+import type { Snapshot } from "./hub";
 import { decodePng, firstInkRow, litPixels } from "./png";
-import { type PageLine, type Rig, runScenario } from "./rig";
+import {
+  ACCEPT_HOLD_MS,
+  fail,
+  has,
+  hint,
+  hold,
+  type InputAction,
+  online,
+  type PageLine,
+  type Rig,
+  runScenario,
+  sleep,
+  title,
+} from "./rig";
 
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const SERIES_AFTER_RESTART = [...SERIES, 57];
 
-function fail(message: string): never {
-  throw new Error(message);
-}
-
-const has = (page: PageLine, fragment: string) => page.texts.some((t) => t.includes(fragment));
-const hint = (page: PageLine) => page.texts.at(-1) ?? "";
-const title = (page: PageLine) => page.texts[0] ?? "";
 // The cockpit's menu line, between the panel and the hint.
 const cursorOn = (label: string) => (p: PageLine) => (p.texts[6] ?? "").includes(`▶ ${label}`);
 
@@ -65,10 +70,6 @@ function sparklineVisible(file: string): number {
   return lit;
 }
 
-function sentSince(rig: Rig, from: number, type: string) {
-  return rig.hub.log.slice(from).filter((r) => r.message.type === type);
-}
-
 async function show(
   rig: Rig,
   snapshot: Snapshot,
@@ -83,7 +84,7 @@ async function show(
 
 async function input(
   rig: Rig,
-  action: Parameters<Rig["input"]>[0],
+  action: InputAction,
   screen: string,
   what: string,
   match: (p: PageLine) => boolean = () => true,
@@ -93,23 +94,14 @@ async function input(
   return rig.waitForPage(what, mark, (p) => p.screen === screen && match(p));
 }
 
-/** Holds the ring for `ms`, measured from the press. */
-async function holdFor(rig: Rig, ms: number): Promise<number> {
-  const pressedAt = Date.now();
-  await rig.input("long_press");
-  await sleep(ms - (Date.now() - pressedAt));
-  await rig.input("long_press_release");
-  return pressedAt;
-}
-
 /** Holds 2.3 s on the confirm and checks that exactly one ACCEPT for `proposal` went out. */
 async function acceptHold(rig: Rig, proposal: string, headSha: string): Promise<void> {
   // A screenshot just before can hold up the simulator's input for a few hundred ms.
   await sleep(400);
   const before = rig.hub.log.length;
-  const pressedAt = await holdFor(rig, 2300);
+  const { pressedAt } = await hold(rig, ACCEPT_HOLD_MS);
   await sleep(600);
-  const accepts = sentSince(rig, before, "ACCEPT");
+  const accepts = rig.hub.sentSince(before, "ACCEPT");
   if (accepts.length !== 1) fail(`expected one ACCEPT after a 2.3 s hold, got ${accepts.length}`);
   const after = (accepts[0]?.at ?? 0) - pressedAt;
   // Never before 2 s. The simulator sometimes hands the press to the plugin a few hundred ms late,
@@ -146,11 +138,7 @@ const ORDERS = incident(
 );
 
 await runScenario("sim:screens", { snapshot: STANDBY }, async (rig) => {
-  await rig.waitForPage(
-    "standby online",
-    -1,
-    (p) => p.screen === "standby" && hint(p).endsWith(CONNECTION_MARK.online),
-  );
+  await rig.waitForPage("standby online", -1, (p) => p.screen === "standby" && online(p));
   await shot(rig, "0-standby", "standby with the recent list");
 
   // 1. An alert on an empty board brings up its card: diagnosing, one to three steps.
@@ -212,7 +200,7 @@ await runScenario("sim:screens", { snapshot: STANDBY }, async (rig) => {
   await sleep(2300 - (Date.now() - pressedAt));
   await rig.input("long_press_release");
   await sleep(600);
-  const spanned = sentSince(rig, before, "ACCEPT");
+  const spanned = rig.hub.sentSince(before, "ACCEPT");
   if (spanned.length !== 1) fail(`the hold across the alert sent ${spanned.length} ACCEPTs`);
   if ((await rig.pages(alertMark)).some((p) => p.screen !== "accept_confirm"))
     fail("the new alert moved the lens off the confirm");
@@ -245,7 +233,7 @@ await runScenario("sim:screens", { snapshot: STANDBY }, async (rig) => {
   await rig.waitForPage("the released-early hint", earlyMark, (p) =>
     hint(p).startsWith("Released early"),
   );
-  if (sentSince(rig, early, "ACCEPT").length > 0) fail("a 1 s hold sent ACCEPT");
+  if (rig.hub.sentSince(early, "ACCEPT").length > 0) fail("a 1 s hold sent ACCEPT");
   rig.pass("a 1 s hold sent nothing and says it was released early");
   await acceptHold(rig, "revert", REVERT.pullRequest.headSha);
 
@@ -270,7 +258,7 @@ await runScenario("sim:screens", { snapshot: STANDBY }, async (rig) => {
   await rig.input("click");
   await rig.waitFor(
     "UNDO_ACCEPT at the hub",
-    () => sentSince(rig, beforeUndo, "UNDO_ACCEPT").length === 1,
+    () => rig.hub.sentSince(beforeUndo, "UNDO_ACCEPT").length === 1,
   );
   rig.pass("a tap on the undo bar sent UNDO_ACCEPT");
 
@@ -316,7 +304,7 @@ await runScenario("sim:screens", { snapshot: STANDBY }, async (rig) => {
   await sleep(2500 - (Date.now() - heldAt));
   await rig.input("long_press_release");
   await sleep(400);
-  if (sentSince(rig, beforeInterrupted, "ACCEPT").length > 0)
+  if (rig.hub.sentSince(beforeInterrupted, "ACCEPT").length > 0)
     fail("the interrupted hold sent ACCEPT");
   rig.pass("a re-test mid-hold closed the confirm with its reason and no ACCEPT was sent");
 
@@ -433,7 +421,7 @@ await runScenario("sim:screens", { snapshot: STANDBY }, async (rig) => {
   const beforeKeep = rig.hub.log.length;
   await input(rig, "click", "keep_confirm", "kept", (p) => hint(p).startsWith("Kept"));
   await sleep(300);
-  if (sentSince(rig, beforeKeep, "REJECT").length !== 1) fail("KEEP did not send one REJECT");
+  if (rig.hub.sentSince(beforeKeep, "REJECT").length !== 1) fail("KEEP did not send one REJECT");
   rig.pass("tap on the keep confirm sent one REJECT");
 
   // 12. Closed cards, each drawn from the stage in recent, until a tap.
@@ -484,7 +472,7 @@ await runScenario("sim:screens", { snapshot: STANDBY }, async (rig) => {
   const beforeReject = rig.hub.log.length;
   await input(rig, "click", "reject_confirm", "rejected", (p) => hint(p).startsWith("Rejected"));
   await sleep(300);
-  if (sentSince(rig, beforeReject, "REJECT").length !== 1) fail("expected one REJECT");
+  if (rig.hub.sentSince(beforeReject, "REJECT").length !== 1) fail("expected one REJECT");
   rig.pass("the reject confirm sent exactly one REJECT");
   await show(
     rig,
@@ -509,9 +497,9 @@ await runScenario("sim:screens", { snapshot: STANDBY }, async (rig) => {
   await rig.input("click");
   await rig.waitFor(
     "RUNBOOK_STEP_CHECK at the hub",
-    () => sentSince(rig, beforeCheck, "RUNBOOK_STEP_CHECK").length === 1,
+    () => rig.hub.sentSince(beforeCheck, "RUNBOOK_STEP_CHECK").length === 1,
   );
-  const check = JSON.stringify(sentSince(rig, beforeCheck, "RUNBOOK_STEP_CHECK")[0]?.message);
+  const check = JSON.stringify(rig.hub.sentSince(beforeCheck, "RUNBOOK_STEP_CHECK")[0]?.message);
   if (check !== '{"type":"RUNBOOK_STEP_CHECK","incidentId":"INC-212","stepIndex":1,"checked":true}')
     fail(`sent ${check}`);
   rig.pass(`a tap on step 2 sent ${check}`);
@@ -561,7 +549,7 @@ await runScenario("sim:screens", { snapshot: STANDBY }, async (rig) => {
   await shot(rig, "15-cockpit-longest", "cockpit with 38 and 42 character lines");
   await show(
     rig,
-    board([{ ...ready, runbook: undefined } as Incident]),
+    board([{ ...ready, runbook: undefined }]),
     "cockpit",
     "no runbook",
     (p) => !(p.texts[6] ?? "").includes("RUNBOOK"),
@@ -595,22 +583,21 @@ await runScenario("sim:screens", { snapshot: STANDBY }, async (rig) => {
   const voices = await rig.waitFor(
     "VOICE_TWEAK at the hub",
     () => {
-      const sent = sentSince(rig, beforeVoice, "VOICE_TWEAK");
+      const sent = rig.hub.sentSince(beforeVoice, "VOICE_TWEAK");
       return sent.length > 0 ? sent : null;
     },
     { timeoutMs: 5000 },
   );
   await sleep(500);
-  if (sentSince(rig, beforeVoice, "VOICE_TWEAK").length !== 1) fail("expected one VOICE_TWEAK");
-  const audioMs = voiceMs(voices[0]?.message ?? { type: "SYNC" });
+  if (rig.hub.sentSince(beforeVoice, "VOICE_TWEAK").length !== 1) fail("expected one VOICE_TWEAK");
+  const voiceMessage = voices[0]?.message;
+  if (voiceMessage?.type !== "VOICE_TWEAK") fail("the hub's VOICE_TWEAK vanished");
+  const pcm = Buffer.from(voiceMessage.pcmBase64, "base64");
+  const audioMs = pcm.length / 32;
   if (audioMs === 0)
     fail(
       "the VOICE_TWEAK carried no audio: the simulator sent no audio events. Check that macOS lets the simulator use the microphone, or set SIM_AUDIO_DEVICE.",
     );
-  const voiceMessage = voices[0]?.message;
-  const pcm =
-    voiceMessage?.type === "VOICE_TWEAK" ? Buffer.from(voiceMessage.pcmBase64, "base64") : null;
-  if (pcm === null) fail("the hub's VOICE_TWEAK vanished");
   if (pcm.every((b) => b === 0))
     console.log("  warn the audio is all zeros: the input device delivers silence.");
   rig.pass(
@@ -643,7 +630,7 @@ await runScenario("sim:screens", { snapshot: STANDBY }, async (rig) => {
   );
   sparklineVisible(await shot(rig, "16-cockpit-tweaked", "cockpit after the tweak"));
   const slipMark = await rig.mark();
-  await holdFor(rig, 200);
+  await hold(rig, 200);
   await rig.waitForPage(
     "the slip hint",
     slipMark,
@@ -699,8 +686,7 @@ await runScenario("sim:screens", { snapshot: STANDBY }, async (rig) => {
   await rig.waitForPage(
     "the cockpit back online with the new series",
     startMark,
-    (p) =>
-      p.screen === "cockpit" && has(p, "peak 57/min ▲") && hint(p).endsWith(CONNECTION_MARK.online),
+    (p) => p.screen === "cockpit" && has(p, "peak 57/min ▲") && online(p),
   );
   sparklineVisible(await shot(rig, "18-cockpit-reconnected", "cockpit after the hub restart"));
 });

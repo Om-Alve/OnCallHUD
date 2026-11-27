@@ -1,16 +1,22 @@
-import { CONNECTION_MARK } from "../src/screens/chrome";
-import { type BaseRig, type PageLine, runServerScenario } from "./rig";
+import {
+  ACCEPT_HOLD_MS,
+  type BaseRig,
+  has,
+  hint,
+  hold,
+  online,
+  type PageLine,
+  rows,
+  runServerScenario,
+  sleep,
+  title,
+  triggerCrash,
+} from "./rig";
 
 // Two incidents on the real server with fake adapters: the inbox, an accept on one, the other
 // re-testing because of it, an alert that joins the first, and errors after its merge.
 
 const SERVER_PORT = 8798;
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-const has = (page: PageLine, fragment: string) => page.texts.some((t) => t.includes(fragment));
-const title = (page: PageLine) => page.texts[0] ?? "";
-const hint = (page: PageLine) => page.texts.at(-1) ?? "";
-/** The inbox's rows, top to bottom: two lines each, the first with the id and the status. */
-const rows = (page: PageLine) => page.texts.slice(3, -1);
 /** The row of `id` names it with its service and status, and says on its second line what broke. */
 const row = (page: PageLine, id: string, service: string, status: string, what: string) =>
   rows(page).some((r) => {
@@ -32,12 +38,10 @@ const env = {
 
 interface BoardIncident {
   incidentId: string;
-  issues: unknown[];
   stage: {
     phase: string;
     fix?: { status: string };
     revert?: { status: string };
-    rollback?: { status: string };
   };
 }
 
@@ -48,47 +52,25 @@ async function board(rig: BaseRig): Promise<BoardIncident[]> {
   return ((await response.json()) as { incidents: BoardIncident[] }).incidents;
 }
 
-async function trigger(
-  rig: BaseRig,
-  crash: string,
-): Promise<{ incidentId: string; outcome: string }> {
-  const response = await fetch(`${rig.serverUrl}/api/demo/trigger-crash`, {
-    method: "POST",
-    headers: { ...rig.apiHeaders, "content-type": "application/json" },
-    body: JSON.stringify({ crash }),
-  });
-  if (response.status !== 202)
-    throw new Error(`trigger-crash ${crash} answered ${response.status}`);
-  return (await response.json()) as { incidentId: string; outcome: string };
-}
-
 const bothTested = (incident: BoardIncident | undefined) =>
   incident?.stage.phase === "ready" &&
   incident.stage.fix?.status === "tested" &&
   incident.stage.revert?.status === "tested";
-
-/** Holds the ring for `ms`, measured from the press. */
-async function hold(rig: BaseRig, ms: number): Promise<void> {
-  const pressedAt = Date.now();
-  await rig.input("long_press");
-  await sleep(ms - (Date.now() - pressedAt));
-  await rig.input("long_press_release");
-}
 
 await runServerScenario("sim:e2e board", { port: SERVER_PORT, env }, async (rig) => {
   const start = await rig.mark();
   await rig.waitForPage(
     "standby online against the real server",
     start,
-    (p) => p.screen === "standby" && hint(p).endsWith(CONNECTION_MARK.online),
+    (p) => p.screen === "standby" && online(p),
   );
 
   // Two different crashes: two incidents. The first one's card comes up on its own; the second
   // only shows as a count on it.
   const crashMark = await rig.mark();
-  const first = await trigger(rig, "checkout");
+  const first = await triggerCrash(rig, "checkout");
   await rig.waitForPage("the first incident's card", crashMark, (p) => p.screen === "diagnosing");
-  const second = await trigger(rig, "inventory");
+  const second = await triggerCrash(rig, "inventory");
   if (first.outcome !== "opened" || second.outcome !== "opened") {
     throw new Error(`expected two new incidents, got ${JSON.stringify([first, second])}`);
   }
@@ -153,7 +135,7 @@ await runServerScenario("sim:e2e board", { port: SERVER_PORT, env }, async (rig)
   // A third alert in the same function of the same release joins the first incident: a count on
   // its title, no new incident, and the lens does not move.
   const joinMark = await rig.mark();
-  const joined = await trigger(rig, "checkout-preview");
+  const joined = await triggerCrash(rig, "checkout-preview");
   if (joined.outcome !== "joined" || joined.incidentId !== a) {
     throw new Error(`expected checkout-preview to join ${a}, got ${JSON.stringify(joined)}`);
   }
@@ -218,7 +200,7 @@ await runServerScenario("sim:e2e board", { port: SERVER_PORT, env }, async (rig)
   await rig.input("click");
   await rig.waitForPage("the accept confirm", confirmMark, (p) => p.screen === "accept_confirm");
   const holdMark = await rig.mark();
-  await hold(rig, 2300);
+  await hold(rig, ACCEPT_HOLD_MS);
   await rig.waitForPage("the undo bar", holdMark, (p) => p.screen === "undo");
   await rig.waitForPage(`${a} watching`, holdMark, (p) => p.screen === "watching");
   rig.pass(`${a} merged and the lens watches it`);
@@ -292,7 +274,7 @@ await runServerScenario("sim:e2e board", { port: SERVER_PORT, env }, async (rig)
 
   // The same issue again after the grace period: errors continued, and the first one regresses.
   const regressMark = await rig.mark();
-  const again = await trigger(rig, "checkout");
+  const again = await triggerCrash(rig, "checkout");
   if (again.outcome !== "seen" || again.incidentId !== a) {
     throw new Error(`expected the checkout crash to count on ${a}, got ${JSON.stringify(again)}`);
   }

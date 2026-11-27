@@ -1,41 +1,15 @@
 import { CONNECTION_MARK } from "../src/screens/chrome";
 import { NOT_LIVE } from "../src/state";
 import { board, FIX, incident, OTHERS, STANDBY, stages } from "./fixtures";
-import { type PageLine, type Rig, runScenario } from "./rig";
-
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-const hint = (page: PageLine) => page.texts.at(-1) ?? "";
-const has = (page: PageLine, fragment: string) => page.texts.some((t) => t.includes(fragment));
-
-function fail(message: string): never {
-  throw new Error(message);
-}
-
-async function holdFor(rig: Rig, ms: number): Promise<void> {
-  const pressedAt = Date.now();
-  await rig.input("long_press");
-  await sleep(ms - (Date.now() - pressedAt));
-  await rig.input("long_press_release");
-}
-
-const accepts = (rig: Rig, from: number) =>
-  rig.hub.log.slice(from).filter((r) => r.message.type === "ACCEPT");
+import { ACCEPT_HOLD_MS, fail, has, hint, hold, online, runScenario, sleep } from "./rig";
 
 await runScenario("sim:restore", { snapshot: STANDBY }, async (rig) => {
-  await rig.waitForPage(
-    "standby online",
-    -1,
-    (p) => p.screen === "standby" && hint(p).endsWith(CONNECTION_MARK.online),
-  );
+  await rig.waitForPage("standby online", -1, (p) => p.screen === "standby" && online(p));
   // Two incidents: the saved board brings back the inbox, not one card.
   const saved = board([incident(stages.ready), OTHERS.billing]);
   const inboxMark = await rig.mark();
   rig.hub.show(saved);
-  await rig.waitForPage(
-    "the live inbox",
-    inboxMark,
-    (p) => p.screen === "inbox" && hint(p).endsWith(CONNECTION_MARK.online),
-  );
+  await rig.waitForPage("the live inbox", inboxMark, (p) => p.screen === "inbox" && online(p));
   // The persist effect runs right after the page; give setLocalStorage a moment to land.
   await sleep(500);
   const persisted = (await rig.effects(inboxMark)).filter((e) => e.effect.type === "persist");
@@ -84,7 +58,7 @@ await runScenario("sim:restore", { snapshot: STANDBY }, async (rig) => {
   await rig.input("click");
   await rig.waitForPage("the accept confirm", confirmMark, (p) => p.screen === "accept_confirm");
   const holdMark = await rig.mark();
-  await holdFor(rig, 2300);
+  await hold(rig, ACCEPT_HOLD_MS);
   await rig.waitForPage(
     "the not-live hint on the confirm",
     holdMark,
@@ -109,18 +83,20 @@ await runScenario("sim:restore", { snapshot: STANDBY }, async (rig) => {
     liveMark,
     (p) =>
       p.screen === "accept_confirm" &&
-      hint(p).endsWith(CONNECTION_MARK.online) &&
+      online(p) &&
       !hint(p).startsWith("Saved") &&
       !hint(p).startsWith("×"),
   );
   rig.pass("the hub came back: the confirm is still open and the lens is live");
   rig.pass(`saved ${await rig.screenshot("restore-5-live-again")}`);
 
-  const pressedAt = Date.now();
-  await holdFor(rig, 2300);
-  await rig.waitFor("ACCEPT at the hub", () => accepts(rig, beforeAccept).length === 1);
+  const { pressedAt } = await hold(rig, ACCEPT_HOLD_MS);
+  await rig.waitFor(
+    "ACCEPT at the hub",
+    () => rig.hub.sentSince(beforeAccept, "ACCEPT").length === 1,
+  );
   await sleep(500);
-  const sent = accepts(rig, beforeAccept);
+  const sent = rig.hub.sentSince(beforeAccept, "ACCEPT");
   if (sent.length !== 1) fail(`expected one ACCEPT, the hub got ${sent.length}`);
   const message = JSON.stringify(sent[0]?.message);
   const expected = JSON.stringify({

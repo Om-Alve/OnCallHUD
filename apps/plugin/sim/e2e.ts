@@ -1,10 +1,6 @@
-import { HOLD_TO_ACCEPT_MS } from "@oncall-hud/protocol";
-import { CONNECTION_MARK } from "../src/screens/chrome";
-import { type PageLine, runServerScenario } from "./rig";
+import { ACCEPT_HOLD_MS, has, hold, online, runServerScenario, sleep, triggerCrash } from "./rig";
 
 const SERVER_PORT = 8796;
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-const has = (page: PageLine, fragment: string) => page.texts.some((t) => t.includes(fragment));
 
 // Only what the server needs: every credential is absent, so every adapter is its fake. A short
 // watch, so the merged fix resolves within the run (PLAN-2 section 6.2).
@@ -20,21 +16,13 @@ await runServerScenario("sim:e2e", { port: SERVER_PORT, env }, async (rig) => {
   await rig.waitForPage(
     "standby online against the real server",
     start,
-    (p) =>
-      p.screen === "standby" &&
-      has(p, "ALL SYSTEMS NOMINAL") &&
-      (p.texts.at(-1) ?? "").endsWith(CONNECTION_MARK.online),
+    (p) => p.screen === "standby" && has(p, "ALL SYSTEMS NOMINAL") && online(p),
   );
   rig.pass("standby shows the real server's status");
   rig.pass(`saved ${await rig.screenshot("e2e-1-standby")}`);
 
   const crashMark = await rig.mark();
-  const response = await fetch(`${rig.serverUrl}/api/demo/trigger-crash`, {
-    method: "POST",
-    headers: rig.apiHeaders,
-  });
-  if (response.status !== 202) throw new Error(`trigger-crash answered ${response.status}`);
-  const { incidentId } = (await response.json()) as { incidentId: string };
+  const { incidentId } = await triggerCrash(rig);
   rig.pass(`POST /api/demo/trigger-crash opened ${incidentId}`);
 
   await rig.waitForPage("the diagnosing screen", crashMark, (p) => p.screen === "diagnosing");
@@ -86,16 +74,13 @@ await runServerScenario("sim:e2e", { port: SERVER_PORT, env }, async (rig) => {
   await rig.input("click");
   await rig.waitForPage("the accept confirm", confirmMark, (p) => p.screen === "accept_confirm");
   const holdMark = await rig.mark();
-  const pressedAt = Date.now();
-  await rig.input("long_press");
-  await sleep(2300 - (Date.now() - pressedAt));
-  await rig.input("long_press_release");
+  await hold(rig, ACCEPT_HOLD_MS);
   const effects = (await rig.effects(holdMark)).filter(
     (e) => e.effect.type === "send" && JSON.stringify(e.effect.message).includes('"ACCEPT"'),
   );
   if (effects.length !== 1)
     throw new Error(`expected one ACCEPT, the plugin sent ${effects.length}`);
-  rig.pass(`a ${HOLD_TO_ACCEPT_MS / 1000 + 0.3} s hold sent one ACCEPT for the fix`);
+  rig.pass(`a ${ACCEPT_HOLD_MS / 1000} s hold sent one ACCEPT for the fix`);
 
   await rig.waitForPage(
     "the undo bar",

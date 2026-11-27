@@ -1,5 +1,6 @@
 import type { Incident, Proposal } from "@oncall-hud/protocol";
 import {
+  counted,
   FIX,
   fixtures,
   LONG_RUNBOOK,
@@ -7,6 +8,7 @@ import {
   REVERT,
   ROLLBACK,
   SERIES,
+  SHA,
   SUSPECT,
 } from "../src/test-fixtures";
 
@@ -17,13 +19,11 @@ export { FIX, LONG_RUNBOOK, REVERT, ROLLBACK, SERIES, SUSPECT };
 export const OPENED_AT = Date.now() - 12 * 60_000;
 
 const f = fixtures(OPENED_AT);
-export const { stages, closed } = f;
+export const { stages, closed, incident } = f;
 
 /** A board as the hub sends it, built now. */
 export const board: typeof f.board = (incidents, options = {}) =>
   f.board(incidents, { serverTime: Date.now(), ...options });
-
-export const incident = f.incident;
 
 export const STANDBY = board([], {
   recent: [closed(stages.resolved, "INC-203")],
@@ -53,8 +53,8 @@ export const LONGEST_FIX = "Guard empty cart.items -> return 400 (PR3)";
 export const FIX_TWEAKED: Proposal = {
   ...FIX,
   summary: "Log a warning to Sentry, then return 400",
-  tests: { ...FIX.tests, kind: "counted", command: "npm test", passed: 19, total: 19 },
-  pullRequest: { ...FIX.pullRequest, headSha: "9d0e1f2a3b4c5d6e7f8091a2b3c4d5e6f7a8b9c0" },
+  tests: counted(19),
+  pullRequest: { ...FIX.pullRequest, headSha: SHA.fixRevised },
 };
 
 /** The detail the real agent produced for the empty-cart fix, with its tabs and a wide test line. */

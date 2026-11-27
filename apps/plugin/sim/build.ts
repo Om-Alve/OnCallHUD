@@ -1,23 +1,17 @@
 import { readFileSync } from "node:fs";
 import { GLASS_HEIGHT, GLASS_WIDTH } from "@oncall-hud/protocol";
-import { BODY_TOP, HINT_Y } from "../src/screens/chrome";
+import { BODY_TOP, HINT_Y, RIGHT } from "../src/screens/chrome";
 import { STANDBY } from "./fixtures";
 import { decodePng, litPixels, type Rgba } from "./png";
-import { type Rig, runScenario } from "./rig";
+import { fail, type Rig, runScenario, sleep } from "./rig";
 
 // The standby scenario against a production build served by `vite preview`. The build writes no
 // "[page]" or "[effect]" lines, so every check reads the hub or the glasses screenshot.
 
 const BODY = { x: 0, y: BODY_TOP, width: GLASS_WIDTH, height: HINT_Y - BODY_TOP };
 // The connection mark at the right end of the hint line, right of the clock.
-const MARK = { x: 515, y: HINT_Y, width: 560 - 515, height: GLASS_HEIGHT - HINT_Y };
+const MARK = { x: 515, y: HINT_Y, width: RIGHT - 515, height: GLASS_HEIGHT - HINT_Y };
 const WHOLE = { x: 0, y: 0, width: GLASS_WIDTH, height: GLASS_HEIGHT };
-
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-
-function fail(message: string): never {
-  throw new Error(message);
-}
 
 async function capture(rig: Rig, name: string): Promise<Rgba> {
   return decodePng(readFileSync(await rig.screenshot(name)));
@@ -43,10 +37,10 @@ await runScenario("sim:build", { snapshot: STANDBY, app: "build" }, async (rig) 
   if (body < 2000) fail(`the standby body is nearly empty (${body} lit pixels)`);
   rig.pass(`the production build connected to the hub and drew standby (${body} lit pixels)`);
 
-  const before = rig.hub.received.length;
+  const before = rig.hub.log.length;
   await rig.input("click");
   await rig.waitFor("the hub to receive SYNC", () =>
-    rig.hub.received.slice(before).some((m) => m.type === "SYNC"),
+    rig.hub.log.slice(before).some((r) => r.message.type === "SYNC"),
   );
   rig.pass("click sent SYNC and the hub received it");
 

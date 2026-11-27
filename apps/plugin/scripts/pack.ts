@@ -54,9 +54,8 @@ const { httpBase } = parseConfig(serverUrl);
 
 run(join(PLUGIN_DIR, "node_modules/.bin/vite"), ["build"], { VITE_SERVER_URL: serverUrl });
 
-const built = files(DIST).map((f) => relative(DIST, f));
-if (built.some((f) => f.includes("probe"))) fail(`the build contains the probe page: ${built}`);
-const bundle = built
+const bundle = files(DIST)
+  .map((f) => relative(DIST, f))
   .filter((f) => f.endsWith(".js"))
   .map((f) => readFileSync(join(DIST, f), "utf8"))
   .join("\n");

@@ -2,7 +2,6 @@ import { randomBytes, randomInt } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import {
   type BoardMessage,
-  base64DecodedLength,
   type ClientMessage,
   type DeviceIdentity,
   HUD_SUBPROTOCOL,
@@ -21,8 +20,11 @@ import { type WebSocket, WebSocketServer } from "ws";
 
 export type Snapshot = BoardMessage;
 
-/** Handles a request the hub itself does not know, or returns false to let it 404. */
-export type ExtraRoute = (req: IncomingMessage, res: ServerResponse) => boolean;
+export interface Received {
+  /** Date.now() when the frame arrived. */
+  at: number;
+  message: ClientMessage;
+}
 
 /**
  * Stands in for apps/server on the wire: /ws/hud sends the current BOARD on connect and on SYNC,
@@ -31,33 +33,28 @@ export type ExtraRoute = (req: IncomingMessage, res: ServerResponse) => boolean;
  * `approve` instead of the owner's routes, and like the server it refuses /ws/hud and /api without
  * a token it issued, so a scenario that gets this far proves the plugin presented one.
  */
-export interface Received {
-  /** Date.now() when the frame arrived. */
-  at: number;
-  message: ClientMessage;
-}
-
 export class ScriptedHub {
   readonly port: number;
-  readonly received: ClientMessage[] = [];
   readonly log: Received[] = [];
-  readonly rejected: string[] = [];
   /** Requests refused for a missing or unknown device token, as "METHOD path". */
   readonly refused: string[] = [];
   /** Sockets and /api requests (other than GET /api/device) that presented a token it issued. */
   readonly authorized = { sockets: 0, api: 0 };
   private snapshot: Snapshot;
-  private readonly extraRoute: ExtraRoute | undefined;
   private server: Server | null = null;
   private wss: WebSocketServer | null = null;
   /** By pairing id. */
   private readonly pairings = new Map<string, { code: string; name: string | null }>();
   private readonly devices = new Map<string, DeviceIdentity>();
 
-  constructor(port: number, snapshot: Snapshot, extraRoute?: ExtraRoute) {
+  constructor(port: number, snapshot: Snapshot) {
     this.port = port;
     this.snapshot = snapshot;
-    this.extraRoute = extraRoute;
+  }
+
+  /** The messages of `type` in the log from index `from` on. */
+  sentSince(from: number, type: ClientMessage["type"]): Received[] {
+    return this.log.slice(from).filter((r) => r.message.type === type);
   }
 
   /** The codes waiting for approval, as the lens shows them. */
@@ -84,10 +81,6 @@ export class ScriptedHub {
     return { token, device };
   }
 
-  get running(): boolean {
-    return this.server !== null;
-  }
-
   get clients(): number {
     return this.wss?.clients.size ?? 0;
   }
@@ -102,7 +95,7 @@ export class ScriptedHub {
     this.push(snapshot);
   }
 
-  push(message: ServerMessage): void {
+  private push(message: ServerMessage): void {
     for (const socket of this.wss?.clients ?? []) this.send(socket, message);
   }
 
@@ -155,15 +148,10 @@ export class ScriptedHub {
       try {
         json = JSON.parse(text);
       } catch {
-        this.rejected.push(text);
         return;
       }
       const parsed = parseClientMessage(json);
-      if (!parsed.ok) {
-        this.rejected.push(text);
-        return;
-      }
-      this.received.push(parsed.message);
+      if (!parsed.ok) return;
       this.log.push({ at: Date.now(), message: parsed.message });
       if (parsed.message.type === "SYNC") this.send(ws, this.snapshot);
     });
@@ -240,7 +228,6 @@ export class ScriptedHub {
       res.end(JSON.stringify(this.snapshot));
       return;
     }
-    if (this.extraRoute?.(req, res)) return;
     res.statusCode = 404;
     res.end("not found");
   }
@@ -253,10 +240,4 @@ function newCode(): string {
     code += PAIRING_CODE_ALPHABET[randomInt(PAIRING_CODE_ALPHABET.length)];
   }
   return code;
-}
-
-/** Milliseconds of 16 kHz 16-bit mono audio in a VOICE_TWEAK. */
-export function voiceMs(message: ClientMessage): number {
-  if (message.type !== "VOICE_TWEAK") return 0;
-  return base64DecodedLength(message.pcmBase64) / 32;
 }

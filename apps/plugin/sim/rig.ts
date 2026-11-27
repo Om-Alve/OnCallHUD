@@ -4,9 +4,22 @@ import { createWriteStream, mkdirSync, mkdtempSync, rmSync, writeFileSync } from
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { bearer } from "@oncall-hud/protocol";
-import { type ExtraRoute, ScriptedHub, type Snapshot } from "./hub";
-import { approveCode, codeOnPage, listDevices, pairDevice, revokeDevices } from "./owner";
+import {
+  type BoardMessage,
+  bearer,
+  HOLD_TO_ACCEPT_MS,
+  parseServerMessage,
+} from "@oncall-hud/protocol";
+import { ENV_FILE, readEnvValue } from "../../server/scripts/env-file";
+import {
+  approvePairing,
+  listDevices,
+  pairDevice,
+  pairReplacing,
+  revokeDevice,
+} from "../../server/src/owner-client";
+import { CONNECTION_MARK } from "../src/screens/chrome";
+import { ScriptedHub, type Snapshot } from "./hub";
 
 const PLUGIN_DIR = resolve(import.meta.dirname, "..");
 export const ARTIFACTS_DIR = resolve(PLUGIN_DIR, "../../artifacts/sim");
@@ -60,7 +73,6 @@ export interface RigOptions {
    * can observe it. */
   app?: "dev" | "build";
   snapshot: Snapshot;
-  extraRoute?: ExtraRoute;
 }
 
 export interface ServerRigOptions {
@@ -81,8 +93,9 @@ export interface BaseRig {
   serverUrl: string;
   /** OWNER_SECRET of the backend, or null for the scripted hub, which approves codes itself. */
   ownerSecret: string | null;
-  /** The Authorization header for the backend's /api routes: a device the rig paired for itself,
-   * not the plugin's. */
+  /** The device token the rig paired for itself, not the plugin's. */
+  apiToken: string;
+  /** The Authorization header for the backend's /api routes, carrying `apiToken`. */
   apiHeaders: Record<string, string>;
   input(action: InputAction): Promise<void>;
   screenshot(name: string): Promise<string>;
@@ -97,7 +110,12 @@ export interface BaseRig {
     options?: WaitOptions,
   ): Promise<T>;
   /** Waits for a "[page]" line after `since` that satisfies `match`. */
-  waitForPage(what: string, since: number, match: (page: PageLine) => boolean): Promise<PageLine>;
+  waitForPage(
+    what: string,
+    since: number,
+    match: (page: PageLine) => boolean,
+    options?: WaitOptions,
+  ): Promise<PageLine>;
   /** Stops the simulator this rig launched and launches it again on the same page, the way the
    * WebView restarts on a phone. Console ids start again from 0 afterwards. */
   relaunchSimulator(): Promise<void>;
@@ -106,11 +124,90 @@ export interface BaseRig {
 
 export interface Rig extends BaseRig {
   hub: ScriptedHub;
-  hubUrl: string;
 }
 
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+export const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const STORAGE_FLUSH_MS = 2000;
+
+export function fail(message: string): never {
+  throw new Error(message);
+}
+
+export const has = (page: PageLine, fragment: string) =>
+  page.texts.some((t) => t.includes(fragment));
+export const title = (page: PageLine) => page.texts[0] ?? "";
+/** The hint line, at the bottom of every page. */
+export const hint = (page: PageLine) => page.texts.at(-1) ?? "";
+export const online = (page: PageLine) => hint(page).endsWith(CONNECTION_MARK.online);
+/** The inbox's rows, top to bottom: two lines each, the first with the id and the status. */
+export const rows = (page: PageLine) => page.texts.slice(3, -1);
+
+/** Comfortably past HOLD_TO_ACCEPT_MS, for a hold that must accept. */
+export const ACCEPT_HOLD_MS = HOLD_TO_ACCEPT_MS + 300;
+
+/** Holds the ring for `ms`, measured from the press. */
+export async function hold(
+  rig: BaseRig,
+  ms: number,
+): Promise<{ pressedAt: number; releasedAt: number }> {
+  const pressedAt = Date.now();
+  await rig.input("long_press");
+  await sleep(ms - (Date.now() - pressedAt));
+  await rig.input("long_press_release");
+  return { pressedAt, releasedAt: Date.now() };
+}
+
+/** The local time as YYYYMMDD-HHMMSS, so a run's screenshots sort together. */
+export function runStamp(): string {
+  const pad = (n: number) => String(n).padStart(2, "0");
+  const now = new Date();
+  return `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
+}
+
+/** The backend's board, as the rig's own device reads it. */
+export async function activeBoard(rig: BaseRig): Promise<BoardMessage> {
+  const parsed = parseServerMessage(
+    await (
+      await fetch(`${rig.serverUrl}/api/incidents/active`, { headers: rig.apiHeaders })
+    ).json(),
+  );
+  if (!parsed.ok) fail(`the server's board does not parse: ${parsed.error}`);
+  if (parsed.message.type !== "BOARD") fail(`the server answered ${parsed.message.type}`);
+  return parsed.message;
+}
+
+/** POST /api/demo/trigger-crash on a server with fake adapters, with no body unless `crash` is
+ * given. */
+export async function triggerCrash(
+  rig: BaseRig,
+  crash?: string,
+): Promise<{ incidentId: string; outcome: string }> {
+  const response = await fetch(
+    `${rig.serverUrl}/api/demo/trigger-crash`,
+    crash === undefined
+      ? { method: "POST", headers: rig.apiHeaders }
+      : {
+          method: "POST",
+          headers: { ...rig.apiHeaders, "content-type": "application/json" },
+          body: JSON.stringify({ crash }),
+        },
+  );
+  if (response.status !== 202) {
+    throw new Error(
+      `trigger-crash${crash === undefined ? "" : ` ${crash}`} answered ${response.status}`,
+    );
+  }
+  return (await response.json()) as { incidentId: string; outcome: string };
+}
+
+/** The code on a pairing page, as its instructions line spells it ("K7QM-4XHT"). */
+export function codeOnPage(texts: string[]): string | undefined {
+  for (const text of texts) {
+    const match = / pair ([A-Z0-9]{4}-[A-Z0-9]{4})/.exec(text);
+    if (match) return match[1];
+  }
+  return undefined;
+}
 
 function hubPort(): number {
   const raw = process.env.SIM_HUB_PORT;
@@ -210,11 +307,12 @@ class Processes {
 }
 
 async function stopGroup(child: ChildProcess): Promise<void> {
-  if (child.pid === undefined || child.exitCode !== null || child.signalCode !== null) return;
+  const pid = child.pid;
+  if (pid === undefined || child.exitCode !== null || child.signalCode !== null) return;
   const exited = new Promise<void>((r) => child.once("exit", () => r()));
   const signal = (sig: NodeJS.Signals) => {
     try {
-      process.kill(-(child.pid as number), sig);
+      process.kill(-pid, sig);
     } catch {}
   };
   signal("SIGTERM");
@@ -289,6 +387,7 @@ function makeRig(
   const rig: BaseRig = {
     serverUrl,
     ownerSecret,
+    apiToken,
     apiHeaders: bearer(apiToken),
     async input(action) {
       await automation("/api/input", {
@@ -321,11 +420,11 @@ function makeRig(
     waitFor(what, probe, options = {}) {
       return poll(what, probe, options);
     },
-    waitForPage(what, since, match) {
+    waitForPage(what, since, match, options = {}) {
       return poll(
         what,
         async () => (await pages(since)).filter(match).at(-1),
-        { timeoutMs: 20000 },
+        { timeoutMs: 20000, ...options },
         () => lastPages(since),
       );
     },
@@ -368,17 +467,21 @@ const runSecret = () => randomBytes(24).toString("hex");
 
 /** Approves the code the plugin shows on the lens (read from its "[page]" line) with the owner
  * secret, and waits until the server lists the glasses as connected. */
-async function pairOnServer(rig: BaseRig, ownerSecret: string, since: number): Promise<void> {
+async function pairOnServer(rig: BaseRig, ownerSecret: string): Promise<void> {
   // Glasses an earlier run paired under this name are sent back to pairing, so every run shows a
   // code, also against a server that outlives runs.
-  await revokeDevices(rig.serverUrl, ownerSecret, SIM_DEVICE_NAME);
+  for (const device of await listDevices(rig.serverUrl, ownerSecret)) {
+    if (device.name === SIM_DEVICE_NAME) {
+      await revokeDevice(rig.serverUrl, ownerSecret, device.deviceId);
+    }
+  }
   const page = await rig.waitForPage(
     "the pairing screen with a code",
-    since,
+    -1,
     (p) => p.screen === "pair" && codeOnPage(p.texts) !== undefined,
   );
   const code = codeOnPage(page.texts) as string;
-  await approveCode(rig.serverUrl, ownerSecret, code, SIM_DEVICE_NAME);
+  await approvePairing(rig.serverUrl, ownerSecret, code, SIM_DEVICE_NAME);
   await rig.waitFor(
     "the paired glasses to connect",
     async () =>
@@ -401,11 +504,12 @@ async function run<R>(
   body: (rig: R) => Promise<void>,
 ): Promise<void> {
   const processes = new Processes();
+  const slug = name.replace(/[^a-z0-9-]/gi, "-");
   let tornDown = false;
   const teardown = async () => {
     if (tornDown) return;
     tornDown = true;
-    await saveConsole(name.replace(/[^a-z0-9-]/gi, "-"));
+    await saveConsole(slug);
     await processes.stopAll();
     await backend.stop();
   };
@@ -456,7 +560,7 @@ async function run<R>(
     };
     await launchSimulator();
     const relaunch = async () => {
-      await saveConsole(`${name.replace(/[^a-z0-9-]/gi, "-")}-before-relaunch`);
+      await saveConsole(`${slug}-before-relaunch`);
       await processes.stop("simulator");
       await poll(
         "the automation port to close",
@@ -506,7 +610,7 @@ export async function runScenario(
   body: (rig: Rig) => Promise<void>,
 ): Promise<void> {
   const port = hubPort();
-  const hub = new ScriptedHub(port, options.snapshot, options.extraRoute);
+  const hub = new ScriptedHub(port, options.snapshot);
   const hubUrl = `http://127.0.0.1:${port}`;
   await run(
     name,
@@ -550,7 +654,7 @@ export async function runScenario(
         );
       },
     },
-    (base): Rig => ({ ...base, hub, hubUrl }),
+    (base): Rig => ({ ...base, hub }),
     body,
   );
 }
@@ -572,10 +676,10 @@ export async function runServerScenario(
     {
       url,
       ownerSecret,
-      apiToken: () => pairDevice(url, ownerSecret, "sim rig"),
+      apiToken: async () => (await pairDevice(url, ownerSecret, "sim rig")).token,
       ...(options.pairing === "manual"
         ? {}
-        : { pairPlugin: (rig: BaseRig) => pairOnServer(rig, ownerSecret, -1) }),
+        : { pairPlugin: (rig: BaseRig) => pairOnServer(rig, ownerSecret) }),
       async start(processes) {
         await assertPortFree(options.port, "server");
         // A state file of its own, and the devices file beside it: the defaults are the
@@ -613,9 +717,14 @@ export async function runServerScenario(
 export async function runLiveScenario(
   name: string,
   serverUrl: string,
-  ownerSecret: string,
   body: (rig: BaseRig) => Promise<void>,
 ): Promise<void> {
+  // Only OWNER_SECRET is read from .env, so no other credential enters this process or Vite.
+  const ownerSecret = process.env.OWNER_SECRET || readEnvValue(ENV_FILE, "OWNER_SECRET");
+  if (!ownerSecret) {
+    console.error(`${name} needs OWNER_SECRET, from the environment or oncall-hud/.env`);
+    process.exit(1);
+  }
   await run(
     name,
     undefined,
@@ -646,11 +755,8 @@ export async function runLiveScenario(
         }
       },
       async stop() {},
-      async apiToken() {
-        await revokeDevices(serverUrl, ownerSecret, "sim:live rig");
-        return pairDevice(serverUrl, ownerSecret, "sim:live rig");
-      },
-      pairPlugin: (rig) => pairOnServer(rig, ownerSecret, -1),
+      apiToken: async () => (await pairReplacing(serverUrl, ownerSecret, "sim:live rig")).token,
+      pairPlugin: (rig) => pairOnServer(rig, ownerSecret),
     },
     (base) => base,
     body,
