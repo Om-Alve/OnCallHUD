@@ -3,11 +3,10 @@
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { Incident } from "@oncall-hud/protocol";
+import type { AlertFacts } from "@oncall-hud/protocol/v2";
 import { readyText, resolvedText, triageText } from "../src/chat-text";
 import { loadHandles, loadSlackConfig } from "../src/config";
-import { FAKE_DIAGNOSIS } from "../src/fakes";
-import type { Alert } from "../src/ports";
+import { sampleQueued, sampleReady, sampleResolved } from "../src/samples";
 import { type PostedMessage, SlackChannel, SlackClient } from "../src/slack";
 
 const STATE_PATH = join(tmpdir(), "oncall-hud-slack-smoke.json");
@@ -36,7 +35,7 @@ if (process.argv.includes("--cleanup")) {
   process.exit(0);
 }
 
-const alert: Alert = {
+const alert: AlertFacts = {
   issueId: "smoke-test",
   service: "checkout-api",
   title: "[OnCall HUD Slack smoke test, safe to ignore]",
@@ -44,15 +43,12 @@ const alert: Alert = {
   issueUrl: "https://acme.sentry.io/issues/6012345678/",
   level: "error",
 };
-const incident: Incident = {
+const now = Date.now();
+const incident = { ...sampleQueued(alert, now), incidentId: "SMOKE-TEST" };
+const ready = { ...sampleReady(alert, now), incidentId: "SMOKE-TEST" };
+const resolvedIncident = {
+  ...sampleResolved(alert, { openedAt: now, mergedAt: now, resolvedAt: now }),
   incidentId: "SMOKE-TEST",
-  service: alert.service,
-  severity: "P1",
-  sentryIssueUrl: alert.issueUrl,
-  errorRateSeries: [],
-  openedAt: Date.now(),
-  phase: "triaging",
-  steps: [],
 };
 const handles = loadHandles(process.env);
 
@@ -61,15 +57,15 @@ const slack = new SlackChannel({ config, onPosted: (message) => posted.push(mess
 try {
   const { threadRef } = await slack.post({
     audience: "incidents",
-    text: triageText(incident, alert),
+    text: triageText(incident, alert, false),
   });
   await slack.post({
     audience: "incidents",
-    text: readyText(incident, FAKE_DIAGNOSIS, handles),
+    text: readyText(ready, handles),
     threadRef,
   });
   // A shared channel gets one threaded reply; separate channels get a reply and a status post.
-  const resolved = resolvedText(FAKE_DIAGNOSIS, handles);
+  const resolved = resolvedText(resolvedIncident, 5 * 60_000, handles);
   await slack.post({ audience: "incidents+status", text: resolved, threadRef });
 } finally {
   writeFileSync(STATE_PATH, JSON.stringify(posted));

@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
+import { groupKey } from "@oncall-hud/protocol/v2";
 import { FIXTURE_PATH, loadFixtureAlert, parseSentryEventAlert } from "./sentry";
 
 const APP = "/Users/om/.t3/worktrees/oncall-hud/t3-5fd43749/oncall-hud/demo/checkout-api";
@@ -13,6 +14,8 @@ describe("parseSentryEventAlert", () => {
       culprit: "POST /checkout",
       issueUrl: "https://none-w04.sentry.io/issues/7867363950/",
       level: "error",
+      environment: "production",
+      release: "checkout-api@2.14.3",
       firstSeenAt: Date.UTC(2026, 10, 25, 16, 59, 22, 447),
       stack: [
         { file: `${APP}/src/checkout.ts`, line: 70, function: "firstItemPromotion", inApp: true },
@@ -60,5 +63,22 @@ describe("parseSentryEventAlert", () => {
     const parsed = parseSentryEventAlert(payload);
     expect(parsed.ok && parsed.alert.stack).toBe(undefined);
     expect(parsed.ok && parsed.alert.issueId).toBe("7867363950");
+  });
+
+  it("groups by release and the innermost in-app frame", () => {
+    expect(groupKey(loadFixtureAlert())).toBe(
+      `suspect|checkout-api|checkout-api@2.14.3|${APP}/src/checkout.ts|firstItemPromotion`,
+    );
+  });
+
+  it("leaves the environment and release out when the event has none", () => {
+    const payload = JSON.parse(readFileSync(FIXTURE_PATH, "utf8"));
+    payload.data.event.environment = null;
+    delete payload.data.event.release;
+    const parsed = parseSentryEventAlert(payload);
+    if (!parsed.ok) throw new Error(parsed.error);
+    expect(parsed.alert).not.toHaveProperty("environment");
+    expect(parsed.alert).not.toHaveProperty("release");
+    expect(groupKey(parsed.alert)).toBe("issue:7867363950");
   });
 });

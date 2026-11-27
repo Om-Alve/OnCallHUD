@@ -5,18 +5,24 @@ import { getRequestListener } from "@hono/node-server";
 import {
   CLIENT_FRAME_MAX_BYTES,
   HUD_SUBPROTOCOL,
-  parseClientMessage,
-  type ServerMessage,
   tokenFromAuthorization,
   tokenFromProtocols,
 } from "@oncall-hud/protocol";
+import { parseClientMessage, type ServerMessage } from "@oncall-hud/protocol/v2";
 import { Hono } from "hono";
 import { cors } from "hono/cors";
 import { type WebSocket, WebSocketServer } from "ws";
+import { z } from "zod";
 import type { Config } from "./config";
+import { DemoCrashSchema, demoAlert } from "./demo-alerts";
 import { crashBurst } from "./demo-crash";
-import { IncidentService, type IncidentServiceOptions, type Logger } from "./incident-service";
-import { loadFixtureAlert, parseSentryEventAlert, verifySentrySignature } from "./sentry";
+import {
+  type CommandResult,
+  IncidentService,
+  type IncidentServiceOptions,
+  type Logger,
+} from "./incident-service";
+import { parseSentryEventAlert, verifySentrySignature } from "./sentry";
 
 const HUD_PATH = "/ws/hud";
 
@@ -35,8 +41,6 @@ function upgradeAllowed(request: IncomingMessage, token: string): boolean {
 }
 
 export function createApp(service: IncidentService, config: Config, log: Logger = () => {}): Hono {
-  // The recorded event's time is days old; a fake incident has no real first sighting.
-  const { firstSeenAt: _, ...fixtureAlert } = loadFixtureAlert();
   const app = new Hono();
   // Any origin: the phone WebView's origin is not known without hardware, and no browser sends
   // the bearer token on its own, so a page elsewhere gains nothing from reading these answers.
@@ -53,7 +57,8 @@ export function createApp(service: IncidentService, config: Config, log: Logger 
 
   app.get("/healthz", (c) => c.json({ ok: true }));
 
-  app.get("/api/incidents/active", (c) => c.json(service.snapshot()));
+  // The whole board; the path is the one the plugin hydrates from.
+  app.get("/api/incidents/active", (c) => c.json(service.board()));
 
   app.post("/webhooks/sentry", async (c) => {
     const rawBody = await c.req.text();
@@ -75,13 +80,30 @@ export function createApp(service: IncidentService, config: Config, log: Logger 
     }
     const parsed = parseSentryEventAlert(body);
     if (!parsed.ok) return c.json({ error: parsed.error }, 400);
-    return c.json(service.openFromAlert(parsed.alert), 202);
+    return c.json(service.receiveAlert(parsed.alert), 202);
   });
 
-  // Live mode only crashes the demo app; the incident opens when Sentry's webhook arrives.
+  // Live mode only crashes the demo app; the incident opens when Sentry's webhook arrives. Fake
+  // mode takes {"crash": "checkout" | "checkout-preview" | "inventory"}, checkout by default.
   app.post("/api/demo/trigger-crash", async (c) => {
-    if (!config.demoApp)
-      return c.json({ mode: "fake", ...service.openFromAlert(fixtureAlert) }, 202);
+    const text = await c.req.text();
+    let body: unknown = {};
+    try {
+      body = text.trim() === "" ? {} : JSON.parse(text);
+    } catch {
+      return c.json({ error: "body is not JSON" }, 400);
+    }
+    const crash = z.object({ crash: DemoCrashSchema.default("checkout") }).safeParse(body);
+    if (!crash.success) return c.json({ error: z.prettifyError(crash.error) }, 400);
+    if (!config.demoApp) {
+      return c.json(
+        { mode: "fake", crash: crash.data.crash, ...service.receiveAlert(demoAlert(crash.data.crash)) },
+        202,
+      );
+    }
+    if (crash.data.crash !== "checkout") {
+      return c.json({ error: `the demo app has only the checkout crash` }, 400);
+    }
     const crashes = await crashBurst(config.demoApp);
     if (crashes === 0) {
       return c.json({ mode: "live", crashes, error: `no crash from ${config.demoApp.url}` }, 502);
@@ -96,12 +118,22 @@ function send(socket: WebSocket, message: ServerMessage): void {
   if (socket.readyState === socket.OPEN) socket.send(JSON.stringify(message));
 }
 
+function refused(socket: WebSocket, result: CommandResult): void {
+  if (result.ok) return;
+  send(socket, {
+    type: "ERROR",
+    code: result.code,
+    message: result.message,
+    ...(result.incidentId === undefined ? {} : { incidentId: result.incidentId }),
+  });
+}
+
 function attachHud(wss: WebSocketServer, service: IncidentService): void {
   service.subscribe((message) => {
     for (const socket of wss.clients) send(socket, message);
   });
   wss.on("connection", (socket) => {
-    send(socket, service.snapshot());
+    send(socket, service.board());
     socket.on("message", (data) => {
       let frame: unknown;
       try {
@@ -116,18 +148,14 @@ function attachHud(wss: WebSocketServer, service: IncidentService): void {
         return;
       }
       if (parsed.message.type === "SYNC") {
-        send(socket, service.snapshot());
+        send(socket, service.board());
         return;
       }
       if (parsed.message.type === "VOICE_TWEAK") {
-        void service.voiceTweak(parsed.message).then((result) => {
-          if (!result.ok)
-            send(socket, { type: "ERROR", code: result.code, message: result.message });
-        });
+        void service.voiceTweak(parsed.message).then((result) => refused(socket, result));
         return;
       }
-      const result = service.command(parsed.message);
-      if (!result.ok) send(socket, { type: "ERROR", code: result.code, message: result.message });
+      refused(socket, service.command(parsed.message));
     });
   });
 }
@@ -138,14 +166,20 @@ export interface RunningServer {
   close(): Promise<void>;
 }
 
-export function startServer(
+export async function startServer(
   config: Config,
-  options: Omit<IncidentServiceOptions, "services" | "handles">,
+  options: Omit<
+    IncidentServiceOptions,
+    "services" | "handles" | "repository" | "maxAgents" | "watch"
+  >,
 ): Promise<RunningServer> {
   const service = new IncidentService({
     ...options,
     services: config.services,
     handles: config.handles,
+    repository: config.repository,
+    maxAgents: config.maxAgents,
+    watch: config.watch,
   });
   const app = createApp(service, config, options.log);
   const server = createServer(getRequestListener(app.fetch));
@@ -156,6 +190,7 @@ export function startServer(
     // Only HUD_SUBPROTOCOL is answered, so the token never comes back in a response header.
     handleProtocols: (offered) => (offered.has(HUD_SUBPROTOCOL) ? HUD_SUBPROTOCOL : false),
   });
+  await service.start();
   attachHud(wss, service);
 
   server.on("upgrade", (request, socket, head) => {
@@ -178,6 +213,7 @@ export function startServer(
         service,
         close: () =>
           new Promise((done) => {
+            service.stop();
             for (const socket of wss.clients) socket.terminate();
             wss.close();
             server.close(() => done());

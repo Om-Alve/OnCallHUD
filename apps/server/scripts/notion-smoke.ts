@@ -1,11 +1,11 @@
 // Exercises both Notion ports against the real workspace and leaves one smoke-test page.
-import type { Incident, IncidentIn } from "@oncall-hud/protocol";
 import { loadNotionConfig } from "../src/config";
-import { FAKE_DIAGNOSIS } from "../src/fakes";
+import { FAKE_ROOT_CAUSE } from "../src/fakes";
 import { NotionClient, plainText } from "../src/notion/client";
 import { NotionIncidentLog } from "../src/notion/incident-log";
 import { NotionRunbooks } from "../src/notion/runbooks";
 import { INCIDENT, requireDatabases } from "../src/notion/workspace";
+import { sampleQueued, sampleResolved } from "../src/samples";
 import { loadFixtureAlert } from "../src/sentry";
 
 const QUERY =
@@ -31,30 +31,24 @@ for (const [index, step] of top.steps.entries()) console.log(`  ${index + 1}. ${
 
 const resolvedAt = Date.now();
 const openedAt = resolvedAt - 102_000;
-const triaging: Incident = {
+const alert = loadFixtureAlert();
+const queued = sampleQueued(alert, openedAt, SMOKE_ID);
+const resolved = {
+  ...sampleResolved(
+    alert,
+    { openedAt, mergedAt: resolvedAt - 60_000, resolvedAt },
+    { runbook: { ...top, checkedSteps: [0, 1, 2] } },
+  ),
   incidentId: SMOKE_ID,
-  service: "checkout-api",
-  severity: "P1",
-  sentryIssueUrl: loadFixtureAlert().issueUrl,
-  errorRateSeries: [],
-  openedAt,
-  phase: "triaging",
-  steps: [],
-};
-const resolved: IncidentIn<"resolved"> = {
-  ...triaging,
-  phase: "resolved",
-  resolvedAt,
-  diagnosis: {
-    ...FAKE_DIAGNOSIS,
-    pullRequest: { ...FAKE_DIAGNOSIS.pullRequest, status: "MERGED" },
-    matchedRunbook: { ...top, checkedSteps: [0, 1, 2] },
-  },
 };
 
 const log = new NotionIncidentLog({ client, databases });
-const { pageId } = await log.createIncident(triaging);
-await log.writePostMortem(resolved, { mttrMs: resolvedAt - openedAt });
+const { pageId } = await log.createIncident(queued);
+await log.writePostMortem(resolved, {
+  mttrMs: resolvedAt - openedAt,
+  rootCause: FAKE_ROOT_CAUSE,
+  watchMs: 60_000,
+});
 
 const page = await client.retrievePage(pageId);
 const status = page.properties[INCIDENT.status]?.status?.name;

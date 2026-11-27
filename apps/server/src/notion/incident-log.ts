@@ -1,4 +1,4 @@
-import type { Incident } from "@oncall-hud/protocol";
+import type { Incident, IncidentIn, MergedChange } from "@oncall-hud/protocol/v2";
 import type { IncidentLog, NeedsHumanReason, PostMortemDetails } from "../ports";
 import { bold, callout, dateMention, type Inline, link, rich } from "./blocks";
 import type { NotionClient } from "./client";
@@ -41,57 +41,91 @@ export class NotionIncidentLog implements IncidentLog {
 
   async markNeedsHuman(
     incident: Incident,
-    { reason }: { reason: NeedsHumanReason },
+    { reason, rootCause }: { reason: NeedsHumanReason; rootCause?: string },
   ): Promise<void> {
     const pageId = await this.page(incident);
     const { client } = this.options;
-    const at = incident.phase === "escalated" ? incident.escalatedAt : this.now();
-    if (reason === "rejected" && "diagnosis" in incident) {
-      const pr = incident.diagnosis.pullRequest;
+    const stage = incident.stage;
+    const at =
+      stage.phase === "escalated"
+        ? stage.escalatedAt
+        : stage.phase === "failed"
+          ? stage.failedAt
+          : this.now();
+    const cause = rootCause === undefined ? "" : ` The agent's suspected cause was “${rootCause}”.`;
+    if (reason === "agent_failed") {
+      const failure = stage.phase === "failed" ? stage.reason : "no reason was given";
       await client.updatePage(pageId, {
-        icon: emoji("⛔"),
-        properties: {
-          [INCIDENT.status]: property.status("Escalated"),
-          [INCIDENT.pullRequest]: property.url(pr.url),
-        },
+        icon: emoji("🆘"),
+        properties: { [INCIDENT.status]: property.status("Needs human") },
       });
-      await this.note(pageId, "⛔", "red_background", [
-        bold("Escalated. "),
-        "The proposed fix in ",
-        link(`PR #${pr.number}`, pr.url),
-        " was rejected from Even G2 glasses at ",
+      await this.note(pageId, "🆘", "orange_background", [
+        bold("Needs a human. "),
+        "The Claude agent could not produce a fix at ",
         dateMention(at),
-        ` and the PR was closed. The agent's suspected cause was “${incident.diagnosis.rootCauseOneLiner}”. A backup engineer was paged for manual triage.`,
+        `: ${failure}. A backup engineer was paged to take over.`,
       ]);
       return;
     }
-    const failure = incident.phase === "failed" ? incident.reason : "no reason was given";
+    const merged = stage.phase === "escalated" ? stage.merged : undefined;
+    const rollback = stage.phase === "escalated" ? stage.rollback : undefined;
+    const shown = rollback ?? merged;
     await client.updatePage(pageId, {
-      icon: emoji("🆘"),
-      properties: { [INCIDENT.status]: property.status("Needs human") },
+      icon: emoji("⛔"),
+      properties: {
+        [INCIDENT.status]: property.status("Escalated"),
+        ...(shown ? { [INCIDENT.pullRequest]: property.url(shown.proposal.pullRequest.url) } : {}),
+      },
     });
-    await this.note(pageId, "🆘", "orange_background", [
-      bold("Needs a human. "),
-      "The Claude agent could not produce a fix at ",
-      dateMention(at),
-      `: ${failure}. A backup engineer was paged to take over.`,
-    ]);
+    const pr = (change: MergedChange) =>
+      link(`PR #${change.proposal.pullRequest.number}`, change.proposal.pullRequest.url);
+    const parts: Inline[] =
+      reason === "rejected"
+        ? [
+            bold("Escalated. "),
+            "The proposals were rejected from Even G2 glasses at ",
+            dateMention(at),
+            ` and their PRs were closed.${cause} A backup engineer was paged for manual triage.`,
+          ]
+        : reason === "kept_after_regression"
+          ? [
+              bold("Escalated. "),
+              "Errors continued after ",
+              ...(merged ? [pr(merged)] : ["the fix"]),
+              " merged, and the on-call engineer kept it on main from Even G2 glasses at ",
+              dateMention(at),
+              `.${cause} A backup engineer was paged for manual triage.`,
+            ]
+          : [
+              bold("Rolled back. "),
+              "Errors continued after ",
+              ...(merged ? [pr(merged)] : ["the fix"]),
+              " merged, so the on-call engineer rolled it back",
+              ...(rollback ? [" with ", pr(rollback)] : []),
+              " at ",
+              dateMention(at),
+              `. The original error is back.${cause} A backup engineer was paged for manual triage.`,
+            ];
+    await this.note(pageId, "⛔", "red_background", parts);
   }
 
-  async writePostMortem(incident: Incident, details: PostMortemDetails): Promise<void> {
-    if (incident.phase !== "resolved") {
-      throw new Error(`${incident.incidentId} is ${incident.phase}, not resolved`);
-    }
+  async writePostMortem(
+    incident: IncidentIn<"resolved">,
+    details: PostMortemDetails,
+  ): Promise<void> {
     const pageId = await this.page(incident);
     const { client } = this.options;
+    const { merged, resolvedAt } = incident.stage;
     await client.updatePage(pageId, {
       icon: emoji("✅"),
       properties: {
         [INCIDENT.status]: property.status("Resolved"),
-        [INCIDENT.resolved]: property.date(incident.resolvedAt),
+        [INCIDENT.resolved]: property.date(resolvedAt),
         [INCIDENT.mttr]: property.text(formatDuration(details.mttrMs)),
-        [INCIDENT.pullRequest]: property.url(incident.diagnosis.pullRequest.url),
-        [INCIDENT.rootCause]: property.text(incident.diagnosis.rootCauseOneLiner),
+        [INCIDENT.pullRequest]: property.url(merged.proposal.pullRequest.url),
+        ...(details.rootCause === undefined
+          ? {}
+          : { [INCIDENT.rootCause]: property.text(details.rootCause) }),
       },
     });
     await client.appendChildren(
@@ -137,7 +171,7 @@ export class NotionIncidentLog implements IncidentLog {
         [INCIDENT.status]: property.status("Triaging"),
         [INCIDENT.severity]: property.select(incident.severity),
         [INCIDENT.service]: property.select(incident.service),
-        [INCIDENT.sentry]: property.url(incident.sentryIssueUrl),
+        [INCIDENT.sentry]: property.url(incident.issues[0]?.url ?? ""),
         [INCIDENT.opened]: property.date(incident.openedAt),
       },
     });

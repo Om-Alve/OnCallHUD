@@ -69,29 +69,36 @@ describe("toPerMinuteSeries", () => {
 });
 
 describe("SentryMetrics", () => {
-  it("asks events-stats for the issue's errors per minute over the last 15 minutes", async () => {
+  it("asks events-stats for the issues' errors per minute over the last 15 minutes", async () => {
     const { calls, fetch } = fakeFetch(() => ({ status: 200, body: STATS_RESPONSE }));
     const metrics = new SentryMetrics(api(fetch), () => NOW);
-    const series = await metrics.errorRateSeries({
-      issueId: "7867363950",
-      service: "checkout-api",
-      title: "TypeError",
-      culprit: "",
-      issueUrl: "",
-      level: "error",
-    });
+    const series = await metrics.errorRateSeries(["7867363950", "7867363999"]);
     expect(series).toEqual([0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 7, 12]);
     expect(calls).toEqual([
       {
         method: "GET",
-        url: "https://sentry.io/api/0/organizations/none-w04/events-stats/?dataset=errors&yAxis=count%28%29&interval=1m&start=2026-11-25T16%3A51%3A00.000Z&end=2026-11-25T17%3A06%3A00.000Z&query=issue.id%3A7867363950",
+        url: "https://sentry.io/api/0/organizations/none-w04/events-stats/?dataset=errors&yAxis=count%28%29&interval=1m&start=2026-11-25T16%3A51%3A00.000Z&end=2026-11-25T17%3A06%3A00.000Z&query=issue.id%3A%5B7867363950%2C7867363999%5D",
       },
     ]);
   });
 
+  it("counts the events from the first whole minute after a time until now", async () => {
+    const { calls, fetch } = fakeFetch(() => ({ status: 200, body: STATS_RESPONSE }));
+    const metrics = new SentryMetrics(api(fetch), () => NOW);
+    // 16:59:10 rounds up to 16:59:00 + 1 min = 17:00, so the buckets at 17:04 and 17:05 count,
+    // and the one at 16:59 does not.
+    const since = Date.parse("2026-11-25T16:59:10Z");
+    expect(await metrics.eventsSince(["7867363950"], since)).toBe(7 + 12 + 50);
+    expect(calls.map((call) => call.url)).toEqual([
+      "https://sentry.io/api/0/organizations/none-w04/events-stats/?dataset=errors&yAxis=count%28%29&interval=1m&start=2026-11-25T17%3A00%3A00.000Z&end=2026-11-25T17%3A06%3A00.000Z&query=issue.id%3A%5B7867363950%5D",
+    ]);
+    expect(await metrics.eventsSince(["7867363950"], NOW + 60_000)).toBe(0);
+    expect(calls).toHaveLength(1);
+  });
+
   it("fails with the status and Sentry's message", async () => {
     const { fetch } = fakeFetch(() => ({ status: 403, body: { detail: "no access" } }));
-    await expect(api(fetch).issueErrorsPerMinute("1", NOW)).rejects.toThrow(
+    await expect(api(fetch).issuesErrorsPerMinute(["1"], NOW)).rejects.toThrow(
       'Sentry GET organizations/none-w04/events-stats/ answered 403: {"detail":"no access"}',
     );
   });

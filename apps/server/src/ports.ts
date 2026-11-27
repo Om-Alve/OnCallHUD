@@ -1,55 +1,28 @@
-import type {
-  Diagnosis,
-  Incident,
-  ProgressStep,
-  PullRequest,
-  PullRequestStatus,
-} from "@oncall-hud/protocol";
+import type { PullRequestStatus } from "@oncall-hud/protocol";
+import type { EscalationReason, Incident, IncidentIn, PullRequest } from "@oncall-hud/protocol/v2";
+import type { Workshop } from "./workshop";
 
-export type AlertLevel = "fatal" | "error" | "warning" | "info" | "debug";
-
-export interface StackFrame {
-  /** As the SDK reported it, often an absolute path on the crashing host. */
-  file: string;
-  line: number;
-  function: string;
-  inApp: boolean;
+export interface MergeResult {
+  status: Extract<PullRequestStatus, "MERGED" | "APPROVED">;
+  /** The commit main points at after the merge; absent when ACCEPT_MODE=ready merged nothing. */
+  mergeSha?: string;
 }
 
-export interface Alert {
-  issueId: string;
-  service: string;
-  title: string;
-  culprit: string;
-  issueUrl: string;
-  level: AlertLevel;
-  /** When the event that raised the alert happened: the error's first sighting, or its return after a resolve. */
-  firstSeenAt?: number;
-  /** Frames of the crashing exception, innermost (the throwing frame) first. */
-  stack?: StackFrame[];
-}
-
-export type OnProgress = (step: ProgressStep) => void;
-
-export interface Fixer {
-  diagnose(alert: Alert, onProgress: OnProgress): Promise<Diagnosis>;
-  tweak(incident: Incident, instruction: string, onProgress: OnProgress): Promise<Diagnosis>;
-  /** Frees what the fixer keeps for this incident, such as its checkout, once it has closed. */
-  release(incident: Incident): Promise<void>;
-  /** Frees everything, including work still running; called on shutdown. */
-  releaseAll(): Promise<void>;
-}
-
+/** The one repository the fixes go to: its main branch and its pull requests. */
 export interface SourceControl {
+  /** The commit main points at now. */
+  mainHead(): Promise<string>;
+  /** The merge commit when the PR is already merged, else undefined. */
+  mergedSha(pullRequest: Pick<PullRequest, "number">): Promise<string | undefined>;
   /** Merges the PR only while its head is still `pullRequest.headSha`; otherwise throws
    * HeadMovedError and leaves it unmerged. */
-  mergePullRequest(pullRequest: PullRequest): Promise<PullRequestStatus>;
+  mergePullRequest(pullRequest: PullRequest): Promise<MergeResult>;
   closePullRequest(pullRequest: Pick<PullRequest, "number">, note: string): Promise<void>;
 }
 
 export const HEAD_MOVED_NOTICE = "PR changed after tests ran. Review it again.";
 
-/** The PR's branch gained a commit the agent did not test, so accept refused to merge it. */
+/** The PR's branch gained a commit that was not tested, so accept refused to merge it. */
 export class HeadMovedError extends Error {
   constructor(
     readonly expected: string,
@@ -80,14 +53,21 @@ export interface ChatChannel {
 export interface PostMortemDetails {
   mttrMs: number;
   firstSeenAt?: number;
+  /** The agent's one-line cause, which the resolved stage no longer carries. */
+  rootCause?: string;
+  /** How long the server watched the error rate after the merge. */
+  watchMs: number;
 }
 
-export type NeedsHumanReason = "rejected" | "agent_failed";
+export type NeedsHumanReason = EscalationReason | "agent_failed";
 
 export interface IncidentLog {
   createIncident(incident: Incident): Promise<{ pageId: string }>;
-  markNeedsHuman(incident: Incident, details: { reason: NeedsHumanReason }): Promise<void>;
-  writePostMortem(incident: Incident, details: PostMortemDetails): Promise<void>;
+  markNeedsHuman(
+    incident: Incident,
+    details: { reason: NeedsHumanReason; rootCause?: string },
+  ): Promise<void>;
+  writePostMortem(incident: IncidentIn<"resolved">, details: PostMortemDetails): Promise<void>;
 }
 
 export interface RunbookMatch {
@@ -101,7 +81,10 @@ export interface Runbooks {
 }
 
 export interface Metrics {
-  errorRateSeries(alert: Alert): Promise<number[]>;
+  /** Errors per minute across these issues, one value a minute, newest last. */
+  errorRateSeries(issueIds: string[]): Promise<number[]>;
+  /** Error events of these issues at or after `sinceMs`. */
+  eventsSince(issueIds: string[], sinceMs: number): Promise<number>;
 }
 
 export interface Transcriber {
@@ -110,7 +93,7 @@ export interface Transcriber {
 }
 
 export interface Ports {
-  fixer: Fixer;
+  workshop: Workshop;
   sourceControl: SourceControl;
   chat: ChatChannel[];
   incidentLog: IncidentLog;
@@ -118,3 +101,6 @@ export interface Ports {
   metrics: Metrics;
   transcriber: Transcriber;
 }
+
+// Legacy: the old fixer folder imports these from here. They go when the workshop branch merges.
+export type { Alert, AlertLevel, Fixer, OnProgress, StackFrame } from "./legacy-fixer";

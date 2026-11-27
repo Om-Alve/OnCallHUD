@@ -1,4 +1,6 @@
-import type { AppliedTweak, Diagnosis, IncidentIn, PullRequestStatus } from "@oncall-hud/protocol";
+import type { AppliedTweak } from "@oncall-hud/protocol";
+import type { IncidentIn, MergedChange, ProposalKind, TestRun } from "@oncall-hud/protocol/v2";
+import type { PostMortemDetails as PortDetails } from "../ports";
 import {
   type Block,
   bold,
@@ -27,12 +29,7 @@ export function formatDuration(ms: number): string {
   return minutes === 0 ? `${hours} h` : `${hours} h ${minutes} min`;
 }
 
-const PR_OUTCOME: Record<PullRequestStatus, string> = {
-  MERGED: "merged",
-  APPROVED: "approved for merge",
-  DRAFT: "left open as a draft",
-  CLOSED: "closed",
-};
+const KIND: Record<ProposalKind, string> = { fix: "fix", revert: "revert", rollback: "rollback" };
 
 // Runbooks from the fake adapter carry ids that are not Notion pages; a mention of one fails.
 const NOTION_ID = /^[0-9a-f]{8}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{12}$/i;
@@ -42,14 +39,17 @@ function listInWords(items: string[]): string {
   return `${items.slice(0, -1).join(", ")} and ${items.at(-1)}`;
 }
 
-function prLabel(diagnosis: Diagnosis): string {
-  return `PR #${diagnosis.pullRequest.number}`;
+function prLabel(merged: MergedChange): string {
+  return `PR #${merged.proposal.pullRequest.number}`;
 }
 
-export interface PostMortemDetails {
-  mttrMs: number;
-  /** When Sentry saw the error that raised the alert, if the alert said. */
-  firstSeenAt?: number;
+function testsLine(tests: TestRun): string {
+  return tests.kind === "counted"
+    ? `${tests.passed}/${tests.total} tests passing`
+    : `${tests.command} passed, without a test count`;
+}
+
+export interface PostMortemDetails extends PortDetails {
   /** IANA zone for the timeline's clock times; the server's own zone by default. */
   timeZone?: string;
 }
@@ -92,7 +92,8 @@ function timeline(
   details: PostMortemDetails,
   mttr: string,
 ): Block[] {
-  const { diagnosis, service } = incident;
+  const { service } = incident;
+  const { merged } = incident.stage;
   const { time, date, zone } = clock(
     details.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone,
   );
@@ -100,10 +101,11 @@ function timeline(
   const stamp = (at: number) => (date(at) === day ? time(at) : `${date(at)} ${time(at)}`);
   const entry = (at: number, ...parts: Inline[]) => bullet(bold(stamp(at)), " — ", ...parts);
   const firstSeenAt = firstSeenBefore(incident, details);
+  const resolvedAt = incident.stage.resolvedAt;
   const sinceFirstSeen =
     firstSeenAt === undefined
       ? ""
-      : `, ${formatDuration(incident.resolvedAt - firstSeenAt)} from the first error`;
+      : `, ${formatDuration(resolvedAt - firstSeenAt)} from the first error`;
   return [
     heading2("Timeline"),
     paragraph(`Times are ${zone(incident.openedAt)} on ${day}.`),
@@ -113,21 +115,26 @@ function timeline(
     entry(
       incident.openedAt,
       `Sentry alert on ${service} opened ${incident.incidentId} (`,
-      link("issue", incident.sentryIssueUrl),
+      link("issue", sentryUrl(incident)),
       ").",
     ),
-    ...(incident.appliedTweaks ?? []).map((tweak) =>
-      entry(tweak.appliedAt, `${asked(tweak)}; Claude updated ${prLabel(diagnosis)}.`),
+    ...(merged.proposal.appliedTweaks ?? []).map((tweak) =>
+      entry(tweak.appliedAt, `${asked(tweak)}; Claude updated ${prLabel(merged)}.`),
     ),
     entry(
-      incident.resolvedAt,
-      `fix approved from Even G2 glasses; ${prLabel(diagnosis)} ${PR_OUTCOME[diagnosis.pullRequest.status]}.`,
+      merged.mergedAt,
+      `${KIND[merged.kind]} approved from Even G2 glasses; ${prLabel(merged)} merged.`,
     ),
+    entry(resolvedAt, `no errors for ${formatDuration(details.watchMs)} after the merge; resolved.`),
     bullet(
       bold("Time to resolve: "),
       firstSeenAt === undefined ? mttr : `${mttr} from the alert${sinceFirstSeen}`,
     ),
   ];
+}
+
+function sentryUrl(incident: IncidentIn<"resolved">): string {
+  return incident.issues[0]?.url ?? "";
 }
 
 // A first-seen time after the alert would be clock skew, not information.
@@ -138,14 +145,14 @@ function firstSeenBefore(
   return firstSeenAt !== undefined && firstSeenAt < incident.openedAt ? firstSeenAt : undefined;
 }
 
-function tweakFix(incident: IncidentIn<"resolved">): Block[] {
-  return (incident.appliedTweaks ?? []).map((tweak) =>
+function tweakFix(merged: MergedChange): Block[] {
+  return (merged.proposal.appliedTweaks ?? []).map((tweak) =>
     bullet(`Revised after the ${asked(tweak)}.`),
   );
 }
 
-function runbookSection(diagnosis: Diagnosis): Block[] {
-  const runbook = diagnosis.matchedRunbook;
+function runbookSection(incident: IncidentIn<"resolved">): Block[] {
+  const runbook = incident.runbook;
   if (!runbook) return [heading2("Runbook"), paragraph("No runbook matched this failure.")];
   const name: Inline = NOTION_ID.test(runbook.notionPageId)
     ? pageMention(runbook.notionPageId)
@@ -161,24 +168,27 @@ function runbookSection(diagnosis: Diagnosis): Block[] {
   ];
 }
 
-function followUps(incident: IncidentIn<"resolved">): Block[] {
-  const { diagnosis, service } = incident;
+function followUps(incident: IncidentIn<"resolved">, rootCause: string | undefined): Block[] {
+  const { service } = incident;
+  const { merged } = incident.stage;
   const items: Inline[][] = [
     [
       "Keep the regression test from ",
-      link(prLabel(diagnosis), diagnosis.pullRequest.url),
+      link(prLabel(merged), merged.proposal.pullRequest.url),
       ` in the required CI checks for ${service}.`,
     ],
     [
-      `Review the release that introduced the fault (“${diagnosis.rootCauseOneLiner}”) and why review and tests did not catch it.`,
+      rootCause === undefined
+        ? "Review the release that introduced the fault and why review and tests did not catch it."
+        : `Review the release that introduced the fault (“${rootCause}”) and why review and tests did not catch it.`,
     ],
     [
       `Add a Sentry alert rule on ${service} for this error signature (`,
-      link("Sentry issue", incident.sentryIssueUrl),
+      link("Sentry issue", sentryUrl(incident)),
       ").",
     ],
   ];
-  const runbook = diagnosis.matchedRunbook;
+  const runbook = incident.runbook;
   if (!runbook) {
     items.push(["Write a runbook for this failure; none matched it."]);
   } else {
@@ -197,45 +207,54 @@ function followUps(incident: IncidentIn<"resolved">): Block[] {
   return [heading2("Follow-ups"), ...items.map((parts) => todo(false, ...parts))];
 }
 
-/** The post-mortem written into the incident page when the wearer approves the fix. */
+/** The post-mortem written into the incident page once the watch after the merge passed. */
 export function postMortemBlocks(
   incident: IncidentIn<"resolved">,
   details: PostMortemDetails,
 ): Block[] {
-  const { diagnosis, service, severity } = incident;
-  const pr = diagnosis.pullRequest;
+  const { service, severity } = incident;
+  const { merged } = incident.stage;
+  const pr = merged.proposal.pullRequest;
   const mttr = formatDuration(details.mttrMs);
   const firstSeenAt = firstSeenBefore(incident, details);
   const resolvedIn =
     firstSeenAt === undefined
       ? `Resolved in ${mttr}. `
-      : `Resolved in ${mttr} from the alert, ${formatDuration(incident.resolvedAt - firstSeenAt)} after Sentry first saw the error. `;
-  const prOutcome = PR_OUTCOME[pr.status];
+      : `Resolved in ${mttr} from the alert, ${formatDuration(incident.stage.resolvedAt - firstSeenAt)} after Sentry first saw the error. `;
+  const issues = incident.issues.length;
+  const raised =
+    issues === 1
+      ? `${service} raised a ${severity} Sentry alert. `
+      : `${service} raised ${severity} Sentry alerts for ${issues} issues with one suspect. `;
+  const traced =
+    details.rootCause === undefined
+      ? "Claude proposed a "
+      : `Claude traced it to “${details.rootCause}” and proposed a `;
   return [
     callout(
       "✅",
       "green_background",
       bold(resolvedIn),
-      `${service} raised a ${severity} Sentry alert. Claude traced it to “${diagnosis.rootCauseOneLiner}” and proposed a fix in `,
-      link(prLabel(diagnosis), pr.url),
-      ` (${pr.testsPassed}/${pr.testsTotal} tests passing), which the on-call engineer approved from Even G2 glasses.`,
+      raised,
+      `${traced}${KIND[merged.kind]} in `,
+      link(prLabel(merged), pr.url),
+      ` (${testsLine(merged.proposal.tests)}), which the on-call engineer approved from Even G2 glasses. No errors came back for ${formatDuration(details.watchMs)} after the merge.`,
     ),
     ...timeline(incident, details, mttr),
-    heading2("Root cause"),
-    paragraph(diagnosis.rootCauseOneLiner),
-    heading2("Fix"),
-    paragraph(diagnosis.proposedFixOneLiner),
-    ...tweakFix(incident),
+    ...(details.rootCause === undefined
+      ? []
+      : [heading2("Root cause"), paragraph(details.rootCause)]),
+    heading2(merged.kind === "fix" ? "Fix" : "Revert"),
+    paragraph(merged.proposal.summary),
+    ...tweakFix(merged),
+    bullet("Pull request: ", link(prLabel(merged), pr.url), " from branch ", code(pr.branch), ", merged."),
+    bullet(`Tests: ${testsLine(merged.proposal.tests)} on the branch.`),
     bullet(
-      "Pull request: ",
-      link(prLabel(diagnosis), pr.url),
-      " from branch ",
-      code(pr.branch),
-      `, ${prOutcome}.`,
+      merged.acceptedBy === undefined
+        ? "Approved by the on-call engineer from Even G2 glasses."
+        : `Approved by the on-call engineer from Even G2 glasses (device ${merged.acceptedBy.deviceId}).`,
     ),
-    bullet(`Tests: ${pr.testsPassed}/${pr.testsTotal} passing on the fix branch.`),
-    bullet("Approved by the on-call engineer from Even G2 glasses."),
-    ...runbookSection(diagnosis),
-    ...followUps(incident),
+    ...runbookSection(incident),
+    ...followUps(incident, details.rootCause),
   ];
 }

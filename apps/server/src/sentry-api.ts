@@ -2,7 +2,7 @@ import { createHmac, randomUUID } from "node:crypto";
 import { z } from "zod";
 import type { SentryAuth, SentryInstallationAuth } from "./config";
 import type { HttpFetch } from "./github";
-import type { Alert, Metrics } from "./ports";
+import type { Metrics } from "./ports";
 
 export interface SentryApiOptions {
   auth: SentryAuth;
@@ -154,23 +154,38 @@ export class SentryApi {
     return text ? JSON.parse(text) : undefined;
   }
 
-  /** Error events of one issue per minute over the 15 minutes ending with the current minute. */
-  async issueErrorsPerMinute(issueId: string, nowMs: number): Promise<number[]> {
+  /** Error events of these issues per minute over the 15 minutes ending with the current minute. */
+  async issuesErrorsPerMinute(issueIds: string[], nowMs: number): Promise<number[]> {
     const endMs = (Math.floor(nowMs / MINUTE_MS) + 1) * MINUTE_MS;
     const startMs = endMs - SERIES_MINUTES * MINUTE_MS;
+    const body = await this.eventsStats(issueIds, startMs, endMs);
+    return toPerMinuteSeries(body, startMs);
+  }
+
+  /**
+   * Error events of these issues from `sinceMs` to now. Sentry buckets by the minute, so the
+   * minute holding `sinceMs` is left out: an event in it may have happened before.
+   */
+  async issuesEventsSince(issueIds: string[], sinceMs: number, nowMs: number): Promise<number> {
+    const startMs = Math.ceil(sinceMs / MINUTE_MS) * MINUTE_MS;
+    const endMs = (Math.floor(nowMs / MINUTE_MS) + 1) * MINUTE_MS;
+    if (startMs >= endMs) return 0;
+    const { data } = EventsStatsSchema.parse(await this.eventsStats(issueIds, startMs, endMs));
+    return data
+      .filter(([seconds]) => seconds * 1000 >= startMs)
+      .reduce((sum, [, values]) => sum + values.reduce((total, value) => total + value.count, 0), 0);
+  }
+
+  private eventsStats(issueIds: string[], startMs: number, endMs: number): Promise<unknown> {
     const query = new URLSearchParams({
       dataset: "errors",
       yAxis: "count()",
       interval: "1m",
       start: new Date(startMs).toISOString(),
       end: new Date(endMs).toISOString(),
-      query: `issue.id:${issueId}`,
+      query: `issue.id:[${issueIds.join(",")}]`,
     });
-    const body = await this.request(
-      "GET",
-      `organizations/${this.options.org}/events-stats/?${query}`,
-    );
-    return toPerMinuteSeries(body, startMs);
+    return this.request("GET", `organizations/${this.options.org}/events-stats/?${query}`);
   }
 
   async unresolvedIssueIds(): Promise<string[]> {
@@ -198,8 +213,12 @@ export class SentryMetrics implements Metrics {
     private readonly now: () => number = Date.now,
   ) {}
 
-  errorRateSeries(alert: Alert): Promise<number[]> {
-    return this.api.issueErrorsPerMinute(alert.issueId, this.now());
+  errorRateSeries(issueIds: string[]): Promise<number[]> {
+    return this.api.issuesErrorsPerMinute(issueIds, this.now());
+  }
+
+  eventsSince(issueIds: string[], sinceMs: number): Promise<number> {
+    return this.api.issuesEventsSince(issueIds, sinceMs, this.now());
   }
 }
 

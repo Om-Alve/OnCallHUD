@@ -8,11 +8,13 @@ import {
   FakeFixer,
   FakeIncidentLog,
   FakeMetrics,
+  FakeRepository,
   FakeRunbooks,
   FakeSourceControl,
   FakeTranscriber,
+  FakeWorkshop,
 } from "./fakes";
-import { createClaudeFixer } from "./fixer";
+import * as fixerFolder from "./fixer";
 import { GitHubSourceControl } from "./github";
 import type { Logger } from "./incident-service";
 import { notionAdapters } from "./notion";
@@ -26,6 +28,12 @@ import type {
   SourceControl,
   Transcriber,
 } from "./ports";
+import type { Workshop } from "./workshop";
+
+// The workshop branch exports createWorkshop(config, deps) from ./fixer. Until it merges this is
+// the one line that does not compile on its own; delete the directive when it does.
+// @ts-expect-error createWorkshop does not exist before the workshop branch merges.
+const { createWorkshop } = fixerFolder;
 import { SentryApi, SentryMetrics } from "./sentry-api";
 import { SlackChannel } from "./slack";
 
@@ -39,20 +47,43 @@ interface Chosen<T> {
 export interface BuiltPorts extends Ports {
   /** Rejects with the first adapter's reason when one cannot work. */
   ready(): Promise<void>;
+  /** Legacy: read only by the old fixer folder's tests; goes when the workshop branch merges. */
+  fixer: Fixer;
 }
 
+// Legacy: only the old fixer folder's tests read `fixer`; nothing runs it. It goes when the
+// workshop branch merges.
 function fixer(config: Config, log: Logger, runbooks: Runbooks): Chosen<Fixer> {
   if (!config.anthropic || !config.github) {
     return { adapter: "fake", port: new FakeFixer({ stepMs: config.fakeAgentStepMs }) };
   }
   return {
     adapter: "claude",
-    port: createClaudeFixer(config.anthropic, config.github, runbooks, log),
+    port: fixerFolder.createClaudeFixer(config.anthropic, config.github, runbooks, log),
   };
 }
 
-function sourceControl(config: Config, _log: Logger): Chosen<SourceControl> {
-  if (!config.github) return { adapter: "fake", port: new FakeSourceControl() };
+function workshop(
+  config: Config,
+  log: Logger,
+  runbooks: Runbooks,
+  repository: FakeRepository,
+): Chosen<Workshop> {
+  if (!config.anthropic || !config.github || createWorkshop === undefined) {
+    return {
+      adapter: "fake",
+      port: new FakeWorkshop({ repository, stepMs: config.fakeAgentStepMs }),
+    };
+  }
+  return { adapter: "claude", port: createWorkshop(config, { runbooks, log }) };
+}
+
+function sourceControl(
+  config: Config,
+  _log: Logger,
+  repository: FakeRepository,
+): Chosen<SourceControl> {
+  if (!config.github) return { adapter: "fake", port: new FakeSourceControl(repository) };
   const github = new GitHubSourceControl(config.github);
   if ("token" in config.github.auth) return { adapter: "github", port: github };
   // Minting the first installation token proves the app id, key and installation before start.
@@ -95,14 +126,17 @@ function transcriber(config: Config, _log: Logger): Chosen<Transcriber> {
 /** Builds every port and logs one line naming the adapter each one uses. */
 export function buildPorts(config: Config, log: Logger): BuiltPorts {
   const chosenRunbooks = runbooks(config, log);
+  // The fake workshop and the fake source control share one fake main branch.
+  const repository = new FakeRepository(config.repository);
   const chosen = {
     fixer: fixer(config, log, chosenRunbooks.port),
-    sourceControl: sourceControl(config, log),
+    sourceControl: sourceControl(config, log, repository),
     chat: chat(config, log),
     incidentLog: incidentLog(config, log),
     runbooks: chosenRunbooks,
     metrics: metrics(config, log),
     transcriber: transcriber(config, log),
+    workshop: workshop(config, log, chosenRunbooks.port, repository),
   };
   const summary = Object.entries(chosen)
     .map(([name, { adapter }]) => `${name}=${adapter}`)
@@ -114,6 +148,7 @@ export function buildPorts(config: Config, log: Logger): BuiltPorts {
       await Promise.all(checks.map((check) => check()));
     },
     fixer: chosen.fixer.port,
+    workshop: chosen.workshop.port,
     sourceControl: chosen.sourceControl.port,
     chat: chosen.chat.port,
     incidentLog: chosen.incidentLog.port,

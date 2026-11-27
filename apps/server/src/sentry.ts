@@ -1,7 +1,7 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { z } from "zod";
-import type { Alert, StackFrame } from "./ports";
+import type { AlertFacts, StackFrame } from "@oncall-hud/protocol/v2";
 
 export const FIXTURE_PATH = new URL("../fixtures/sentry-event-alert.json", import.meta.url);
 
@@ -64,6 +64,8 @@ const EventAlertSchema = z.object({
       level: z.enum(["fatal", "error", "warning", "info", "debug"]),
       url: z.string().regex(PROJECT_FROM_EVENT_URL, "event url does not name a project"),
       web_url: z.string().min(1),
+      environment: z.string().nullish().catch(undefined),
+      release: z.string().nullish().catch(undefined),
       // Absent or unparsable leaves the post-mortem without a first-seen time.
       datetime: z.iso.datetime({ offset: true }).nullish().catch(undefined),
       // Optional so an alert without usable frames still opens an incident.
@@ -72,7 +74,7 @@ const EventAlertSchema = z.object({
   }),
 });
 
-export type ParsedAlert = { ok: true; alert: Alert } | { ok: false; error: string };
+export type ParsedAlert = { ok: true; alert: AlertFacts } | { ok: false; error: string };
 
 export function parseSentryEventAlert(body: unknown): ParsedAlert {
   const result = EventAlertSchema.safeParse(body);
@@ -88,13 +90,15 @@ export function parseSentryEventAlert(body: unknown): ParsedAlert {
       culprit: event.culprit ?? "",
       issueUrl: event.web_url.replace(/events\/[^/]+\/?$/, ""),
       level: event.level,
+      ...(event.environment ? { environment: event.environment } : {}),
+      ...(event.release ? { release: event.release } : {}),
       ...(event.datetime ? { firstSeenAt: Date.parse(event.datetime) } : {}),
       ...(stack.length > 0 ? { stack } : {}),
     },
   };
 }
 
-export function loadFixtureAlert(): Alert {
+export function loadFixtureAlert(): AlertFacts {
   const parsed = parseSentryEventAlert(JSON.parse(readFileSync(FIXTURE_PATH, "utf8")));
   if (!parsed.ok) throw new Error(`Sentry fixture does not parse: ${parsed.error}`);
   return parsed.alert;

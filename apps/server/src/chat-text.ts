@@ -1,5 +1,12 @@
-import type { Diagnosis, Incident, IncidentIn } from "@oncall-hud/protocol";
-import type { Alert } from "./ports";
+import type {
+  AlertFacts,
+  Incident,
+  IncidentIn,
+  Proposal,
+  ProposalKind,
+  ReadyStage,
+  TestRun,
+} from "@oncall-hud/protocol/v2";
 
 /** Who the chat messages name. A chat-native mention such as <@U123> passes through unchanged. */
 export interface Handles {
@@ -9,37 +16,114 @@ export interface Handles {
 
 export const DEFAULT_HANDLES: Handles = { onCall: "@om", backup: "@maya" };
 
-export function triageText(incident: Incident, alert: Alert): string {
-  return `🚨 ${incident.severity} Detected — Claude agent triaging... ${incident.incidentId} · ${incident.service}: ${alert.title}\n${alert.issueUrl}`;
+const KIND: Record<ProposalKind, string> = { fix: "fix", revert: "revert", rollback: "rollback" };
+
+export function testsText(tests: TestRun): string {
+  return tests.kind === "counted"
+    ? `${tests.passed}/${tests.total} tests ✓`
+    : `${tests.command} passed ✓`;
+}
+
+function minutes(ms: number): string {
+  const value = Math.round(ms / 60_000);
+  return value === 1 ? "1 min" : `${value} min`;
+}
+
+export function triageText(incident: Incident, alert: AlertFacts, waiting: boolean): string {
+  const who = waiting ? "waiting for a free Claude agent" : "Claude agent triaging...";
+  return `🚨 ${incident.severity} Detected — ${who} ${incident.incidentId} · ${incident.service}: ${alert.title}\n${alert.issueUrl}`;
+}
+
+/** Said in the first post of a new thread when the server restarted with the incident open. */
+export function restartedText(incident: Incident): string {
+  const issue = incident.issues[0];
+  return `♻️ OnCall HUD restarted; ${incident.incidentId} · ${incident.service} continues in this thread (${incident.stage.phase}).${issue ? `\n${issue.url}` : ""}`;
+}
+
+function offered(stage: ReadyStage): Proposal[] {
+  return [stage.fix, stage.revert].flatMap((slot) =>
+    slot && "proposal" in slot && slot.proposal ? [slot.proposal] : [],
+  );
 }
 
 // The handle is what makes the chat app push this ping to the wearer's phone, and from there
 // onto the glasses when the plugin is closed.
-export function readyText(incident: Incident, diagnosis: Diagnosis, handles: Handles): string {
-  const pr = diagnosis.pullRequest;
-  return `🚨 ${incident.severity} ${incident.service}: Claude root-caused + PR #${pr.number} ready (${pr.testsPassed}/${pr.testsTotal} tests ✓) -> Open OnCall HUD\nOn call: ${handles.onCall}\n${pr.url}`;
+export function readyText(incident: IncidentIn<"ready">, handles: Handles): string {
+  const stage = incident.stage;
+  const parts: string[] = [];
+  if (stage.fix && stage.fix.status !== "revising") {
+    const pr = stage.fix.proposal;
+    parts.push(`fix PR #${pr.pullRequest.number} (${testsText(pr.tests)})`);
+  }
+  if (stage.revert) {
+    const pr = stage.revert.status === "preparing" ? undefined : stage.revert.proposal;
+    const sha = stage.revert.commit.sha.slice(0, 7);
+    parts.push(
+      pr
+        ? `revert of ${sha} PR #${pr.pullRequest.number} (${testsText(pr.tests)})`
+        : `revert of ${sha} (preparing)`,
+    );
+  }
+  const links = offered(stage).map((proposal) => proposal.pullRequest.url);
+  return `🚨 ${incident.severity} ${incident.service}: Claude root-caused ${incident.incidentId} + ${parts.join(" and ")} ready -> Open OnCall HUD\nOn call: ${handles.onCall}${links.map((url) => `\n${url}`).join("")}`;
 }
 
-export function resolvedText(diagnosis: Diagnosis, handles: Handles): string {
-  const pr = diagnosis.pullRequest;
-  return `✅ ${handles.onCall} approved Claude fix (PR #${pr.number}) via Even G2 — deploying.\n${pr.url}`;
+export function tweakedText(instruction: string, proposal: Proposal, handles: Handles): string {
+  const pr = proposal.pullRequest;
+  return `🎙️ ${handles.onCall} asked Claude via Even G2: "${instruction}" — PR #${pr.number} updated (${testsText(proposal.tests)}).\n${pr.url}`;
 }
 
-export function escalatedText(diagnosis: Diagnosis, handles: Handles): string {
-  const pr = diagnosis.pullRequest;
-  return `❌ ${handles.onCall} rejected AI fix (PR #${pr.number}) — paging ${handles.backup} for manual triage.\n${pr.url}`;
+export function watchingText(
+  incident: IncidentIn<"watching">,
+  watchMs: number,
+  handles: Handles,
+): string {
+  const { kind, proposal } = incident.stage.merged;
+  const pr = proposal.pullRequest;
+  return `✅ ${handles.onCall} approved the ${KIND[kind]} for ${incident.incidentId} (PR #${pr.number}) via Even G2 — merged, watching errors for ${minutes(watchMs)}.\n${pr.url}`;
 }
 
-// The note goes to GitHub, where a chat mention such as <@U123> would show as raw text.
-export function rejectionNote(incident: Incident): string {
-  return `Rejected by ${DEFAULT_HANDLES.onCall} from OnCall HUD for ${incident.incidentId}. Paging ${DEFAULT_HANDLES.backup} for manual triage.`;
+export function regressedText(incident: IncidentIn<"regressed">, handles: Handles): string {
+  const pr = incident.stage.merged.proposal.pullRequest;
+  return `⚠️ ${handles.onCall} errors continued on ${incident.service} after PR #${pr.number} merged for ${incident.incidentId} (${incident.stage.eventsSinceMerge} since the merge) — preparing a rollback; keep or roll back on OnCall HUD.\n${pr.url}`;
+}
+
+export function resolvedText(
+  incident: IncidentIn<"resolved">,
+  watchMs: number,
+  handles: Handles,
+): string {
+  const { kind, proposal } = incident.stage.merged;
+  const pr = proposal.pullRequest;
+  return `✅ ${incident.incidentId} resolved: no errors for ${minutes(watchMs)} after ${handles.onCall} merged the ${KIND[kind]} (PR #${pr.number}) via Even G2.\n${pr.url}`;
+}
+
+export function escalatedText(incident: IncidentIn<"escalated">, handles: Handles): string {
+  const stage = incident.stage;
+  switch (stage.reason) {
+    case "rejected":
+      return `❌ ${handles.onCall} rejected the AI proposals for ${incident.incidentId} — paging ${handles.backup} for manual triage.`;
+    case "kept_after_regression": {
+      const pr = stage.merged?.proposal.pullRequest;
+      return `❌ ${handles.onCall} kept PR #${pr?.number} for ${incident.incidentId} although errors continued — paging ${handles.backup} for manual triage.${pr ? `\n${pr.url}` : ""}`;
+    }
+    case "rolled_back": {
+      const pr = stage.rollback?.proposal.pullRequest;
+      return `↩️ ${handles.onCall} rolled back ${incident.incidentId} via PR #${pr?.number}; the original error is back — paging ${handles.backup} for manual triage.${pr ? `\n${pr.url}` : ""}`;
+    }
+  }
 }
 
 export function failedText(incident: IncidentIn<"failed">, handles: Handles): string {
-  return `❌ Claude agent could not produce a fix for ${incident.incidentId} (${incident.reason}) — paging ${handles.backup} for manual triage.\n${incident.sentryIssueUrl}`;
+  const issue = incident.issues[0];
+  return `❌ Claude agent could not produce a fix for ${incident.incidentId} (${incident.stage.reason}) — paging ${handles.backup} for manual triage.${issue ? `\n${issue.url}` : ""}`;
 }
 
-export function tweakedText(instruction: string, diagnosis: Diagnosis, handles: Handles): string {
-  const pr = diagnosis.pullRequest;
-  return `🎙️ ${handles.onCall} asked Claude via Even G2: "${instruction}" — PR #${pr.number} updated (${pr.testsPassed}/${pr.testsTotal} tests ✓).\n${pr.url}`;
+// The notes go to GitHub, where a chat mention such as <@U123> would show as raw text.
+export function rejectionNote(incidentId: string): string {
+  return `Rejected by ${DEFAULT_HANDLES.onCall} from OnCall HUD for ${incidentId}. Paging ${DEFAULT_HANDLES.backup} for manual triage.`;
+}
+
+export function unchosenNote(incidentId: string, merged: Proposal): string {
+  return `Closed by OnCall HUD: ${incidentId} merged PR #${merged.pullRequest.number} instead.`;
 }
