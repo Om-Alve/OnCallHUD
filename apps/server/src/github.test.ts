@@ -233,6 +233,18 @@ describe("GitHubSourceControl.openDraftPullRequest", () => {
   });
 });
 
+describe("GitHubSourceControl.gitAuthEnv", () => {
+  it("hands git the personal token as a basic auth header for github.com, asking GitHub nothing", async () => {
+    const { client, calls } = github({});
+    const env = await client.gitAuthEnv();
+    expect(env.GIT_CONFIG_KEY_0).toBe("http.https://github.com/.extraheader");
+    expect(env.GIT_CONFIG_VALUE_0).toBe(
+      `AUTHORIZATION: basic ${Buffer.from("x-access-token:t").toString("base64")}`,
+    );
+    expect(calls).toEqual([]);
+  });
+});
+
 describe("GitHub wiring", () => {
   const base = { SENTRY_WEBHOOK_SECRET: "x", HUD_TOKEN: "0123456789abcdef0123456789abcdef" };
 

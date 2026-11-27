@@ -90,6 +90,16 @@ export class GitHubSourceControl implements SourceControl {
     return this.options.repo;
   }
 
+  /** Environment that lets one git command authenticate to github.com. Ask again per command. */
+  async gitAuthEnv(): Promise<Record<string, string>> {
+    return gitAuthEnv(await this.token());
+  }
+
+  /** The token for the next request. */
+  async token(): Promise<string> {
+    return this.options.token;
+  }
+
   async mergePullRequest(pullRequest: PullRequest): Promise<PullRequestStatus> {
     const pull = await this.getPull(pullRequest.number);
     if (pull.merged) return "MERGED";
@@ -246,7 +256,7 @@ export class GitHubSourceControl implements SourceControl {
         method,
         headers: {
           Accept: "application/vnd.github+json",
-          Authorization: `Bearer ${this.options.token}`,
+          Authorization: `Bearer ${await this.token()}`,
           "X-GitHub-Api-Version": "2022-11-28",
           "User-Agent": "oncall-hud",
           ...(body === undefined ? {} : { "Content-Type": "application/json" }),
