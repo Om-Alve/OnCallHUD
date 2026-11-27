@@ -1,21 +1,44 @@
-import type { ServerMessage } from "@oncall-hud/protocol";
+import {
+  type AlertFacts,
+  type BoardMessage,
+  type Incident,
+  type ProposalKind,
+  RESTART_NOTICES,
+  transition,
+} from "@oncall-hud/protocol/v2";
 import { describe, expect, it } from "vitest";
-import { createFakePorts, type FakePorts } from "./fakes";
-import { IncidentService } from "./incident-service";
-import type { Alert } from "./ports";
+import { DEFAULT_HANDLES } from "./chat-text";
+import { demoAlert } from "./demo-alerts";
+import {
+  createFakePorts,
+  type FakePorts,
+  type FakeRepository,
+  type FakeSourceControl,
+} from "./fakes";
+import { type CommandResult, IncidentService } from "./incident-service";
 import { MemoryStateStore, type StateStore } from "./state";
 
-const OPENED_AT = 1_764_000_000_000;
+const T0 = 1_764_000_000_000;
+const WATCH = { ms: 300_000, graceMs: 60_000 };
+const REPOSITORY = "acme/checkout-api";
 
-const alert: Alert = {
-  issueId: "6012345678",
-  service: "checkout-api",
-  title: "TypeError: Cannot read properties of undefined (reading 'price')",
-  culprit: "checkout(src/checkout.ts)",
-  issueUrl: "https://acme.sentry.io/issues/6012345678/",
-  level: "error",
-};
+const CHECKOUT = demoAlert("checkout");
+const PREVIEW = demoAlert("checkout-preview");
+const INVENTORY = demoAlert("inventory");
 
+/** An alert of its own group: another issue thrown in another function of the release. */
+function otherCrash(issueId: string, fn: string): AlertFacts {
+  const [frame, ...rest] = INVENTORY.stack ?? [];
+  return {
+    ...INVENTORY,
+    issueId,
+    title: `Error in ${fn}`,
+    issueUrl: `https://none-w04.sentry.io/issues/${issueId}/`,
+    ...(frame ? { stack: [{ ...frame, function: fn }, ...rest] } : {}),
+  };
+}
+
+/** A clock whose timers fire, in order, only when the test advances it. */
 function fakeClock(start: number) {
   let now = start;
   const timers: { at: number; fn: () => void; done: boolean }[] = [];
@@ -28,490 +51,840 @@ function fakeClock(start: number) {
         timer.done = true;
       };
     },
-    advance(ms: number) {
-      now += ms;
-      for (const timer of timers) {
-        if (!timer.done && timer.at <= now) {
-          timer.done = true;
-          timer.fn();
-        }
+    async advance(ms: number) {
+      const until = now + ms;
+      for (;;) {
+        const next = timers
+          .filter((timer) => !timer.done && timer.at <= until)
+          .sort((a, b) => a.at - b.at)[0];
+        if (!next) break;
+        now = Math.max(now, next.at);
+        next.done = true;
+        next.fn();
+        await flush();
       }
+      now = until;
+      await flush();
     },
   };
 }
 
-const flush = () => new Promise<void>((resolve) => setImmediate(resolve));
+async function flush(): Promise<void> {
+  for (let i = 0; i < 10; i++) await new Promise<void>((resolve) => setImmediate(resolve));
+}
 
-function setup(
-  failures: Parameters<typeof createFakePorts>[0] = { stepMs: 0 },
-  state: StateStore = new MemoryStateStore(),
-) {
-  const ports: FakePorts = createFakePorts(failures);
-  const clock = fakeClock(OPENED_AT);
+interface Setup {
+  maxAgents?: number;
+  blame?: boolean;
+  state?: StateStore;
+  repository?: FakeRepository;
+  /** GitHub as the server before a restart left it. */
+  sourceControl?: FakeSourceControl;
+  start?: number;
+}
+
+async function setup(options: Setup = {}) {
+  const ports: FakePorts = createFakePorts({
+    stepMs: 0,
+    blame: options.blame ?? false,
+    ...(options.repository ? { repository: options.repository } : {}),
+  });
+  if (options.sourceControl) ports.sourceControl = options.sourceControl;
+  const clock = fakeClock(options.start ?? T0);
   const logged: string[] = [];
+  const state = options.state ?? new MemoryStateStore();
   const service = new IncidentService({
     ports,
     services: ["checkout-api"],
-    handles: { onCall: "@om", backup: "@maya" },
+    handles: DEFAULT_HANDLES,
+    repository: REPOSITORY,
+    maxAgents: options.maxAgents ?? 2,
+    watch: WATCH,
     now: clock.now,
     state,
     setTimer: clock.setTimer,
     log: (message) => logged.push(message),
   });
-  const messages: ServerMessage[] = [];
-  service.subscribe((message) => messages.push(message));
-  return { service, ports, clock, logged, messages };
+  const boards: BoardMessage[] = [];
+  service.subscribe((message) => boards.push(message));
+  await service.start();
+
+  const incident = (incidentId: string): Incident => {
+    const found = service.board().incidents.find((open) => open.incidentId === incidentId);
+    if (!found) throw new Error(`${incidentId} is not open`);
+    return found;
+  };
+  const phaseOf = (incidentId: string): string =>
+    service.board().incidents.find((open) => open.incidentId === incidentId)?.stage.phase ??
+    service.board().recent.find((closed) => closed.incidentId === incidentId)?.stage.phase ??
+    "unknown";
+  /** The PR head of a proposal as the lens would show it. */
+  const headOf = (incidentId: string, kind: ProposalKind): string => {
+    const stage = incident(incidentId).stage;
+    const slot =
+      stage.phase === "ready"
+        ? kind === "fix"
+          ? stage.fix
+          : stage.revert
+        : stage.phase === "regressed"
+          ? stage.rollback
+          : undefined;
+    const proposal = slot && "proposal" in slot ? slot.proposal : undefined;
+    if (!proposal) throw new Error(`${incidentId} shows no ${kind}`);
+    return proposal.pullRequest.headSha;
+  };
+  const accept = (incidentId: string, proposal: ProposalKind = "fix"): CommandResult =>
+    service.command({
+      type: "ACCEPT",
+      incidentId,
+      proposal,
+      headSha: headOf(incidentId, proposal),
+    });
+  const chat = () =>
+    ports.chat.flatMap((channel) => channel.posts.map((post) => `${post.audience}: ${post.text}`));
+  return { service, ports, clock, logged, boards, state, incident, phaseOf, headOf, accept, chat };
 }
 
-function phase(service: IncidentService): string {
-  const snapshot = service.snapshot();
-  return snapshot.type === "INCIDENT_UPDATE" ? snapshot.incident.phase : snapshot.type;
-}
+type Harness = Awaited<ReturnType<typeof setup>>;
 
-function chatTexts(ports: FakePorts): string[] {
-  return ports.chat.flatMap((chat) => chat.posts.map((post) => `${post.audience}: ${post.text}`));
-}
-
-async function openReady() {
-  const context = setup();
-  context.service.openFromAlert(alert);
+async function openReady(options: Setup = {}): Promise<Harness> {
+  const harness = await setup(options);
+  harness.service.receiveAlert(CHECKOUT);
   await flush();
-  expect(phase(context.service)).toBe("ready");
-  return context;
+  expect(harness.phaseOf("INC-204")).toBe("ready");
+  return harness;
 }
 
-describe("IncidentService", () => {
+/** Accepts the fix of a ready incident and lets the undo window run out and the merge land. */
+async function merge(harness: Harness, incidentId: string, kind: ProposalKind = "fix") {
+  expect(harness.accept(incidentId, kind)).toEqual({ ok: true });
+  await harness.clock.advance(3000);
+}
+
+describe("alert intake", () => {
+  it("opens one incident per issue that does not share a group, each with its own agent", async () => {
+    const { service, ports, boards, phaseOf, incident } = await setup();
+    expect(service.receiveAlert(CHECKOUT)).toEqual({ incidentId: "INC-204", outcome: "opened" });
+    expect(service.receiveAlert(INVENTORY)).toEqual({ incidentId: "INC-205", outcome: "opened" });
+    await flush();
+
+    expect(phaseOf("INC-204")).toBe("ready");
+    expect(phaseOf("INC-205")).toBe("ready");
+    expect(ports.workshop.calls.filter((call) => call.kind === "diagnose")).toEqual([
+      { kind: "diagnose", incidentId: "INC-204", detail: CHECKOUT.issueId },
+      { kind: "diagnose", incidentId: "INC-205", detail: INVENTORY.issueId },
+    ]);
+    expect(incident("INC-205")).toMatchObject({
+      service: "checkout-api",
+      repository: REPOSITORY,
+      issues: [{ issueId: INVENTORY.issueId, events: 1 }],
+      main: { sha: ports.repository.main },
+      notionIncidentPageId: "fake-notion-INC-205",
+    });
+    const first = boards.find((board) => board.incidents.length === 1);
+    expect(first?.incidents[0]?.stage.phase).toBe("diagnosing");
+    expect(ports.incidentLog.created.map((created) => created.incidentId)).toEqual([
+      "INC-204",
+      "INC-205",
+    ]);
+  });
+
+  it("counts a repeat of a known issue on its incident instead of opening another", async () => {
+    const { service, incident } = await openReady();
+    const later = { ...CHECKOUT, firstSeenAt: T0 + 5000 };
+    expect(service.receiveAlert(later)).toEqual({ incidentId: "INC-204", outcome: "seen" });
+    expect(service.board().incidents).toHaveLength(1);
+    expect(incident("INC-204").issues).toEqual([
+      expect.objectContaining({ issueId: CHECKOUT.issueId, events: 2, lastSeenAt: T0 + 5000 }),
+    ]);
+  });
+
+  it("joins a new issue thrown in the same function of the same release to the open incident", async () => {
+    const { service, ports, incident } = await openReady();
+    const warning = { ...PREVIEW, level: "warning" as const };
+    expect(service.receiveAlert(warning)).toEqual({ incidentId: "INC-204", outcome: "joined" });
+    await flush();
+    expect(service.board().incidents).toHaveLength(1);
+    expect(incident("INC-204").issues.map((issue) => issue.issueId)).toEqual([
+      CHECKOUT.issueId,
+      PREVIEW.issueId,
+    ]);
+    expect(incident("INC-204").severity).toBe("P1");
+    expect(ports.workshop.count("diagnose")).toBe(1);
+    // Its errors count in the incident's series from the next refresh on.
+    expect(ports.metrics.seriesCalls.at(-1)).toEqual([CHECKOUT.issueId]);
+  });
+
+  it("raises a P2 incident to P1 when an error joins it", async () => {
+    const { service, incident } = await setup();
+    service.receiveAlert({ ...CHECKOUT, level: "warning" });
+    expect(incident("INC-204").severity).toBe("P2");
+    service.receiveAlert(PREVIEW);
+    expect(incident("INC-204").severity).toBe("P1");
+  });
+
+  it("opens a new incident naming the closed one when a closed incident's issue comes back", async () => {
+    const { service, phaseOf, incident } = await openReady();
+    service.command({ type: "REJECT", incidentId: "INC-204" });
+    expect(phaseOf("INC-204")).toBe("escalated");
+    expect(service.receiveAlert(CHECKOUT)).toEqual({ incidentId: "INC-205", outcome: "opened" });
+    expect(incident("INC-205").previousIncidentId).toBe("INC-204");
+  });
+
   it("continues the incident numbers kept in a shared state store", async () => {
     const state = new MemoryStateStore();
-    const first = setup({ stepMs: 0 }, state);
-    expect(first.service.openFromAlert(alert)).toEqual({ incidentId: "INC-204" });
-    const second = setup({ stepMs: 0 }, state);
-    expect(second.service.openFromAlert(alert)).toEqual({ incidentId: "INC-205" });
-    expect(state.load()).toEqual({ nextIncidentNumber: 206 });
-    await flush();
+    const first = await setup({ state });
+    first.service.receiveAlert(CHECKOUT);
+    first.service.stop();
+    const second = await setup({ state });
+    expect(second.service.receiveAlert(INVENTORY).incidentId).toBe("INC-205");
   });
+});
 
-  it("reaches ready with the diagnosis, error series and log page", async () => {
-    const { service, ports } = await openReady();
-    const snapshot = service.snapshot();
-    expect(snapshot.type === "INCIDENT_UPDATE" && snapshot.incident).toMatchObject({
-      incidentId: "INC-204",
-      severity: "P1",
-      errorRateSeries: [2, 1, 2, 3, 2, 1, 2, 2, 3, 2, 4, 9, 18, 31, 42],
-      notionIncidentPageId: "fake-notion-INC-204",
-      diagnosis: { pullRequest: { number: 412, status: "DRAFT" } },
-    });
-    expect(chatTexts(ports)).toEqual([
-      "incidents: 🚨 P1 Detected — Claude agent triaging... INC-204 · checkout-api: TypeError: Cannot read properties of undefined (reading 'price')\nhttps://acme.sentry.io/issues/6012345678/",
-      "incidents: 🚨 P1 checkout-api: Claude root-caused + PR #412 ready (18/18 tests ✓) -> Open OnCall HUD\nOn call: @om\nhttps://github.com/acme/checkout-api/pull/412",
+describe("the agent limit", () => {
+  it("queues the third incident while two agents run and starts it when one finishes", async () => {
+    const { service, ports, phaseOf, chat } = await setup({ maxAgents: 2 });
+    const releaseFirst = ports.workshop.hold("diagnose", "INC-204");
+    const releaseSecond = ports.workshop.hold("diagnose", "INC-205");
+    service.receiveAlert(CHECKOUT);
+    service.receiveAlert(INVENTORY);
+    service.receiveAlert(otherCrash("7867364200", "restock"));
+    await flush();
+
+    expect(service.board().agents).toEqual({ running: 2, max: 2 });
+    expect([phaseOf("INC-204"), phaseOf("INC-205"), phaseOf("INC-206")]).toEqual([
+      "diagnosing",
+      "diagnosing",
+      "queued",
     ]);
-    expect(ports.chat[0]?.posts[1]?.threadRef).toBe("fake-chat-1");
+    expect(ports.workshop.count("diagnose")).toBe(2);
+    expect(chat()[2]).toMatch(
+      /^incidents: 🚨 P1 Detected — waiting for a free Claude agent INC-206/,
+    );
+    expect(
+      service
+        .board()
+        .incidents.map((open) => open.incidentId)
+        .at(-1),
+    ).toBe("INC-206");
+
+    releaseSecond();
+    await flush();
+    expect(phaseOf("INC-205")).toBe("ready");
+    expect(phaseOf("INC-206")).toBe("ready");
+    expect(phaseOf("INC-204")).toBe("diagnosing");
+    expect(ports.workshop.calls.map((call) => `${call.kind} ${call.incidentId}`)).toEqual([
+      "diagnose INC-204",
+      "diagnose INC-205",
+      "diagnose INC-206",
+    ]);
+    releaseFirst();
+    await flush();
+    expect(service.board().agents).toEqual({ running: 0, max: 2 });
   });
 
-  it("does not merge when the accept is undone inside the window", async () => {
-    const { service, ports, clock } = await openReady();
-    expect(service.command({ type: "ACCEPT_FIX", incidentId: "INC-204" })).toEqual({ ok: true });
-    clock.advance(2999);
-    expect(service.command({ type: "UNDO_ACCEPT", incidentId: "INC-204" })).toEqual({ ok: true });
-    clock.advance(10_000);
+  it("starts the waiting incident when a running one fails", async () => {
+    const { service, ports, phaseOf } = await setup({ maxAgents: 1 });
+    const release = ports.workshop.hold("diagnose", "INC-204");
+    ports.workshop.failNext("diagnose", "Agent gave up: no accepted fix after 8 model turns");
+    service.receiveAlert(CHECKOUT);
+    service.receiveAlert(INVENTORY);
     await flush();
-    expect(phase(service)).toBe("ready");
-    expect(ports.sourceControl.mergeCalls).toEqual([]);
-    expect(chatTexts(ports)).toHaveLength(2);
+    expect(phaseOf("INC-205")).toBe("queued");
+    release();
+    await flush();
+    expect(phaseOf("INC-204")).toBe("failed");
+    expect(phaseOf("INC-205")).toBe("ready");
   });
+});
 
-  it("starts a fresh window when accepted again after an undo", async () => {
-    const { service, ports, clock } = await openReady();
-    service.command({ type: "ACCEPT_FIX", incidentId: "INC-204" });
-    clock.advance(1000);
-    service.command({ type: "UNDO_ACCEPT", incidentId: "INC-204" });
-    service.command({ type: "ACCEPT_FIX", incidentId: "INC-204" });
-    clock.advance(2500);
-    await flush();
-    expect(phase(service)).toBe("undo_window");
-    expect(ports.sourceControl.mergeCalls).toEqual([]);
-    clock.advance(500);
-    await flush();
-    expect(ports.sourceControl.mergeCalls).toHaveLength(1);
-  });
-
-  it("keeps the pending merge when late metrics arrive during the undo window", async () => {
-    const { service, ports, clock } = setup();
-    let deliverSeries: (series: number[]) => void = () => {};
-    ports.metrics.errorRateSeries = () =>
-      new Promise((resolve) => {
-        deliverSeries = resolve;
-      });
-    service.openFromAlert(alert);
-    await flush();
-    service.command({ type: "ACCEPT_FIX", incidentId: "INC-204" });
-    clock.advance(1000);
-    deliverSeries([5, 6, 7]);
-    await flush();
-    expect(phase(service)).toBe("undo_window");
-    clock.advance(2000);
-    await flush();
-    expect(ports.sourceControl.mergeCalls.map((pr) => pr.number)).toEqual([412]);
-    expect(service.snapshot()).toMatchObject({
-      type: "STANDBY",
-      recent: [{ incidentId: "INC-204", outcome: "resolved" }],
+describe("proposals", () => {
+  it("prepares the revert of the blamed commit beside the fix and pings once both are named", async () => {
+    const { ports, incident, chat } = await openReady({ blame: true });
+    expect(incident("INC-204").stage).toMatchObject({
+      phase: "ready",
+      fix: { status: "tested" },
+      revert: {
+        status: "tested",
+        commit: { subject: "Add first-item promotion" },
+        proposal: { summary: "Revert 3f2a1c9 Add first-item promotion" },
+      },
     });
+    expect(ports.workshop.calls.map((call) => `${call.kind} ${call.detail}`)).toEqual([
+      `diagnose ${CHECKOUT.issueId}`,
+      "prepare revert",
+    ]);
+    expect(chat().filter((text) => text.includes("root-caused"))).toEqual([
+      expect.stringContaining("fix PR #412 (18/18 tests ✓) and revert of 3f2a1c9 (preparing)"),
+    ]);
   });
 
-  it("merges once and posts the resolution when the window elapses", async () => {
-    const { service, ports, clock, messages } = await openReady();
-    service.command({ type: "ACCEPT_FIX", incidentId: "INC-204" });
-    expect(service.command({ type: "ACCEPT_FIX", incidentId: "INC-204" })).toEqual({
+  it("revises the fix on the engineer's words and keeps the revert acceptable meanwhile", async () => {
+    const { service, ports, incident, accept, chat } = await openReady({ blame: true });
+    const release = ports.workshop.hold("revise");
+    expect(
+      service.command({ type: "TWEAK_TEXT", incidentId: "INC-204", instruction: "Also log it" }),
+    ).toEqual({ ok: true });
+    await flush();
+    expect(incident("INC-204").stage).toMatchObject({
+      fix: { status: "revising", instruction: "Also log it" },
+      revert: { status: "tested" },
+    });
+    expect(
+      service.command({ type: "TWEAK_TEXT", incidentId: "INC-204", instruction: "x y" }),
+    ).toEqual({
       ok: false,
       code: "illegal_command",
-      message: "Already accepted. It merges in a moment unless you undo.",
+      message: "Claude is still revising the fix. Wait for the new card.",
+      incidentId: "INC-204",
     });
-    clock.advance(3000);
-    expect(service.command({ type: "ACCEPT_FIX", incidentId: "INC-204" })).toMatchObject({
-      ok: false,
-    });
+    release();
     await flush();
-
-    expect(ports.sourceControl.mergeCalls.map((pr) => pr.number)).toEqual([412]);
-    expect(chatTexts(ports).slice(2)).toEqual([
-      "incidents+status: ✅ @om approved Claude fix (PR #412) via Even G2 — deploying.\nhttps://github.com/acme/checkout-api/pull/412",
-    ]);
-    const final = messages.at(-1);
-    expect(final?.type === "INCIDENT_UPDATE" && final.incident).toMatchObject({
-      phase: "resolved",
-      resolvedAt: OPENED_AT + 3000,
-      diagnosis: { pullRequest: { status: "MERGED" } },
-    });
-    expect(ports.incidentLog.postMortems.map((p) => p.mttrMs)).toEqual([3000]);
-    expect(service.snapshot()).toEqual({
-      type: "STANDBY",
-      serverTime: OPENED_AT + 3000,
-      services: ["checkout-api"],
-      recent: [
-        {
-          incidentId: "INC-204",
-          service: "checkout-api",
-          outcome: "resolved",
-          closedAt: OPENED_AT + 3000,
-        },
-      ],
-    });
-  });
-
-  it("hands the post-mortem every tweak applied before the merge", async () => {
-    const { service, ports, clock } = await openReady();
-    clock.advance(5000);
-    service.command({ type: "TWEAK_TEXT", incidentId: "INC-204", instruction: "Return 422" });
-    await flush();
-    service.command({ type: "ACCEPT_FIX", incidentId: "INC-204" });
-    clock.advance(3000);
-    await flush();
-    expect(ports.incidentLog.postMortems.map((p) => p.incident)).toMatchObject([
-      {
-        phase: "resolved",
-        appliedTweaks: [{ instruction: "Return 422", via: "text", appliedAt: OPENED_AT + 5000 }],
+    expect(incident("INC-204").stage).toMatchObject({
+      fix: {
+        status: "tested",
+        proposal: { summary: "Log it", appliedTweaks: [{ instruction: "Also log it" }] },
       },
-    ]);
-  });
-
-  it("releases the fixer's workspace when the incident resolves, escalates or fails", async () => {
-    const resolved = await openReady();
-    resolved.service.command({ type: "ACCEPT_FIX", incidentId: "INC-204" });
-    expect(resolved.ports.fixer.released).toEqual([]);
-    resolved.clock.advance(3000);
-    await flush();
-    expect(resolved.ports.fixer.released).toEqual(["INC-204"]);
-
-    const escalated = await openReady();
-    escalated.service.command({ type: "REJECT_FIX", incidentId: "INC-204" });
-    expect(escalated.ports.fixer.released).toEqual(["INC-204"]);
-
-    const failed = setup({ stepMs: 0, fixerFailsWith: new Error("no fix") });
-    failed.service.openFromAlert(alert);
-    await flush();
-    expect(failed.ports.fixer.released).toEqual(["INC-204"]);
-  });
-
-  it("returns to ready with a notice and posts nothing when the merge fails", async () => {
-    const { service, ports, clock } = setup({
-      stepMs: 0,
-      mergeFailsWith: new Error("Base branch was modified\nretry later"),
     });
-    service.openFromAlert(alert);
-    await flush();
-    service.command({ type: "ACCEPT_FIX", incidentId: "INC-204" });
-    clock.advance(3000);
-    await flush();
-
-    const snapshot = service.snapshot();
-    expect(snapshot.type === "INCIDENT_UPDATE" && snapshot.incident).toMatchObject({
-      phase: "ready",
-      notice: "Merge failed: Base branch was modified",
-    });
-    expect(chatTexts(ports)).toHaveLength(2);
-    expect(ports.incidentLog.postMortems).toEqual([]);
+    expect(chat().filter((text) => text.includes("asked Claude"))).toHaveLength(1);
+    expect(accept("INC-204", "revert")).toEqual({ ok: true });
   });
 
-  it("refuses to merge a PR whose branch moved after the tests ran", async () => {
-    const { service, ports, clock, logged } = await openReady();
-    ports.sourceControl.pushOutsideAgent("1111111111111111111111111111111111111111");
-    service.command({ type: "ACCEPT_FIX", incidentId: "INC-204" });
-    clock.advance(3000);
-    await flush();
-
-    const snapshot = service.snapshot();
-    expect(snapshot.type === "INCIDENT_UPDATE" && snapshot.incident).toMatchObject({
-      phase: "ready",
-      notice: "PR changed after tests ran. Review it again.",
-      diagnosis: { pullRequest: { status: "DRAFT" } },
-    });
-    expect(ports.sourceControl.mergeCalls.map((pr) => pr.headSha)).toEqual([
-      "4f6c2a1e9b0d3c5a7e8f9a0b1c2d3e4f5a6b7c8d",
-    ]);
-    expect(chatTexts(ports)).toHaveLength(2);
-    expect(ports.incidentLog.postMortems).toEqual([]);
-    expect(logged).toContain(
-      "Merge refused for INC-204: head 1111111111111111111111111111111111111111 is not the tested 4f6c2a1e9b0d3c5a7e8f9a0b1c2d3e4f5a6b7c8d",
-    );
-  });
-
-  it("merges the head the tweak pushed and tested", async () => {
-    const { service, ports, clock } = await openReady();
+  it("keeps the old version acceptable with a notice when a revision fails", async () => {
+    const { service, ports, incident, accept } = await openReady();
+    ports.workshop.failNext("revise", "tests failed");
     service.command({ type: "TWEAK_TEXT", incidentId: "INC-204", instruction: "Also log it" });
     await flush();
-    expect(phase(service)).toBe("ready");
-    ports.sourceControl.pushOutsideAgent("9d0e1f2a3b4c5d6e7f8091a2b3c4d5e6f7a8b9c0");
-    service.command({ type: "ACCEPT_FIX", incidentId: "INC-204" });
-    clock.advance(3000);
-    await flush();
-    expect(phase(service)).toBe("STANDBY");
-    expect(ports.sourceControl.mergeCalls.map((pr) => pr.headSha)).toEqual([
-      "9d0e1f2a3b4c5d6e7f8091a2b3c4d5e6f7a8b9c0",
-    ]);
-  });
-
-  it("finishes the diagnosis when chat posts fail", async () => {
-    const { service, logged } = setup({ stepMs: 0, chatFailsWith: new Error("slack down") });
-    service.openFromAlert(alert);
-    await flush();
-    expect(phase(service)).toBe("ready");
-    expect(logged).toEqual(["Chat triage post failed for INC-204", "Chat post failed for INC-204"]);
-  });
-
-  it("ignores a second alert while one is active", async () => {
-    const { service, ports } = setup();
-    expect(service.openFromAlert(alert)).toEqual({ incidentId: "INC-204" });
-    expect(service.openFromAlert(alert)).toEqual({ duplicate: true });
-    await flush();
-    expect(ports.fixer.diagnoseCalls).toHaveLength(1);
-    expect(ports.incidentLog.created.map((incident) => incident.incidentId)).toEqual(["INC-204"]);
-  });
-
-  it("fails the incident and moves it to recent when the fixer gives up", async () => {
-    const { service, messages } = setup({
-      stepMs: 0,
-      fixerFailsWith: new Error("Could not reproduce"),
+    expect(incident("INC-204").stage).toMatchObject({
+      fix: { status: "tested" },
+      notice: "Revision failed: tests failed",
     });
-    service.openFromAlert(alert);
-    await flush();
-    const final = messages.at(-1);
-    expect(final?.type === "INCIDENT_UPDATE" && final.incident).toMatchObject({
-      phase: "failed",
-      reason: "Could not reproduce",
+    expect(accept("INC-204")).toEqual({ ok: true });
+  });
+
+  it("refuses an accept whose head is not the PR's head with the lens's reason", async () => {
+    const { service, phaseOf } = await openReady();
+    const result = service.command({
+      type: "ACCEPT",
+      incidentId: "INC-204",
+      proposal: "fix",
+      headSha: "0".repeat(40),
     });
-    expect(service.snapshot()).toMatchObject({
-      type: "STANDBY",
-      recent: [{ incidentId: "INC-204", outcome: "failed", closedAt: OPENED_AT }],
+    expect(result).toEqual({
+      ok: false,
+      code: "not_acceptable",
+      message: "The PR changed since the lens showed it",
+      incidentId: "INC-204",
     });
-    expect(service.openFromAlert(alert)).toEqual({ incidentId: "INC-205" });
+    expect(phaseOf("INC-204")).toBe("ready");
   });
 
-  it("pages the backup and marks the log when the fixer gives up", async () => {
-    const { service, ports } = setup({
-      stepMs: 0,
-      fixerFailsWith: new Error("Could not reproduce"),
-    });
-    service.openFromAlert(alert);
-    await flush();
-    expect(chatTexts(ports).slice(1)).toEqual([
-      "incidents: ❌ Claude agent could not produce a fix for INC-204 (Could not reproduce) — paging @maya for manual triage.\nhttps://acme.sentry.io/issues/6012345678/",
-    ]);
-    expect(ports.chat[0]?.posts[1]?.threadRef).toBe("fake-chat-1");
-    expect(
-      ports.incidentLog.needsHuman.map(({ incident, reason }) => [incident.incidentId, reason]),
-    ).toEqual([["INC-204", "agent_failed"]]);
-  });
-
-  it("closes the PR, pages the backup and marks the log when the fix is rejected", async () => {
-    const { service, ports } = await openReady();
-    expect(service.command({ type: "REJECT_FIX", incidentId: "INC-204" })).toEqual({ ok: true });
-    await flush();
-    expect(ports.sourceControl.closeCalls.map(({ pullRequest }) => pullRequest.number)).toEqual([
-      412,
-    ]);
-    expect(chatTexts(ports).slice(2)).toEqual([
-      "incidents: ❌ @om rejected AI fix (PR #412) — paging @maya for manual triage.\nhttps://github.com/acme/checkout-api/pull/412",
-    ]);
-    expect(
-      ports.incidentLog.needsHuman.map(({ incident, reason }) => [incident.incidentId, reason]),
-    ).toEqual([["INC-204", "rejected"]]);
-  });
-
-  it("refreshes the error series every 20 s until the incident closes", async () => {
-    const { service, ports, clock, messages } = setup();
-    const answers = [
-      [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-      [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 12],
-      [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 12],
-    ];
-    let calls = 0;
-    ports.metrics.errorRateSeries = async () =>
-      answers[Math.min(calls++, answers.length - 1)] ?? [];
-    const seriesSeen = () =>
-      messages.flatMap((message) =>
-        message.type === "INCIDENT_UPDATE" ? [message.incident.errorRateSeries.at(-1)] : [],
-      );
-    service.openFromAlert(alert);
-    await flush();
-    expect(phase(service)).toBe("ready");
-    expect(calls).toBe(1);
-
-    clock.advance(19_999);
-    await flush();
-    expect(calls).toBe(1);
-    clock.advance(1);
-    await flush();
-    expect(calls).toBe(2);
-    const snapshot = service.snapshot();
-    expect(snapshot.type === "INCIDENT_UPDATE" && snapshot.incident.errorRateSeries).toEqual(
-      answers[1],
-    );
-
-    const updatesBefore = messages.length;
-    clock.advance(20_000);
-    await flush();
-    expect(calls).toBe(3);
-    expect(messages).toHaveLength(updatesBefore);
-
-    service.command({ type: "REJECT_FIX", incidentId: "INC-204" });
-    await flush();
-    clock.advance(60_000);
-    await flush();
-    expect(calls).toBe(3);
-    expect(seriesSeen().at(-1)).toBe(12);
-  });
-
-  it("rejects commands for an incident that is not active", async () => {
+  it("answers a command for an incident that is not open", async () => {
     const { service } = await openReady();
-    expect(service.command({ type: "REJECT_FIX", incidentId: "INC-999" })).toEqual({
+    expect(service.command({ type: "REJECT", incidentId: "INC-999" })).toEqual({
       ok: false,
       code: "unknown_incident",
       message: "That incident is no longer active.",
+      incidentId: "INC-999",
     });
-    expect(phase(service)).toBe("ready");
+  });
+});
+
+describe("accept, undo and merge", () => {
+  it("merges only when the undo window runs out, and not at all after an undo", async () => {
+    const harness = await openReady();
+    const { service, ports, clock, phaseOf, accept } = harness;
+    expect(accept("INC-204")).toEqual({ ok: true });
+    await clock.advance(2999);
+    expect(phaseOf("INC-204")).toBe("undo_window");
+    expect(service.command({ type: "UNDO_ACCEPT", incidentId: "INC-204" })).toEqual({ ok: true });
+    await clock.advance(10_000);
+    expect(phaseOf("INC-204")).toBe("ready");
+    expect(ports.sourceControl.mergeCalls).toEqual([]);
+
+    await merge(harness, "INC-204");
+    expect(phaseOf("INC-204")).toBe("watching");
+    expect(ports.sourceControl.mergeCalls).toHaveLength(1);
   });
 
-  describe("voice tweak", () => {
-    const voice = (incidentId = "INC-204") => ({
-      type: "VOICE_TWEAK" as const,
-      incidentId,
-      sampleRate: 16000 as const,
-      pcmBase64: "AAAAAAAA",
+  it("sends the other tested fix to re-testing after a merge and refuses it until it passes again", async () => {
+    const harness = await setup();
+    const { service, ports, incident, headOf, accept } = harness;
+    service.receiveAlert(CHECKOUT);
+    service.receiveAlert(INVENTORY);
+    await flush();
+    const release = ports.workshop.hold("retest");
+    const staleHead = headOf("INC-205", "fix");
+
+    await merge(harness, "INC-204");
+    const mergeSha = ports.repository.main;
+    expect(harness.phaseOf("INC-204")).toBe("watching");
+    expect(incident("INC-205")).toMatchObject({
+      main: { sha: mergeSha, mergedBy: "INC-204" },
+      stage: { fix: { status: "retesting", mergedBy: "INC-204" } },
+    });
+    expect(accept("INC-205")).toEqual({
+      ok: false,
+      code: "not_acceptable",
+      message: "Re-testing: INC-204 merged first",
+      incidentId: "INC-205",
     });
 
-    it("is refused while triaging without calling the transcriber", async () => {
-      const { service, ports } = setup({ stepMs: 50 });
-      service.openFromAlert(alert);
-      expect(await service.voiceTweak(voice())).toEqual({
-        ok: false,
-        code: "illegal_command",
-        message: "Claude is still diagnosing. Wait for the fix card.",
-      });
-      expect(ports.transcriber.calls).toEqual([]);
+    release();
+    await flush();
+    expect(incident("INC-205").stage).toMatchObject({
+      fix: { status: "tested", proposal: { testedOn: mergeSha } },
     });
-
-    it("changes nothing when the incident left ready before the transcript arrived", async () => {
-      const { service, ports, messages } = await openReady();
-      let hear: (text: string) => void = () => {};
-      ports.transcriber.transcribe = () =>
-        new Promise((resolve) => {
-          hear = resolve;
-        });
-      const pending = service.voiceTweak(voice());
-      service.command({ type: "ACCEPT_FIX", incidentId: "INC-204" });
-      const before = messages.length;
-      hear("Also log a warning before returning 400");
-      expect(await pending).toEqual({
-        ok: false,
-        code: "illegal_command",
-        message: "The fix is about to merge. Undo first to change it.",
-      });
-      expect(messages.length).toBe(before);
-      expect(phase(service)).toBe("undo_window");
-      expect(ports.fixer.tweakCalls).toEqual([]);
+    const refused = service.command({
+      type: "ACCEPT",
+      incidentId: "INC-205",
+      proposal: "fix",
+      headSha: staleHead,
     });
+    expect(refused).toMatchObject({ message: "The PR changed since the lens showed it" });
+    expect(accept("INC-205")).toEqual({ ok: true });
+    expect(ports.workshop.calls.filter((call) => call.kind === "retest")).toEqual([
+      { kind: "retest", incidentId: "INC-205", detail: "Guard empty cart -> return 400" },
+    ]);
+  });
 
-    it.each([
-      ["an empty transcript", ""],
-      ["one word of noise", "Um."],
-    ])("answers %s with the human message and leaves the incident ready", async (_name, heard) => {
-      const { service, ports } = await openReady();
-      ports.transcriber.transcribe = async () => heard;
-      expect(await service.voiceTweak(voice())).toEqual({
-        ok: false,
-        code: "not_understood",
-        message: "Didn't catch that. Hold and speak again.",
-      });
-      expect(phase(service)).toBe("ready");
-      expect(ports.fixer.tweakCalls).toEqual([]);
+  it("takes an accept during another incident's undo window and merges them one at a time", async () => {
+    const harness = await setup();
+    const { service, ports, clock, incident, phaseOf, accept } = harness;
+    service.receiveAlert(CHECKOUT);
+    service.receiveAlert(INVENTORY);
+    await flush();
+
+    expect(accept("INC-204")).toEqual({ ok: true });
+    await clock.advance(1000);
+    expect(accept("INC-205")).toEqual({ ok: true });
+    expect([phaseOf("INC-204"), phaseOf("INC-205")]).toEqual(["undo_window", "undo_window"]);
+    expect(service.board().incidents.map((open) => open.incidentId)).toEqual([
+      "INC-204",
+      "INC-205",
+    ]);
+
+    const release = ports.workshop.hold("retest");
+    await clock.advance(2000);
+    // INC-204 merged first; INC-205's fix was tested on the old main, so it goes back to re-test.
+    expect(phaseOf("INC-204")).toBe("watching");
+    expect(incident("INC-205").stage).toMatchObject({
+      phase: "ready",
+      fix: { status: "retesting", mergedBy: "INC-204" },
+      notice: "Main moved before the merge · re-testing",
     });
+    await clock.advance(5000);
+    expect(ports.sourceControl.mergeCalls.map((pr) => pr.number)).toEqual([412]);
 
-    it("answers a failed transcription with the human message", async () => {
-      const { service, logged } = setup({ stepMs: 0, transcript: "" });
-      service.openFromAlert(alert);
-      await flush();
-      expect(await service.voiceTweak(voice())).toMatchObject({
-        message: "Didn't catch that. Hold and speak again.",
-      });
-      expect(logged).toEqual(["Transcription failed for INC-204"]);
+    release();
+    await flush();
+    await merge(harness, "INC-205");
+    expect(phaseOf("INC-205")).toBe("watching");
+    expect(ports.sourceControl.mergeCalls.map((pr) => pr.number)).toEqual([412, 413]);
+  });
+
+  it("re-tests instead of merging when someone else pushed to main", async () => {
+    const harness = await openReady();
+    const { ports, incident, logged } = harness;
+    const release = ports.workshop.hold("retest");
+    const pushed = ports.repository.pushToMain();
+    await merge(harness, "INC-204");
+    expect(ports.sourceControl.mergeCalls).toEqual([]);
+    expect(incident("INC-204")).toMatchObject({
+      main: { sha: pushed },
+      stage: { phase: "ready", fix: { status: "retesting" } },
     });
+    expect(harness.accept("INC-204")).toMatchObject({ message: "Re-testing on the new main" });
+    expect(logged).toContain(`Main moved to ${pushed} before INC-204 merged; re-testing`);
+    release();
+    await flush();
+    await merge(harness, "INC-204");
+    expect(harness.phaseOf("INC-204")).toBe("watching");
+  });
 
-    it("revises the PR with the transcript and posts exactly one chat line", async () => {
-      const { service, ports, messages } = await openReady();
-      ports.transcriber.transcribe = async () => "  Also log a warning before returning 400.  ";
-      expect(await service.voiceTweak(voice())).toEqual({ ok: true });
-      const tweaking = messages.find(
-        (m) => m.type === "INCIDENT_UPDATE" && m.incident.phase === "tweaking",
-      );
-      expect(tweaking?.type === "INCIDENT_UPDATE" && tweaking.incident).toMatchObject({
-        instruction: "Also log a warning before returning 400.",
+  it("returns to ready with the reason when the PR's branch moved after its tests", async () => {
+    const harness = await openReady();
+    harness.ports.sourceControl.pushOutsideAgent("f".repeat(40));
+    await merge(harness, "INC-204");
+    expect(harness.incident("INC-204").stage).toMatchObject({
+      phase: "ready",
+      notice: "PR changed after tests ran. Review it again.",
+    });
+    expect(harness.chat().filter((text) => text.includes("merged"))).toEqual([]);
+  });
+
+  it("closes the revert's PR when the fix merges, and both PRs on reject", async () => {
+    const merged = await openReady({ blame: true });
+    await merge(merged, "INC-204");
+    expect(merged.ports.sourceControl.closeCalls).toEqual([
+      {
+        pullRequest: expect.objectContaining({ number: 413 }),
+        note: "Closed by OnCall HUD: INC-204 merged PR #412 instead.",
+      },
+    ]);
+    expect(merged.chat().at(-1)).toBe(
+      "incidents: ✅ @om approved the fix for INC-204 (PR #412) via Even G2 — merged, watching errors for 5 min.\nhttps://github.com/acme/checkout-api/pull/412",
+    );
+
+    const rejected = await openReady({ blame: true });
+    rejected.service.command({ type: "REJECT", incidentId: "INC-204" });
+    await flush();
+    expect(rejected.ports.sourceControl.closeCalls.map((call) => call.pullRequest.number)).toEqual([
+      412, 413,
+    ]);
+    expect(rejected.ports.incidentLog.needsHuman.map((entry) => entry.reason)).toEqual([
+      "rejected",
+    ]);
+    expect(rejected.ports.workshop.released).toEqual(["INC-204"]);
+    expect(rejected.service.board().recent).toEqual([
+      {
+        incidentId: "INC-204",
+        service: "checkout-api",
+        stage: { phase: "escalated", reason: "rejected", escalatedAt: T0 },
+      },
+    ]);
+  });
+});
+
+describe("the watch after a merge", () => {
+  it("resolves when no error came after the grace period, and only then posts and writes", async () => {
+    const harness = await openReady();
+    const { ports, clock, incident, chat } = harness;
+    await merge(harness, "INC-204");
+    const mergedAt = T0 + 3000;
+    expect(incident("INC-204").stage).toMatchObject({
+      phase: "watching",
+      watchUntil: mergedAt + WATCH.ms,
+      eventsSinceMerge: 0,
+    });
+    // An error before the merge is deployed shows on the card and does not count.
+    ports.metrics.record(CHECKOUT.issueId, mergedAt + 10_000);
+    await clock.advance(15_000);
+    expect(incident("INC-204").stage).toMatchObject({ phase: "watching", eventsSinceMerge: 1 });
+
+    await clock.advance(WATCH.ms - 15_000 - 1);
+    expect(harness.phaseOf("INC-204")).toBe("watching");
+    expect(ports.incidentLog.postMortems).toEqual([]);
+    await clock.advance(1);
+    expect(harness.phaseOf("INC-204")).toBe("resolved");
+    expect(chat().at(-1)).toBe(
+      "incidents+status: ✅ INC-204 resolved: no errors for 5 min after @om merged the fix (PR #412) via Even G2.\nhttps://github.com/acme/checkout-api/pull/412",
+    );
+    expect(ports.incidentLog.postMortems.map((entry) => entry.details)).toEqual([
+      {
+        mttrMs: 3000 + WATCH.ms,
+        watchMs: WATCH.ms,
+        rootCause: "Null cart.items in v2.14.3",
+      },
+    ]);
+    expect(harness.service.board().recent[0]).toMatchObject({
+      incidentId: "INC-204",
+      stage: { phase: "resolved", resolvedAt: mergedAt + WATCH.ms },
+    });
+    expect(ports.workshop.released).toEqual(["INC-204"]);
+  });
+
+  it("offers a rollback when errors continue, and escalates once it is merged", async () => {
+    const harness = await openReady();
+    const { service, ports, clock, incident, chat } = harness;
+    await merge(harness, "INC-204");
+    const mergeSha = ports.repository.main;
+    ports.metrics.record(CHECKOUT.issueId, T0 + 3000 + WATCH.graceMs + 1000, 3);
+    await clock.advance(WATCH.graceMs + 5000);
+
+    expect(incident("INC-204").stage).toMatchObject({
+      phase: "regressed",
+      eventsSinceMerge: 3,
+      rollback: { status: "tested", proposal: { summary: `Revert ${mergeSha.slice(0, 7)}` } },
+    });
+    expect(ports.workshop.calls.at(-1)).toEqual({
+      kind: "prepare",
+      incidentId: "INC-204",
+      detail: "rollback",
+    });
+    expect(chat().find((text) => text.includes("errors continued"))).toContain(
+      "after PR #412 merged for INC-204 (3 since the merge)",
+    );
+    expect(harness.accept("INC-204", "fix")).toMatchObject({ message: "Already accepted" });
+
+    await merge(harness, "INC-204", "rollback");
+    expect(service.board().recent[0]).toMatchObject({
+      incidentId: "INC-204",
+      stage: {
+        phase: "escalated",
+        reason: "rolled_back",
+        merged: { mergeSha },
+        rollback: { kind: "rollback", proposal: { pullRequest: { number: 413 } } },
+      },
+    });
+    expect(ports.incidentLog.needsHuman.map((entry) => entry.reason)).toEqual(["rolled_back"]);
+    expect(ports.sourceControl.closeCalls).toEqual([]);
+    expect(chat().at(-1)).toMatch(/^incidents: ↩️ @om rolled back INC-204 via PR #413/);
+  });
+
+  it("counts a regression alert after the grace period at once", async () => {
+    const harness = await openReady();
+    await merge(harness, "INC-204");
+    harness.service.receiveAlert({ ...CHECKOUT, firstSeenAt: T0 + 3000 + 30_000 });
+    expect(harness.phaseOf("INC-204")).toBe("watching");
+    harness.service.receiveAlert({ ...CHECKOUT, firstSeenAt: T0 + 3000 + WATCH.graceMs });
+    expect(harness.incident("INC-204").stage).toMatchObject({
+      phase: "regressed",
+      eventsSinceMerge: 2,
+    });
+  });
+
+  it("keeps the merge and pages the backup when the engineer rejects the rollback", async () => {
+    const harness = await openReady();
+    await merge(harness, "INC-204");
+    harness.service.receiveAlert({ ...CHECKOUT, firstSeenAt: T0 + 3000 + WATCH.graceMs });
+    await flush();
+    expect(harness.service.command({ type: "REJECT", incidentId: "INC-204" })).toEqual({
+      ok: true,
+    });
+    await flush();
+    expect(harness.service.board().recent[0]?.stage).toMatchObject({
+      phase: "escalated",
+      reason: "kept_after_regression",
+    });
+    expect(harness.ports.sourceControl.closeCalls.map((call) => call.pullRequest.number)).toEqual([
+      413,
+    ]);
+  });
+});
+
+describe("a restart", () => {
+  /** Stops the first server where the test left it and starts a second on the same state. */
+  async function restart(first: Harness, options: Setup = {}): Promise<Harness> {
+    first.service.stop();
+    return setup({
+      state: first.state,
+      repository: first.ports.repository,
+      sourceControl: first.ports.sourceControl,
+      start: first.clock.now(),
+      ...options,
+    });
+  }
+
+  it("keeps a queued incident's place and queues a diagnosing one again from its opening", async () => {
+    const first = await setup({ maxAgents: 1 });
+    first.ports.workshop.hold("diagnose");
+    first.service.receiveAlert(CHECKOUT);
+    await first.clock.advance(1000);
+    first.service.receiveAlert(INVENTORY);
+    await flush();
+    expect([first.phaseOf("INC-204"), first.phaseOf("INC-205")]).toEqual(["diagnosing", "queued"]);
+
+    const second = await restart(first, { maxAgents: 1 });
+    await flush();
+    expect(second.phaseOf("INC-204")).toBe("ready");
+    expect(second.phaseOf("INC-205")).toBe("ready");
+    expect(second.ports.workshop.calls.map((call) => `${call.kind} ${call.incidentId}`)).toEqual([
+      "diagnose INC-204",
+      "diagnose INC-205",
+    ]);
+    expect(second.chat().filter((text) => text.includes("restarted"))).toEqual([
+      "incidents: ♻️ OnCall HUD restarted; INC-204 · checkout-api continues in this thread (queued).\nhttps://none-w04.sentry.io/issues/7867363950/",
+      "incidents: ♻️ OnCall HUD restarted; INC-205 · checkout-api continues in this thread (queued).\nhttps://none-w04.sentry.io/issues/7867364100/",
+    ]);
+  });
+
+  it("drops a revision in progress and keeps the version on the PR", async () => {
+    const first = await openReady();
+    first.ports.workshop.hold("revise");
+    first.service.command({ type: "TWEAK_TEXT", incidentId: "INC-204", instruction: "Log it" });
+    await flush();
+    const second = await restart(first);
+    expect(second.incident("INC-204").stage).toMatchObject({
+      phase: "ready",
+      fix: { status: "tested", proposal: { summary: "Guard empty cart -> return 400" } },
+      notice: RESTART_NOTICES.revisionLost,
+    });
+    expect(second.accept("INC-204")).toEqual({ ok: true });
+  });
+
+  it("prepares a revert again that was preparing", async () => {
+    const first = await setup({ blame: true });
+    first.ports.workshop.hold("prepare");
+    first.service.receiveAlert(CHECKOUT);
+    await flush();
+    expect(first.incident("INC-204").stage).toMatchObject({ revert: { status: "preparing" } });
+    const second = await restart(first, { blame: true });
+    await flush();
+    expect(second.incident("INC-204").stage).toMatchObject({ revert: { status: "tested" } });
+    expect(second.ports.workshop.count("prepare")).toBe(1);
+  });
+
+  it("reopens the stage before an accept instead of merging", async () => {
+    const first = await openReady();
+    first.accept("INC-204");
+    const second = await restart(first);
+    expect(second.incident("INC-204").stage).toMatchObject({
+      phase: "ready",
+      notice: RESTART_NOTICES.acceptLost,
+    });
+    await second.clock.advance(10_000);
+    expect(second.ports.sourceControl.mergeCalls).toEqual([]);
+  });
+
+  it.each([
+    ["had merged the PR before it stopped", true],
+    ["had not merged the PR yet", false],
+  ])("finishes a merge in progress when GitHub %s", async (_name, alreadyMerged) => {
+    const first = await openReady();
+    first.accept("INC-204");
+    first.service.stop();
+    // The server stopped with the incident merging, as its last transition left it.
+    const stored = first.state.load();
+    const merging = stored.incidents.map((open) => {
+      const moved = transition(open, { type: "undo_window_elapsed" });
+      if (!moved.ok) throw new Error("not in the undo window");
+      return moved.incident;
+    });
+    first.state.save({ ...stored, incidents: merging });
+    const proposal = merging[0]?.stage.phase === "merging" ? merging[0].stage.accepted : undefined;
+    const pullRequest =
+      proposal?.kind === "fix" && proposal.before.fix
+        ? proposal.before.fix.proposal.pullRequest
+        : undefined;
+    if (!pullRequest) throw new Error("no accepted fix");
+    if (alreadyMerged) await first.ports.sourceControl.mergePullRequest(pullRequest);
+
+    const second = await restart(first);
+    await flush();
+    expect(second.incident("INC-204").stage).toMatchObject({
+      phase: "watching",
+      merged: { mergeSha: second.ports.repository.main },
+    });
+    expect(second.ports.sourceControl.mergeCalls).toHaveLength(1);
+  });
+
+  it("watches on to the end it had and resolves at once when that time passed while down", async () => {
+    const first = await openReady();
+    await merge(first, "INC-204");
+    first.service.stop();
+    const second = await setup({
+      state: first.state,
+      repository: first.ports.repository,
+      start: first.clock.now() + WATCH.ms,
+    });
+    await flush();
+    expect(second.phaseOf("INC-204")).toBe("resolved");
+  });
+
+  it("prepares the rollback of a regressed incident again", async () => {
+    const first = await openReady();
+    await merge(first, "INC-204");
+    first.ports.workshop.hold("prepare");
+    first.service.receiveAlert({ ...CHECKOUT, firstSeenAt: T0 + 3000 + WATCH.graceMs });
+    await flush();
+    const second = await restart(first);
+    await flush();
+    expect(second.incident("INC-204").stage).toMatchObject({
+      phase: "regressed",
+      rollback: { status: "tested" },
+    });
+  });
+
+  it("re-tests what was tested on a main someone pushed past while it was down", async () => {
+    const first = await openReady();
+    first.service.stop();
+    const pushed = first.ports.repository.pushToMain();
+    const second = await restart(first);
+    await flush();
+    expect(second.ports.workshop.count("retest")).toBe(1);
+    expect(second.incident("INC-204")).toMatchObject({
+      main: { sha: pushed },
+      stage: { fix: { status: "tested", proposal: { testedOn: pushed } } },
+    });
+  });
+
+  it("stores open incidents, their alerts and the recent ones after every change", async () => {
+    const { service, state } = await openReady();
+    service.receiveAlert(PREVIEW);
+    service.receiveAlert(INVENTORY);
+    service.command({ type: "REJECT", incidentId: "INC-204" });
+    expect(state.load()).toMatchObject({
+      version: 2,
+      nextIncidentNumber: 206,
+      incidents: [{ incidentId: "INC-205" }],
+      alerts: [INVENTORY],
+      recent: [{ incidentId: "INC-204", stage: { phase: "escalated" } }],
+    });
+  });
+});
+
+describe("voice tweak", () => {
+  const voice = (incidentId = "INC-204") => ({
+    type: "VOICE_TWEAK" as const,
+    incidentId,
+    sampleRate: 16000 as const,
+    pcmBase64: "AAAAAAAA",
+  });
+
+  it("is refused while diagnosing without calling the transcriber", async () => {
+    const { service, ports } = await setup();
+    ports.workshop.hold("diagnose");
+    service.receiveAlert(CHECKOUT);
+    expect(await service.voiceTweak(voice())).toEqual({
+      ok: false,
+      code: "illegal_command",
+      message: "Claude is still diagnosing. Wait for the fix card.",
+      incidentId: "INC-204",
+    });
+    expect(ports.transcriber.calls).toEqual([]);
+  });
+
+  it("changes nothing when the fix was accepted before the transcript arrived", async () => {
+    const { service, ports, phaseOf, accept } = await openReady();
+    let hear: (text: string) => void = () => {};
+    ports.transcriber.transcribe = () =>
+      new Promise((resolve) => {
+        hear = resolve;
       });
-      await flush();
-      const snapshot = service.snapshot();
-      expect(snapshot.type === "INCIDENT_UPDATE" && snapshot.incident).toMatchObject({
-        phase: "ready",
-        diagnosis: {
-          proposedFixOneLiner: "Log a warning before returning 400",
-          pullRequest: { testsPassed: 19, testsTotal: 19 },
+    const pending = service.voiceTweak(voice());
+    accept("INC-204");
+    hear("Also log a warning before returning 400");
+    expect(await pending).toEqual({
+      ok: false,
+      code: "illegal_command",
+      message: "About to merge. Undo first to change it.",
+      incidentId: "INC-204",
+    });
+    expect(phaseOf("INC-204")).toBe("undo_window");
+    expect(ports.workshop.count("revise")).toBe(0);
+  });
+
+  it.each([
+    ["an empty transcript", ""],
+    ["one word of noise", "Um."],
+  ])("answers %s with the human message and leaves the fix alone", async (_name, heard) => {
+    const { service, ports } = await openReady();
+    ports.transcriber.transcribe = async () => heard;
+    expect(await service.voiceTweak(voice())).toEqual({
+      ok: false,
+      code: "not_understood",
+      message: "Didn't catch that. Hold and speak again.",
+      incidentId: "INC-204",
+    });
+    expect(ports.workshop.count("revise")).toBe(0);
+  });
+
+  it("revises the fix with the transcript", async () => {
+    const { service, ports, incident } = await openReady();
+    ports.transcriber.transcribe = async () => "  Also log a warning before returning 400.  ";
+    expect(await service.voiceTweak(voice())).toEqual({ ok: true });
+    await flush();
+    expect(incident("INC-204").stage).toMatchObject({
+      fix: {
+        status: "tested",
+        proposal: {
+          summary: "Log a warning before returning 400",
+          appliedTweaks: [
+            { instruction: "Also log a warning before returning 400.", via: "voice" },
+          ],
         },
-      });
-      expect(chatTexts(ports).slice(2)).toEqual([
-        'incidents: 🎙️ @om asked Claude via Even G2: "Also log a warning before returning 400." — PR #412 updated (19/19 tests ✓).\nhttps://github.com/acme/checkout-api/pull/412',
-      ]);
-      expect(ports.chat[0]?.posts[2]?.threadRef).toBe("fake-chat-1");
-    });
-
-    it("posts nothing when the tweak fails", async () => {
-      const { service, ports } = await openReady();
-      ports.fixer.tweak = async () => {
-        throw new Error("tests failed");
-      };
-      expect(await service.voiceTweak(voice())).toEqual({ ok: true });
-      await flush();
-      expect(service.snapshot()).toMatchObject({
-        incident: { phase: "ready", notice: "Tweak failed: tests failed" },
-      });
-      expect(chatTexts(ports)).toHaveLength(2);
+      },
     });
   });
 });
