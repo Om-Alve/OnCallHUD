@@ -1,6 +1,5 @@
 import { readFileSync } from "node:fs";
-import { GLASS_HEIGHT } from "@oncall-hud/protocol";
-import { HOLD_TO_ACCEPT_MS, type Incident, inbox } from "@oncall-hud/protocol/v2";
+import { GLASS_HEIGHT, HOLD_TO_ACCEPT_MS, type Incident, inbox } from "@oncall-hud/protocol";
 import { pcmLevel } from "../src/audio";
 import { CONNECTION_MARK, FULL_WIDTH, HINT_Y, LEFT } from "../src/screens/chrome";
 import { SPARK } from "../src/screens/cockpit";

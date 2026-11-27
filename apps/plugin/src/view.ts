@@ -8,7 +8,7 @@ import {
   type Proposal,
   type ProposalKind,
   type RecentIncident,
-} from "@oncall-hud/protocol/v2";
+} from "@oncall-hud/protocol";
 
 export type PullRequestDetail = NonNullable<Proposal["pullRequest"]["detail"]>;
 export type MatchedRunbook = NonNullable<Incident["runbook"]>;

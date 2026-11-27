@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import type { AlertFacts } from "@oncall-hud/protocol/v2";
+import type { AlertFacts } from "@oncall-hud/protocol";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { loadConfig } from "./config";
 import { createFakePorts } from "./fakes";

@@ -4,7 +4,7 @@ import {
   type Incident,
   needsYou,
   type ReadyStage,
-} from "@oncall-hud/protocol/v2";
+} from "@oncall-hud/protocol";
 import type { Page } from "../page";
 import { type AppState, serverNow } from "../state";
 import { fitWidth, textWidth } from "../text";

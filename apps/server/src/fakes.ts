@@ -1,19 +1,17 @@
 import { createHash } from "node:crypto";
 import {
+  type AlertFacts,
+  type CommitRef,
   FIX_MAX_CHARS,
   fitToGlass,
+  type Incident,
+  type IncidentIn,
   PR_DETAIL_LINE_MAX_CHARS,
   type ProgressStep,
+  type Proposal,
+  type PullRequest,
   type PullRequestDetail,
 } from "@oncall-hud/protocol";
-import type {
-  AlertFacts,
-  CommitRef,
-  Incident,
-  IncidentIn,
-  Proposal,
-  PullRequest,
-} from "@oncall-hud/protocol/v2";
 import { type Block, plainText } from "./notion/blocks";
 import { postMortemBlocks } from "./notion/post-mortem";
 import {

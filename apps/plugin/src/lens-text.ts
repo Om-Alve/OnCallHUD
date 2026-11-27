@@ -1,13 +1,14 @@
-import { toLensCode, toLensGlyphs } from "@oncall-hud/protocol";
-import type {
-  BoardMessage,
-  ClosedStage,
-  Incident,
-  MergedChange,
-  Proposal,
-  ServerMessage,
-  Stage,
-} from "@oncall-hud/protocol/v2";
+import {
+  type BoardMessage,
+  type ClosedStage,
+  type Incident,
+  type MergedChange,
+  type Proposal,
+  type ServerMessage,
+  type Stage,
+  toLensCode,
+  toLensGlyphs,
+} from "@oncall-hud/protocol";
 
 const g = toLensGlyphs;
 

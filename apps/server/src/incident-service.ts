@@ -29,7 +29,7 @@ import {
   transition,
   type Work,
   workKey,
-} from "@oncall-hud/protocol/v2";
+} from "@oncall-hud/protocol";
 import {
   escalatedText,
   failedText,

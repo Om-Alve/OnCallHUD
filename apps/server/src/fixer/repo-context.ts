@@ -1,5 +1,5 @@
 import { basename } from "node:path";
-import type { StackFrame } from "@oncall-hud/protocol/v2";
+import type { StackFrame } from "@oncall-hud/protocol";
 import type { RepoContext } from "./prompt";
 import { isTestFile, type Workspace } from "./workspace";
 

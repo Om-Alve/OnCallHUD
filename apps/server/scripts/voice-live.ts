@@ -1,14 +1,15 @@
 // The voice-to-PR check without the lens: waits for an incident on <server-url> with a tested fix,
 // sends the stt-smoke sentence as a VOICE_TWEAK, and reports what the server heard and did.
 // Usage: pnpm --filter @oncall-hud/server voice:live http://localhost:8787
-import { hudSocketProtocols, VOICE_SAMPLE_RATE } from "@oncall-hud/protocol";
 import {
   type FixSlot,
+  hudSocketProtocols,
   type Incident,
   parseServerMessage,
   type ServerMessage,
   type TestRun,
-} from "@oncall-hud/protocol/v2";
+  VOICE_SAMPLE_RATE,
+} from "@oncall-hud/protocol";
 import { WebSocket } from "ws";
 import { ENV_FILE, readEnvValue } from "./env-file";
 import { SPOKEN_INSTRUCTION, spokenPcm } from "./spoken-pcm";

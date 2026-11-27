@@ -3,7 +3,7 @@ import {
   type BoardMessage,
   type ClientMessage,
   HOLD_TO_ACCEPT_MS,
-} from "@oncall-hud/protocol/v2";
+} from "@oncall-hud/protocol";
 import type { Effect, InputEvent } from "./state";
 import {
   type Card,

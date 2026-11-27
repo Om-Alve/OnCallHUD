@@ -5,10 +5,11 @@ import { getRequestListener } from "@hono/node-server";
 import {
   CLIENT_FRAME_MAX_BYTES,
   HUD_SUBPROTOCOL,
+  parseClientMessage,
+  type ServerMessage,
   tokenFromAuthorization,
   tokenFromProtocols,
 } from "@oncall-hud/protocol";
-import { parseClientMessage, type ServerMessage } from "@oncall-hud/protocol/v2";
 import { Hono } from "hono";
 import { cors } from "hono/cors";
 import { type WebSocket, WebSocketServer } from "ws";

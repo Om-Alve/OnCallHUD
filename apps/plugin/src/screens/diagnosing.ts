@@ -1,4 +1,4 @@
-import type { BoardMessage, Incident, IncidentIn } from "@oncall-hud/protocol/v2";
+import type { BoardMessage, Incident, IncidentIn } from "@oncall-hud/protocol";
 import { formatClock } from "../format";
 import type { Page } from "../page";
 import type { AppState } from "../state";

@@ -1,4 +1,4 @@
-import type { Incident, IncidentIn, MergedChange } from "@oncall-hud/protocol/v2";
+import type { Incident, IncidentIn, MergedChange } from "@oncall-hud/protocol";
 import type { IncidentLog, NeedsHumanReason, PostMortemDetails } from "../ports";
 import { bold, callout, dateMention, type Inline, link, rich } from "./blocks";
 import type { NotionClient } from "./client";

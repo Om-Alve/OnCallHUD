@@ -1,112 +1,112 @@
 import { describe, expect, it } from "vitest";
-import type { IncidentIn } from "./incident";
-import type { ClientMessage, ServerMessage } from "./messages";
-import { parseClientMessage, parseServerMessage } from "./messages";
+import {
+  type ClientMessage,
+  commandEvent,
+  parseClientMessage,
+  parseServerMessage,
+} from "./messages";
+import { SHA, samples, T0 } from "./test-fixtures";
 
-const readyIncident: IncidentIn<"ready"> = {
-  incidentId: "INC-204",
-  service: "checkout-api",
-  severity: "P1",
-  sentryIssueUrl: "https://sentry.io/organizations/acme/issues/1",
-  errorRateSeries: [0, 0, 3, 18, 42],
-  openedAt: 1_764_000_000_000,
-  phase: "ready",
-  diagnosis: {
-    rootCauseOneLiner: "Null cart.items in v2.14.3",
-    proposedFixOneLiner: "Guard empty cart -> return 400",
-    pullRequest: {
-      number: 412,
-      url: "https://github.com/acme/checkout-api/pull/412",
-      branch: "fix/null-cart",
-      testsPassed: 18,
-      testsTotal: 18,
-      status: "DRAFT",
-      headSha: "4f6c2a1e9b0d3c5a7e8f9a0b1c2d3e4f5a6b7c8d",
-    },
-  },
-};
+const board = {
+  type: "BOARD",
+  serverTime: T0,
+  services: ["checkout-api"],
+  agents: { running: 0, max: 2 },
+  incidents: [],
+  recent: [],
+} as const;
 
 describe("parseServerMessage", () => {
-  const valid: ServerMessage[] = [
-    {
-      type: "STANDBY",
-      serverTime: 1_764_000_000_000,
-      services: ["checkout-api", "auth-api"],
-      recent: [
-        {
-          incidentId: "INC-203",
-          service: "auth-api",
-          outcome: "resolved",
-          closedAt: 1_763_990_000_000,
+  it("accepts an empty board, which is the standby status", () => {
+    expect(parseServerMessage(board)).toEqual({ ok: true, message: board });
+  });
+
+  it("accepts a board with an incident in every open phase", () => {
+    const incidents = [
+      samples.queued,
+      samples.diagnosing,
+      samples.ready,
+      samples.undo_window,
+      samples.merging,
+      samples.watching,
+      samples.regressed,
+    ];
+    expect(parseServerMessage({ ...board, incidents })).toMatchObject({ ok: true });
+  });
+
+  it("accepts an ERROR that names the incident", () => {
+    const error = {
+      type: "ERROR",
+      code: "not_acceptable",
+      message: "Re-testing: INC-207 merged first",
+      incidentId: "INC-204",
+    };
+    expect(parseServerMessage(error)).toEqual({ ok: true, message: error });
+  });
+
+  it("rejects a board whose agent limit is zero", () => {
+    expect(parseServerMessage({ ...board, agents: { running: 0, max: 0 } })).toMatchObject({
+      ok: false,
+    });
+  });
+
+  it("rejects a test result of 0 of 0 dressed as uncounted", () => {
+    const proposal = { tests: { kind: "uncounted", command: "npm test", passed: 0, total: 0 } };
+    const ready = {
+      ...samples.ready,
+      stage: {
+        ...samples.ready.stage,
+        fix: {
+          status: "tested",
+          proposal: {
+            ...(samples.ready.stage as { fix: { proposal: object } }).fix.proposal,
+            ...proposal,
+          },
         },
-      ],
-    },
-    {
-      type: "INCIDENT_UPDATE",
-      serverTime: 1_764_000_000_000,
-      incident: readyIncident,
-    },
-    { type: "ERROR", code: "illegal_transition", message: "ready does not accept undo" },
-  ];
-
-  it.each(valid)("accepts $type", (message) => {
-    expect(parseServerMessage(message)).toEqual({ ok: true, message });
+      },
+    };
+    expect(parseServerMessage({ ...board, incidents: [ready] })).toMatchObject({ ok: false });
   });
 
-  it("rejects an unknown type", () => {
-    expect(parseServerMessage({ type: "INCIDENT_READY" })).toMatchObject({ ok: false });
-  });
-
-  it("rejects a diagnosis whose root cause has 39 characters", () => {
-    const rootCauseOneLiner = "x".repeat(39);
-    const result = parseServerMessage({
-      type: "INCIDENT_UPDATE",
-      serverTime: 1_764_000_000_000,
-      incident: { ...readyIncident, diagnosis: { ...readyIncident.diagnosis, rootCauseOneLiner } },
+  it("rejects the old message types", () => {
+    expect(parseServerMessage({ type: "STANDBY", serverTime: T0 })).toMatchObject({ ok: false });
+    expect(parseServerMessage({ type: "INCIDENT_UPDATE", serverTime: T0 })).toMatchObject({
+      ok: false,
     });
-    expect(result.ok).toBe(false);
-    expect(!result.ok && result.error).toContain("rootCauseOneLiner");
-  });
-
-  it("accepts a root cause of exactly 38 characters", () => {
-    const rootCauseOneLiner = "x".repeat(38);
-    const result = parseServerMessage({
-      type: "INCIDENT_UPDATE",
-      serverTime: 1_764_000_000_000,
-      incident: { ...readyIncident, diagnosis: { ...readyIncident.diagnosis, rootCauseOneLiner } },
-    });
-    expect(result.ok).toBe(true);
-  });
-
-  it("rejects a triaging incident that carries a diagnosis", () => {
-    const result = parseServerMessage({
-      type: "INCIDENT_UPDATE",
-      serverTime: 1_764_000_000_000,
-      incident: { ...readyIncident, phase: "triaging", steps: [] },
-    });
-    expect(result.ok).toBe(false);
-    expect(!result.ok && result.error).toContain("diagnosis");
   });
 });
 
 describe("parseClientMessage", () => {
   const valid: ClientMessage[] = [
     { type: "SYNC" },
-    { type: "ACCEPT_FIX", incidentId: "INC-204" },
+    { type: "ACCEPT", incidentId: "INC-204", proposal: "fix", headSha: SHA.fixHead },
+    {
+      type: "ACCEPT",
+      incidentId: "INC-204",
+      proposal: "rollback",
+      headSha: SHA.rollbackHead,
+      device: { deviceId: "g2-7f3a" },
+    },
     { type: "UNDO_ACCEPT", incidentId: "INC-204" },
-    { type: "REJECT_FIX", incidentId: "INC-204" },
-    { type: "TWEAK_TEXT", incidentId: "INC-204", instruction: "Also log a warning to Sentry" },
-    { type: "RUNBOOK_STEP_CHECK", incidentId: "INC-204", stepIndex: 2, checked: true },
+    { type: "REJECT", incidentId: "INC-204", device: { deviceId: "g2-7f3a" } },
+    { type: "TWEAK_TEXT", incidentId: "INC-204", instruction: "Also warn to Sentry" },
+    { type: "VOICE_TWEAK", incidentId: "INC-204", sampleRate: 16000, pcmBase64: "AAAAAA==" },
+    { type: "RUNBOOK_STEP_CHECK", incidentId: "INC-204", stepIndex: 1, checked: true },
   ];
 
   it.each(valid)("accepts $type", (message) => {
     expect(parseClientMessage(message)).toEqual({ ok: true, message });
   });
 
-  it("rejects an unknown type", () => {
-    expect(parseClientMessage({ type: "VOICE_NOTE", incidentId: "INC-204" })).toMatchObject({
-      ok: false,
-    });
+  it.each([
+    [{ type: "ACCEPT", incidentId: "INC-204", headSha: SHA.fixHead }],
+    [{ type: "ACCEPT", incidentId: "INC-204", proposal: "fix" }],
+    [{ type: "ACCEPT", incidentId: "INC-204", proposal: "fix", headSha: "4f6c2a1" }],
+    [{ type: "ACCEPT", incidentId: "INC-204", proposal: "hotfix", headSha: SHA.fixHead }],
+    [{ type: "REJECT", incidentId: "INC-204", device: { deviceId: "" } }],
+    [{ type: "ACCEPT_FIX", incidentId: "INC-204" }],
+  ])("rejects %o", (message) => {
+    expect(parseClientMessage(message)).toMatchObject({ ok: false });
   });
 
   describe("VOICE_TWEAK", () => {
@@ -143,14 +143,42 @@ describe("parseClientMessage", () => {
       expect(parseClientMessage(voice(pcm(3)))).toMatchObject({ ok: false });
     });
   });
+});
 
-  it("rejects a command without an incidentId", () => {
-    const result = parseClientMessage({ type: "ACCEPT_FIX" });
-    expect(result.ok).toBe(false);
-    expect(!result.ok && result.error).toContain("incidentId");
+describe("commandEvent", () => {
+  const by = { deviceId: "g2-7f3a" };
+
+  it("turns an accept into the accept event with the proposal, head and device", () => {
+    expect(
+      commandEvent(
+        {
+          type: "ACCEPT",
+          incidentId: "INC-204",
+          proposal: "revert",
+          headSha: SHA.revertHead,
+          device: by,
+        },
+        T0,
+      ),
+    ).toEqual({ type: "accept", proposal: "revert", headSha: SHA.revertHead, at: T0, by });
   });
 
-  it("rejects a non-object", () => {
-    expect(parseClientMessage("ACCEPT_FIX")).toMatchObject({ ok: false });
+  it("maps the other commands", () => {
+    expect(commandEvent({ type: "UNDO_ACCEPT", incidentId: "INC-204" }, T0)).toEqual({
+      type: "undo",
+    });
+    expect(commandEvent({ type: "REJECT", incidentId: "INC-204" }, T0)).toEqual({
+      type: "reject",
+      at: T0,
+    });
+    expect(
+      commandEvent({ type: "TWEAK_TEXT", incidentId: "INC-204", instruction: "log it" }, T0),
+    ).toEqual({ type: "revise_requested", instruction: "log it", via: "text" });
+    expect(
+      commandEvent(
+        { type: "RUNBOOK_STEP_CHECK", incidentId: "INC-204", stepIndex: 2, checked: false },
+        T0,
+      ),
+    ).toEqual({ type: "runbook_step_checked", stepIndex: 2, checked: false });
   });
 });

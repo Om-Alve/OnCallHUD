@@ -5,7 +5,7 @@ import {
   type ProposalKind,
   RESTART_NOTICES,
   transition,
-} from "@oncall-hud/protocol/v2";
+} from "@oncall-hud/protocol";
 import { describe, expect, it } from "vitest";
 import { DEFAULT_HANDLES } from "./chat-text";
 import { demoAlert } from "./demo-alerts";

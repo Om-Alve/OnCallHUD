@@ -4,7 +4,7 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { AlertFacts, Incident } from "@oncall-hud/protocol/v2";
+import type { AlertFacts, Incident } from "@oncall-hud/protocol";
 import { afterEach, describe, expect, it } from "vitest";
 import type { WorkContext } from "../workshop";
 import type { Model } from "./agent";

@@ -1,4 +1,4 @@
-import { HOLD_TO_ACCEPT_MS } from "@oncall-hud/protocol/v2";
+import { HOLD_TO_ACCEPT_MS } from "@oncall-hud/protocol";
 import { CONNECTION_MARK } from "../src/screens/chrome";
 import { type PageLine, runServerScenario } from "./rig";
 

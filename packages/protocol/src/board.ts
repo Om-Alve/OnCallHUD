@@ -1,4 +1,3 @@
-import type { TweakSource } from "../incident";
 import { acceptable } from "./accept";
 import {
   type Incident,
@@ -8,6 +7,7 @@ import {
   type RegressedStage,
   type Slot,
   type Stage,
+  type TweakSource,
 } from "./incident";
 import type { IncidentEvent } from "./transition";
 

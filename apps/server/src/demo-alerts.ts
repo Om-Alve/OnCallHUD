@@ -1,4 +1,4 @@
-import type { AlertFacts } from "@oncall-hud/protocol/v2";
+import type { AlertFacts } from "@oncall-hud/protocol";
 import { z } from "zod";
 import { loadFixtureAlert } from "./sentry";
 

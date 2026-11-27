@@ -1,5 +1,4 @@
-import { fitToGlass } from "@oncall-hud/protocol";
-import { type BoardMessage, closedAt } from "@oncall-hud/protocol/v2";
+import { type BoardMessage, closedAt, fitToGlass } from "@oncall-hud/protocol";
 import { formatClock } from "../format";
 import type { Page } from "../page";
 import type { AppState } from "../state";

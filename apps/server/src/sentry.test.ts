@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { groupKey } from "@oncall-hud/protocol/v2";
+import { groupKey } from "@oncall-hud/protocol";
 import { describe, expect, it } from "vitest";
 import { FIXTURE_PATH, loadFixtureAlert, parseSentryEventAlert } from "./sentry";
 

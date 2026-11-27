@@ -1,10 +1,10 @@
-import { fitToBytes } from "@oncall-hud/protocol";
 import {
+  fitToBytes,
   HOLD_TO_ACCEPT_MS,
   type IncidentIn,
   type Proposal,
   type ProposalKind,
-} from "@oncall-hud/protocol/v2";
+} from "@oncall-hud/protocol";
 import type { Brightness, Page } from "../page";
 import type { AppState } from "../state";
 import { fitWidth, glassText, textWidth, wrapBalanced } from "../text";

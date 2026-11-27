@@ -1,5 +1,10 @@
-import type { AppliedTweak } from "@oncall-hud/protocol";
-import type { IncidentIn, MergedChange, ProposalKind, TestRun } from "@oncall-hud/protocol/v2";
+import type {
+  AppliedTweak,
+  IncidentIn,
+  MergedChange,
+  ProposalKind,
+  TestRun,
+} from "@oncall-hud/protocol";
 import type { PostMortemDetails as PortDetails } from "../ports";
 import {
   type Block,

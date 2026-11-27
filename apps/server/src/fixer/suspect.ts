@@ -1,4 +1,4 @@
-import type { CommitRef } from "@oncall-hud/protocol/v2";
+import type { CommitRef } from "@oncall-hud/protocol";
 import type { Workspace } from "./workspace";
 
 const SUBJECT_MAX_CHARS = 200;

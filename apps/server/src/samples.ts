@@ -1,14 +1,14 @@
 // Incidents in a given phase, built from an alert, for the smoke scripts and the tests.
-import type { MatchedRunbook } from "@oncall-hud/protocol";
 import {
   type AlertFacts,
   groupKey,
   type Incident,
   type IncidentIn,
+  type MatchedRunbook,
   type MergedChange,
   type Proposal,
   severityOf,
-} from "@oncall-hud/protocol/v2";
+} from "@oncall-hud/protocol";
 import {
   FAKE_FIX_DETAIL,
   FAKE_FIX_SUMMARY,

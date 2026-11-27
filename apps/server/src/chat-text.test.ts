@@ -1,4 +1,4 @@
-import type { IncidentIn } from "@oncall-hud/protocol/v2";
+import type { IncidentIn } from "@oncall-hud/protocol";
 import { describe, expect, it } from "vitest";
 import {
   DEFAULT_HANDLES,

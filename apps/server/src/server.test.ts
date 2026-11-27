@@ -3,13 +3,14 @@ import { readFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { fileURLToPath } from "node:url";
-import { bearer, hudSocketProtocols } from "@oncall-hud/protocol";
 import {
   type BoardMessage,
+  bearer,
+  hudSocketProtocols,
   type Incident,
   parseServerMessage,
   type ServerMessage,
-} from "@oncall-hud/protocol/v2";
+} from "@oncall-hud/protocol";
 import { afterEach, describe, expect, it } from "vitest";
 import { WebSocket } from "ws";
 import { loadConfig } from "./config";

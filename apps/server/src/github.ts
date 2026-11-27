@@ -1,5 +1,5 @@
 import { type KeyObject, sign } from "node:crypto";
-import type { PullRequest } from "@oncall-hud/protocol/v2";
+import type { PullRequest } from "@oncall-hud/protocol";
 import { z } from "zod";
 import { HeadMovedError, type MergeResult, type SourceControl } from "./ports";
 

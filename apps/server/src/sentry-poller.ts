@@ -1,4 +1,4 @@
-import type { AlertFacts, StackFrame } from "@oncall-hud/protocol/v2";
+import type { AlertFacts, StackFrame } from "@oncall-hud/protocol";
 import { z } from "zod";
 import type { Logger } from "./incident-service";
 import type { SentryApi } from "./sentry-api";

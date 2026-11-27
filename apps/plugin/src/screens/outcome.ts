@@ -4,7 +4,7 @@ import {
   type ProposalKind,
   type RecentIncident,
   UNDO_WINDOW_MS,
-} from "@oncall-hud/protocol/v2";
+} from "@oncall-hud/protocol";
 import { formatClock, formatDuration } from "../format";
 import type { Brightness, Page } from "../page";
 import { type AppState, serverNow } from "../state";

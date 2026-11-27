@@ -1,6 +1,6 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { readFileSync } from "node:fs";
-import type { AlertFacts, StackFrame } from "@oncall-hud/protocol/v2";
+import type { AlertFacts, StackFrame } from "@oncall-hud/protocol";
 import { z } from "zod";
 
 export const FIXTURE_PATH = new URL("../fixtures/sentry-event-alert.json", import.meta.url);

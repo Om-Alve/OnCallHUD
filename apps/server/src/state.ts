@@ -1,7 +1,7 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { type PersistedState, parsePersistedState } from "@oncall-hud/protocol/v2";
+import { type PersistedState, parsePersistedState } from "@oncall-hud/protocol";
 
 export const FIRST_INCIDENT_NUMBER = 204;
 

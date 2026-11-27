@@ -1,4 +1,4 @@
-import { type BoardMessage, parseServerMessage } from "@oncall-hud/protocol/v2";
+import { type BoardMessage, parseServerMessage } from "@oncall-hud/protocol";
 
 export const SNAPSHOT_KEY = "oncall-hud.snapshot";
 // Version 1 held a single-incident snapshot; it is not read back.

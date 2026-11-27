@@ -1,4 +1,4 @@
-import { HOLD_TO_ACCEPT_MS, type ServerMessage } from "@oncall-hud/protocol/v2";
+import { HOLD_TO_ACCEPT_MS, type ServerMessage } from "@oncall-hud/protocol";
 import { boardForLens, messageForLens } from "./lens-text";
 import { advanceHold, afterServerError, type Nav, navigate } from "./navigate";
 import type { Page } from "./page";

@@ -1,16 +1,14 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import {
+  type BoardMessage,
   base64DecodedLength,
+  type ClientMessage,
   HUD_SUBPROTOCOL,
+  parseClientMessage,
+  type ServerMessage,
   tokenFromAuthorization,
   tokenFromProtocols,
 } from "@oncall-hud/protocol";
-import {
-  type BoardMessage,
-  type ClientMessage,
-  parseClientMessage,
-  type ServerMessage,
-} from "@oncall-hud/protocol/v2";
 import { type WebSocket, WebSocketServer } from "ws";
 
 export type Snapshot = BoardMessage;

@@ -1,11 +1,11 @@
 import { createPrivateKey, type KeyObject } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { HUD_TOKEN_PATTERN } from "@oncall-hud/protocol";
 import {
   DEFAULT_MAX_AGENTS,
   DEFAULT_WATCH_GRACE_MS,
   DEFAULT_WATCH_MS,
-} from "@oncall-hud/protocol/v2";
+  HUD_TOKEN_PATTERN,
+} from "@oncall-hud/protocol";
 import { z } from "zod";
 import { DEFAULT_HANDLES, type Handles } from "./chat-text";
 import type { DeepgramConfig } from "./deepgram";

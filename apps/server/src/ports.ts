@@ -1,5 +1,10 @@
-import type { PullRequestStatus } from "@oncall-hud/protocol";
-import type { EscalationReason, Incident, IncidentIn, PullRequest } from "@oncall-hud/protocol/v2";
+import type {
+  EscalationReason,
+  Incident,
+  IncidentIn,
+  PullRequest,
+  PullRequestStatus,
+} from "@oncall-hud/protocol";
 import type { Workshop } from "./workshop";
 
 export interface MergeResult {

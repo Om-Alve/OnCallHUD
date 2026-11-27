@@ -1,4 +1,4 @@
-import type { BoardMessage, ClientMessage, ServerMessage } from "@oncall-hud/protocol/v2";
+import type { BoardMessage, ClientMessage, ServerMessage } from "@oncall-hud/protocol";
 import { initialLens, type Lens } from "./view";
 
 export type ConnectionStatus = "connecting" | "online" | "offline";

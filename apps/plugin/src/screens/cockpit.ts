@@ -1,11 +1,11 @@
-import { renderSparkline } from "@oncall-hud/protocol";
 import {
   acceptable,
   type Incident,
   type IncidentIn,
   type ProposalKind,
+  renderSparkline,
   type TestRun,
-} from "@oncall-hud/protocol/v2";
+} from "@oncall-hud/protocol";
 import { formatClock } from "../format";
 import type { Container, Page } from "../page";
 import { type AppState, serverNow } from "../state";

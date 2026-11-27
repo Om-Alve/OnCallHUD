@@ -1,4 +1,4 @@
-import type { Incident, Proposal } from "@oncall-hud/protocol/v2";
+import type { Incident, Proposal } from "@oncall-hud/protocol";
 import {
   FIX,
   fixtures,

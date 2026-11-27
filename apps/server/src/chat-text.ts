@@ -6,7 +6,7 @@ import type {
   ProposalKind,
   ReadyStage,
   TestRun,
-} from "@oncall-hud/protocol/v2";
+} from "@oncall-hud/protocol";
 
 /** Who the chat messages name. A chat-native mention such as <@U123> passes through unchanged. */
 export interface Handles {

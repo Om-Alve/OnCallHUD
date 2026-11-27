@@ -1,5 +1,4 @@
-import type { ProgressStep } from "@oncall-hud/protocol";
-import type { AlertFacts, CommitRef, Incident, Proposal } from "@oncall-hud/protocol/v2";
+import type { AlertFacts, CommitRef, Incident, ProgressStep, Proposal } from "@oncall-hud/protocol";
 
 /**
  * The work that needs a checkout of the repository (PLAN-2.md 6.3 and 6.4). The incident service

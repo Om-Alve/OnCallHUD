@@ -1,5 +1,7 @@
 # OnCall HUD build plan
 
+> **Superseded by [PLAN-2.md](PLAN-2.md).** This plan built the single-incident version: one incident at a time, `triaging → ready → confirming_accept → resolved`, and the `STANDBY` and `INCIDENT_UPDATE` messages. All of that has been replaced by the board, and its code is deleted. The plan is kept as the record of how the first version was built; its state machine, protocol and phase checks no longer describe the code.
+
 This plan turns `spec.md` into 14 phases. Each phase is one to three commits and ends in a check that someone can rerun. An orchestrator writes the briefs, reviews every diff and runs every check. Claude Opus agents write the code.
 
 ## Definition of done

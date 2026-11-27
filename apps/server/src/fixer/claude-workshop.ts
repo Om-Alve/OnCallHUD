@@ -1,15 +1,17 @@
 import { randomBytes } from "node:crypto";
 import { basename } from "node:path";
-import { FIX_MAX_CHARS, fitToGlass, type ProgressStep } from "@oncall-hud/protocol";
 import {
   type AlertFacts,
   type CommitRef,
+  FIX_MAX_CHARS,
+  fitToGlass,
   type Incident,
+  type ProgressStep,
   type Proposal,
   type TestRun as ProposalTests,
   type PullRequest,
   TEST_COMMAND_MAX_CHARS,
-} from "@oncall-hud/protocol/v2";
+} from "@oncall-hud/protocol";
 import type { OpenedPullRequest } from "../github";
 import type { Diagnosed, WorkContext, Workshop } from "../workshop";
 import { AgentFailed, abortError, type Model, type ModelReply, runAgent } from "./agent";

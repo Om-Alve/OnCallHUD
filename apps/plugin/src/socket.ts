@@ -1,4 +1,4 @@
-import { type ClientMessage, parseServerMessage } from "@oncall-hud/protocol/v2";
+import { type ClientMessage, parseServerMessage } from "@oncall-hud/protocol";
 import type { SocketEvent } from "./state";
 
 export const BACKOFF_BASE_MS = 1000;

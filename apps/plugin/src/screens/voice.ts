@@ -1,5 +1,4 @@
-import { VOICE_MAX_RECORDING_MS } from "@oncall-hud/protocol";
-import type { IncidentIn } from "@oncall-hud/protocol/v2";
+import { type IncidentIn, VOICE_MAX_RECORDING_MS } from "@oncall-hud/protocol";
 import type { Brightness, Page } from "../page";
 import type { AppState } from "../state";
 import { fitWidth, glassText } from "../text";

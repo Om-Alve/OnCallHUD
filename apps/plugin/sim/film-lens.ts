@@ -13,15 +13,16 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { crc32, deflateSync } from "node:zlib";
-import { GLASS_HEIGHT, GLASS_WIDTH } from "@oncall-hud/protocol";
 import {
+  GLASS_HEIGHT,
+  GLASS_WIDTH,
   HOLD_TO_ACCEPT_MS,
   type Incident,
   type Proposal,
   parseServerMessage,
   type Stage,
   UNDO_WINDOW_MS,
-} from "@oncall-hud/protocol/v2";
+} from "@oncall-hud/protocol";
 import { BODY_TOP, CONNECTION_MARK, FULL_WIDTH, LEFT, linesHeight } from "../src/screens/chrome";
 import { SPARK } from "../src/screens/cockpit";
 import { fixtures } from "../src/test-fixtures";

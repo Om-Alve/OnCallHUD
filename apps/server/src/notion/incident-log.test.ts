@@ -1,4 +1,4 @@
-import type { Incident, IncidentIn } from "@oncall-hud/protocol/v2";
+import type { Incident, IncidentIn } from "@oncall-hud/protocol";
 import { describe, expect, it } from "vitest";
 import { FAKE_ROOT_CAUSE } from "../fakes";
 import { sampleMerged, sampleQueued, sampleResolved } from "../samples";

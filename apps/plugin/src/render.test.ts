@@ -1,6 +1,11 @@
 import { readFileSync } from "node:fs";
-import { GLASS_HEIGHT, GLASS_WIDTH, TEXT_CONTAINER_MAX_BYTES } from "@oncall-hud/protocol";
-import { type BoardMessage, parseServerMessage } from "@oncall-hud/protocol/v2";
+import {
+  type BoardMessage,
+  GLASS_HEIGHT,
+  GLASS_WIDTH,
+  parseServerMessage,
+  TEXT_CONTAINER_MAX_BYTES,
+} from "@oncall-hud/protocol";
 import { describe, expect, it } from "vitest";
 import { type Page, textContents } from "./page";
 import { nextTickIn, reduce, render } from "./reduce";
@@ -288,7 +293,7 @@ describe("the cockpit layout", () => {
 });
 
 function goldenBoard(): BoardMessage {
-  const path = `${import.meta.dirname}/../../../packages/protocol/src/v2/__golden__/board.json`;
+  const path = `${import.meta.dirname}/../../../packages/protocol/src/__golden__/board.json`;
   const parsed = parseServerMessage(JSON.parse(readFileSync(path, "utf8")));
   if (!parsed.ok || parsed.message.type !== "BOARD")
     throw new Error("the golden board is not a BOARD");

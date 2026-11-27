@@ -6,8 +6,14 @@
 // Usage: pnpm sim:live [--server http://localhost:8787] [--reject] [--skip-voice]
 //                      [--cockpit-deadline <seconds>]   (crash to cockpit, default 60, PLAN.md)
 import { readFileSync } from "node:fs";
-import { bearer, hudSocketProtocols, VOICE_SAMPLE_RATE } from "@oncall-hud/protocol";
-import { type BoardMessage, type Incident, parseServerMessage } from "@oncall-hud/protocol/v2";
+import {
+  type BoardMessage,
+  bearer,
+  hudSocketProtocols,
+  type Incident,
+  parseServerMessage,
+  VOICE_SAMPLE_RATE,
+} from "@oncall-hud/protocol";
 import { WebSocket } from "ws";
 import { ENV_FILE, readEnvValue } from "../../server/scripts/env-file";
 import { SPOKEN_INSTRUCTION, spokenPcm } from "../../server/scripts/spoken-pcm";

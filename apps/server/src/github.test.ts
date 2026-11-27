@@ -2,7 +2,7 @@ import { generateKeyPairSync, verify } from "node:crypto";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { PullRequest } from "@oncall-hud/protocol/v2";
+import type { PullRequest } from "@oncall-hud/protocol";
 import { describe, expect, it } from "vitest";
 import { buildPorts } from "./compose";
 import { loadConfig } from "./config";

@@ -1,5 +1,7 @@
 # OnCall HUD plan 2: more than one incident
 
+> **Status: implemented.** Both apps run on this model and the old one is deleted (section 10). The `v2/` modules moved to the package root in the deleting commit, so `@oncall-hud/protocol` is the only import path and the files in section 0 are now `packages/protocol/src/<name>.ts`.
+
 This is the design for a server that holds several incidents at once and a lens that moves between them. It is written for two implementers who start from it at the same time: one rewrites the server's incident service (`apps/server`), one rewrites the plugin's reducer and screens (`apps/plugin`). The model is already encoded and tested in `packages/protocol/src/v2/`. Where this document and that code disagree, the code is the contract and this document is the bug.
 
 Read in this order: the model (sections 1 to 4), then your half: the server rules (section 6) or the lens (section 7). Sections 8 to 10 are the persistence format, the decisions and the cleanup after migration.

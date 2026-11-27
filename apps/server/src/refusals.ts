@@ -1,4 +1,4 @@
-import { acceptable, type ClientMessage, type Incident } from "@oncall-hud/protocol/v2";
+import { acceptable, type ClientMessage, type Incident } from "@oncall-hud/protocol";
 
 export type CommandType = Exclude<ClientMessage["type"], "SYNC">;
 

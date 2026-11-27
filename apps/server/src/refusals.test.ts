@@ -1,4 +1,4 @@
-import type { ClientMessage, Incident } from "@oncall-hud/protocol/v2";
+import type { ClientMessage, Incident } from "@oncall-hud/protocol";
 import { describe, expect, it } from "vitest";
 import { FAKE_MAIN_SHA, FAKE_SUSPECT } from "./fakes";
 import { NOT_ACTIVE, refusal } from "./refusals";

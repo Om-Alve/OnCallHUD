@@ -1,6 +1,5 @@
 import { AudioInputSource, waitForEvenAppBridge } from "@evenrealities/even_hub_sdk";
-import { VOICE_MAX_PCM_BYTES, VOICE_SAMPLE_RATE } from "@oncall-hud/protocol";
-import { parseServerMessage } from "@oncall-hud/protocol/v2";
+import { parseServerMessage, VOICE_MAX_PCM_BYTES, VOICE_SAMPLE_RATE } from "@oncall-hud/protocol";
 import { joinPcm, pcmBytes, pcmLevel, toBase64 } from "./audio";
 import { parseConfig } from "./config";
 import { GlassDriver } from "./glass";

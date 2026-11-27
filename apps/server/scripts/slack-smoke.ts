@@ -3,7 +3,7 @@
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { AlertFacts } from "@oncall-hud/protocol/v2";
+import type { AlertFacts } from "@oncall-hud/protocol";
 import { readyText, resolvedText, triageText } from "../src/chat-text";
 import { loadHandles, loadSlackConfig } from "../src/config";
 import { sampleQueued, sampleReady, sampleResolved } from "../src/samples";

@@ -1,5 +1,9 @@
-import { FIX_MAX_CHARS, ROOT_CAUSE_MAX_CHARS } from "@oncall-hud/protocol";
-import type { AlertFacts, StackFrame } from "@oncall-hud/protocol/v2";
+import {
+  type AlertFacts,
+  FIX_MAX_CHARS,
+  ROOT_CAUSE_MAX_CHARS,
+  type StackFrame,
+} from "@oncall-hud/protocol";
 
 export const SYSTEM_PROMPT = `You are the OnCall HUD remediation agent. A production error fired. You fix it in a checked-out copy of the service's repository and a human approves the result on smart glasses.
 

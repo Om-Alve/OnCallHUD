@@ -9,7 +9,7 @@ import type {
   RegressedStage,
   Stage,
   TestRun,
-} from "@oncall-hud/protocol/v2";
+} from "@oncall-hud/protocol";
 import { type AppState, initialState } from "./state";
 import { type Card, type Lens, openCard } from "./view";
 
