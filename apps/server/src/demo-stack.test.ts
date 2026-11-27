@@ -123,7 +123,7 @@ describe.skipIf(!installed)("the demo stack", () => {
     expect(readStack(cfg)?.members.map((m) => m.name)).toEqual(["app", "server"]);
     const adapters = readFileSync(join(dir, "demo-logs", "server.log"), "utf8");
     expect(adapters).toContain(
-      "adapters: fixer=fake sourceControl=fake chat=fake incidentLog=fake runbooks=fake metrics=fake alertSource=fake transcriber=fake",
+      "adapters: workshop=fake sourceControl=fake chat=fake incidentLog=fake runbooks=fake metrics=fake alertSource=fake transcriber=fake",
     );
 
     expect(await stopStack(cfg)).toBe(true);
@@ -137,14 +137,14 @@ describe.skipIf(!installed)("the demo stack", () => {
       up.output().includes("[up] healthy.") ? true : undefined,
     );
     expect(up.output()).toContain(
-      "Adapters:  fixer=fake sourceControl=fake chat=fake incidentLog=fake runbooks=fake metrics=fake alertSource=fake transcriber=fake",
+      "Adapters:  workshop=fake sourceControl=fake chat=fake incidentLog=fake runbooks=fake metrics=fake alertSource=fake transcriber=fake",
     );
     expect(up.output()).toContain(
       `Crash:     curl -X POST -H "Authorization: Bearer $(sed -n 's/^HUD_TOKEN=//p' .env)" http://localhost:${cfg.serverPort}/api/demo/trigger-crash`,
     );
     // demo:up copies each member's log every 200 ms, so its prefixed lines can trail "healthy.".
     await until("the server's prefixed adapters line", async () =>
-      /^\[server\] adapters: fixer=fake/m.test(up.output()) ? true : undefined,
+      /^\[server\] adapters: workshop=fake/m.test(up.output()) ? true : undefined,
     );
     expect(readStack(cfg)?.owner.by).toBe("demo:up");
 

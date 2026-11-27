@@ -3,13 +3,13 @@ import { readFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { fileURLToPath } from "node:url";
+import { bearer, hudSocketProtocols } from "@oncall-hud/protocol";
 import {
-  bearer,
-  hudSocketProtocols,
-  type IncidentIn,
+  type BoardMessage,
+  type Incident,
   parseServerMessage,
   type ServerMessage,
-} from "@oncall-hud/protocol";
+} from "@oncall-hud/protocol/v2";
 import { afterEach, describe, expect, it } from "vitest";
 import { WebSocket } from "ws";
 import { loadConfig } from "./config";
@@ -139,11 +139,14 @@ class HudClient {
     }
   }
 
-  waitForPhase(phase: string, timeoutMs?: number): Promise<ServerMessage> {
-    return this.waitFor(
-      (frame) => frame.type === "INCIDENT_UPDATE" && frame.incident.phase === phase,
+  /** The first board on which the incident is in this phase, open or closed. */
+  async waitForPhase(incidentId: string, phase: string, timeoutMs?: number): Promise<BoardMessage> {
+    const frame = await this.waitFor(
+      (candidate) => candidate.type === "BOARD" && phaseOn(candidate, incidentId) === phase,
       timeoutMs,
     );
+    if (frame.type !== "BOARD") throw new Error("expected a board");
+    return frame;
   }
 
   nextFrame(): Promise<ServerMessage> {
@@ -151,11 +154,29 @@ class HudClient {
     return this.waitFor(() => this.frames.length > count);
   }
 
-  incidentPhases(): string[] {
-    return this.frames.flatMap((frame) =>
-      frame.type === "INCIDENT_UPDATE" ? [frame.incident.phase] : [],
+  /** The incident's phase on each board, with repeats of the same phase dropped. */
+  phasesOf(incidentId: string): string[] {
+    const phases = this.frames.flatMap((frame) =>
+      frame.type === "BOARD" ? [phaseOn(frame, incidentId) ?? "absent"] : [],
     );
+    return phases.filter((phase, index) => phase !== phases[index - 1]);
   }
+}
+
+function phaseOn(board: BoardMessage, incidentId: string): string | undefined {
+  return (
+    board.incidents.find((incident) => incident.incidentId === incidentId)?.stage.phase ??
+    board.recent.find((closed) => closed.incidentId === incidentId)?.stage.phase
+  );
+}
+
+function openOn(board: ServerMessage | undefined, incidentId: string): Incident {
+  const found =
+    board?.type === "BOARD"
+      ? board.incidents.find((incident) => incident.incidentId === incidentId)
+      : undefined;
+  if (!found) throw new Error(`${incidentId} is not open on ${JSON.stringify(board)}`);
+  return found;
 }
 
 function postWebhook(
@@ -188,9 +209,30 @@ async function openToReady(url: string): Promise<HudClient> {
   const client = await HudClient.connect(url);
   const response = await postWebhook(url, fixture, signSentryBody(fixture, SECRET));
   expect(response.status).toBe(202);
-  expect(await response.json()).toEqual({ incidentId: "INC-204" });
-  await client.waitForPhase("ready");
+  expect(await response.json()).toEqual({ incidentId: "INC-204", outcome: "opened" });
+  await client.waitForPhase("INC-204", "ready");
   return client;
+}
+
+/** The ACCEPT the lens sends for the proposal it shows on the latest board. */
+function acceptFrame(client: HudClient, incidentId: string) {
+  const latest = [...client.frames].reverse().find((frame) => frame.type === "BOARD");
+  const stage = openOn(latest, incidentId).stage;
+  if (stage.phase !== "ready" || stage.fix?.status !== "tested") throw new Error("no tested fix");
+  return {
+    type: "ACCEPT",
+    incidentId,
+    proposal: "fix",
+    headSha: stage.fix.proposal.pullRequest.headSha,
+  };
+}
+
+async function triggerCrash(url: string, crash?: string): Promise<Response> {
+  return fetch(`${url}/api/demo/trigger-crash`, {
+    method: "POST",
+    headers: AUTH,
+    ...(crash === undefined ? {} : { body: JSON.stringify({ crash }) }),
+  });
 }
 
 /** The HTTP status an upgrade gets and every frame that arrives within 300 ms of it. */
@@ -230,7 +272,7 @@ describe("HUD token", () => {
       socket.once("message", (data) => resolve(String(data))),
     );
     expect(socket.protocol).toBe("oncall-hud");
-    expect(JSON.parse(first)).toMatchObject({ type: "STANDBY" });
+    expect(JSON.parse(first)).toMatchObject({ type: "BOARD", incidents: [] });
   });
 
   it("refuses every /api route without the token or with a wrong one", async () => {
@@ -253,8 +295,8 @@ describe("HUD token", () => {
         ]);
       }
     }
-    expect(ports.fixer.diagnoseCalls).toEqual([]);
-    expect(await getActive(url)).toMatchObject({ type: "STANDBY" });
+    expect(ports.workshop.calls).toEqual([]);
+    expect(await getActive(url)).toMatchObject({ type: "BOARD", incidents: [] });
   });
 
   it("answers the plugin's preflight without the token and keeps /healthz open", async () => {
@@ -298,14 +340,16 @@ describe("HUD token", () => {
 });
 
 describe("server", () => {
-  it("greets a new client with the standby snapshot", async () => {
+  it("greets a new client with the empty board", async () => {
     const { url } = await start();
     const client = await HudClient.connect(url);
     expect(client.frames).toEqual([
       {
-        type: "STANDBY",
+        type: "BOARD",
         serverTime: expect.any(Number),
         services: ["checkout-api", "auth-api"],
+        agents: { running: 0, max: 2 },
+        incidents: [],
         recent: [],
       },
     ]);
@@ -317,8 +361,8 @@ describe("server", () => {
     const unsigned = await postWebhook(url, fixture);
     const wrong = await postWebhook(url, fixture, signSentryBody(fixture, "other-secret"));
     expect([unsigned.status, wrong.status]).toEqual([401, 401]);
-    expect(await getActive(url)).toMatchObject({ type: "STANDBY" });
-    expect(ports.fixer.diagnoseCalls).toEqual([]);
+    expect(await getActive(url)).toMatchObject({ type: "BOARD", incidents: [] });
+    expect(ports.workshop.calls).toEqual([]);
     expect(logged).toEqual([
       "sentry webhook: invalid signature",
       "sentry webhook: invalid signature",
@@ -331,62 +375,65 @@ describe("server", () => {
     const response = await postWebhook(url, body, signSentryBody(body, SECRET), "installation");
     expect(response.status).toBe(202);
     expect(await response.json()).toEqual({ ignored: "installation" });
-    expect(await getActive(url)).toMatchObject({ type: "STANDBY" });
-    expect(ports.fixer.diagnoseCalls).toEqual([]);
+    expect(await getActive(url)).toMatchObject({ type: "BOARD", incidents: [] });
+    expect(ports.workshop.calls).toEqual([]);
     expect(logged).toEqual(["sentry webhook: installation"]);
   });
 
-  it("streams triage progress until the fix is ready", async () => {
+  it("streams the diagnosis until the fix is ready", async () => {
     const { url } = await start();
     const client = await openToReady(url);
-
-    const triaging = client.frames.filter(
-      (
-        frame,
-      ): frame is {
-        type: "INCIDENT_UPDATE";
-        serverTime: number;
-        incident: IncidentIn<"triaging">;
-      } => frame.type === "INCIDENT_UPDATE" && frame.incident.phase === "triaging",
-    );
-    expect([...new Set(triaging.map((frame) => frame.incident.steps.length))]).toEqual([
-      0, 1, 2, 3,
-    ]);
+    const steps = client.frames.flatMap((frame) => {
+      if (frame.type !== "BOARD") return [];
+      const stage = frame.incidents[0]?.stage;
+      return stage?.phase === "diagnosing" ? [stage.steps.length] : [];
+    });
+    expect([...new Set(steps)]).toEqual([0, 1, 2, 3]);
     const ready = client.frames.at(-1);
-    expect(ready?.type === "INCIDENT_UPDATE" && ready.incident).toMatchObject({
-      incidentId: "INC-204",
+    expect(openOn(ready, "INC-204")).toMatchObject({
       service: "checkout-api",
-      sentryIssueUrl: "https://none-w04.sentry.io/issues/7867363950/",
-      phase: "ready",
-      diagnosis: { pullRequest: { number: 412, status: "DRAFT" } },
+      issues: [{ issueId: "7867363950", url: "https://none-w04.sentry.io/issues/7867363950/" }],
+      groupKey: expect.stringMatching(/^suspect\|checkout-api\|checkout-api@2\.14\.3\|/),
+      stage: {
+        phase: "ready",
+        fix: { status: "tested", proposal: { pullRequest: { number: 412 } } },
+      },
     });
     expect(await getActive(url)).toEqual({ ...ready, serverTime: expect.any(Number) });
   });
 
-  it("answers a duplicate webhook without opening a second incident", async () => {
+  it("counts a repeated webhook on the incident it belongs to", async () => {
     const { url } = await start();
     await openToReady(url);
     const response = await postWebhook(url, fixture, signSentryBody(fixture, SECRET));
     expect(response.status).toBe(202);
-    expect(await response.json()).toEqual({ duplicate: true });
+    expect(await response.json()).toEqual({ incidentId: "INC-204", outcome: "seen" });
+    expect(await getActive(url)).toMatchObject({
+      incidents: [{ incidentId: "INC-204", issues: [{ events: 2 }] }],
+    });
   });
 
-  it("refuses ACCEPT_FIX while triaging", async () => {
+  it("refuses ACCEPT while diagnosing with the reason, on the incident's card", async () => {
     const { url, ports } = await start(100);
     const client = await HudClient.connect(url);
     await postWebhook(url, fixture, signSentryBody(fixture, SECRET));
-    await client.waitForPhase("triaging");
-    client.send({ type: "ACCEPT_FIX", incidentId: "INC-204" });
+    await client.waitForPhase("INC-204", "diagnosing");
+    client.send({
+      type: "ACCEPT",
+      incidentId: "INC-204",
+      proposal: "fix",
+      headSha: "a".repeat(40),
+    });
     expect(await client.waitFor((frame) => frame.type === "ERROR")).toEqual({
       type: "ERROR",
       code: "illegal_command",
-      message: "Claude is still diagnosing. Wait for the fix card.",
+      message: "Nothing to accept yet",
+      incidentId: "INC-204",
     });
-    expect(await getActive(url)).toMatchObject({ incident: { phase: "triaging" } });
     expect(ports.sourceControl.mergeCalls).toEqual([]);
   });
 
-  it("answers bad frames and unknown incidents with an error to that client only", async () => {
+  it("answers bad frames, old commands and unknown incidents with an error to that client only", async () => {
     const { url } = await start();
     const client = await openToReady(url);
     const other = await HudClient.connect(url);
@@ -397,82 +444,110 @@ describe("server", () => {
       code: "bad_frame",
       message: "Frame is not JSON",
     });
-    client.send({ type: "REJECT_FIX", incidentId: "INC-999" });
+    client.send({ type: "ACCEPT_FIX", incidentId: "INC-204" });
+    expect(await client.nextFrame()).toMatchObject({ type: "ERROR", code: "bad_frame" });
+    client.send({ type: "REJECT", incidentId: "INC-999" });
     expect(await client.nextFrame()).toEqual({
       type: "ERROR",
       code: "unknown_incident",
       message: "That incident is no longer active.",
+      incidentId: "INC-999",
     });
     client.send({ type: "SYNC" });
     expect(await client.nextFrame()).toEqual(await activeAnyTime(url));
     expect(other.frames).toHaveLength(1);
   });
 
-  it("merges after accept, undo and a second accept", { timeout: 6000 }, async () => {
-    const { url, ports } = await start();
+  it("merges after accept, undo and a second accept, watches and resolves", {
+    timeout: 8000,
+  }, async () => {
+    const { url, ports } = await start(0, { WATCH_MS: "600", WATCH_GRACE_MS: "100" });
     const client = await openToReady(url);
 
-    client.send({ type: "ACCEPT_FIX", incidentId: "INC-204" });
-    await client.waitForPhase("undo_window");
+    client.send(acceptFrame(client, "INC-204"));
+    await client.waitForPhase("INC-204", "undo_window");
     client.send({ type: "UNDO_ACCEPT", incidentId: "INC-204" });
-    await client.waitFor(
-      (frame) =>
-        frame.type === "INCIDENT_UPDATE" &&
-        frame.incident.phase === "ready" &&
-        client.incidentPhases().includes("undo_window"),
-    );
-    client.send({ type: "ACCEPT_FIX", incidentId: "INC-204" });
-    const resolved = await client.waitForPhase("resolved", 4500);
+    await client.waitFor(() => client.phasesOf("INC-204").slice(-2).join() === "undo_window,ready");
+    client.send(acceptFrame(client, "INC-204"));
+    const resolved = await client.waitForPhase("INC-204", "resolved", 6000);
 
-    expect(client.incidentPhases().slice(-6)).toEqual([
+    expect(client.phasesOf("INC-204").slice(-7)).toEqual([
       "ready",
       "undo_window",
       "ready",
       "undo_window",
-      "executing",
+      "merging",
+      "watching",
       "resolved",
     ]);
     expect(resolved).toMatchObject({
-      incident: { diagnosis: { pullRequest: { number: 412, status: "MERGED" } } },
+      incidents: [],
+      recent: [
+        {
+          incidentId: "INC-204",
+          service: "checkout-api",
+          stage: {
+            phase: "resolved",
+            merged: { kind: "fix", proposal: { pullRequest: { number: 412, status: "MERGED" } } },
+          },
+        },
+      ],
     });
     expect(ports.sourceControl.mergeCalls).toHaveLength(1);
     expect(await getActive(url)).toMatchObject({
-      type: "STANDBY",
-      recent: [{ incidentId: "INC-204", service: "checkout-api", outcome: "resolved" }],
+      incidents: [],
+      recent: [{ incidentId: "INC-204" }],
     });
   });
 
-  it("closes the PR and escalates on reject", async () => {
+  it("closes both PRs and escalates on reject", async () => {
     const { url, ports } = await start();
     const client = await openToReady(url);
-    client.send({ type: "REJECT_FIX", incidentId: "INC-204" });
-    const escalated = await client.waitForPhase("escalated");
-    expect(escalated).toMatchObject({
-      incident: { diagnosis: { pullRequest: { number: 412, status: "CLOSED" } } },
-    });
-    expect(ports.sourceControl.closeCalls.map((call) => call.pullRequest.number)).toEqual([412]);
-    expect(await getActive(url)).toMatchObject({
-      type: "STANDBY",
-      recent: [{ incidentId: "INC-204", outcome: "escalated" }],
-    });
+    client.send({ type: "REJECT", incidentId: "INC-204" });
+    const escalated = await client.waitForPhase("INC-204", "escalated");
+    expect(escalated.recent).toMatchObject([
+      { incidentId: "INC-204", stage: { phase: "escalated", reason: "rejected" } },
+    ]);
+    expect(ports.sourceControl.closeCalls.map((call) => call.pullRequest.number)).toEqual([
+      412, 413,
+    ]);
   });
 
-  it("sends the current incident first to a client that joins mid-incident", async () => {
+  it("sends the whole board first to a client that joins mid-incident", async () => {
     const { url } = await start();
     await openToReady(url);
     const late = await HudClient.connect(url);
     expect(late.frames).toEqual([await activeAnyTime(url)]);
-    expect(late.frames[0]).toMatchObject({ type: "INCIDENT_UPDATE", incident: { phase: "ready" } });
+    expect(openOn(late.frames[0], "INC-204").stage.phase).toBe("ready");
   });
 
-  it("opens the fixture incident from the fake demo trigger", async () => {
+  it("fakes two different crashes and two alerts of one group from the demo trigger", async () => {
     const { url } = await start();
-    const response = await fetch(`${url}/api/demo/trigger-crash`, {
-      method: "POST",
-      headers: AUTH,
-    });
-    expect(response.status).toBe(202);
-    expect(await response.json()).toEqual({ mode: "fake", incidentId: "INC-204" });
+    const client = await HudClient.connect(url);
+    const answers = [];
+    for (const crash of [undefined, "inventory", "checkout-preview"]) {
+      const response = await triggerCrash(url, crash);
+      expect(response.status).toBe(202);
+      answers.push(await response.json());
+    }
+    expect(answers).toEqual([
+      { mode: "fake", crash: "checkout", incidentId: "INC-204", outcome: "opened" },
+      { mode: "fake", crash: "inventory", incidentId: "INC-205", outcome: "opened" },
+      { mode: "fake", crash: "checkout-preview", incidentId: "INC-204", outcome: "joined" },
+    ]);
+    await client.waitForPhase("INC-205", "ready");
+    const board = await client.waitFor(
+      (frame) =>
+        frame.type === "BOARD" &&
+        frame.incidents.some(
+          (incident) => incident.incidentId === "INC-204" && incident.issues.length === 2,
+        ),
+    );
+    expect(openOn(board, "INC-204").issues.map((issue) => issue.issueId)).toEqual([
+      "7867363950",
+      "7867363999",
+    ]);
+    expect((await triggerCrash(url, "elsewhere")).status).toBe(400);
   });
 
   it("crashes the demo app in a burst and leaves opening the incident to Sentry", async () => {
@@ -482,10 +557,7 @@ describe("server", () => {
       DEMO_CRASH_COUNT: "3",
       DEMO_CRASH_SPREAD_MS: "0",
     });
-    const response = await fetch(`${url}/api/demo/trigger-crash`, {
-      method: "POST",
-      headers: AUTH,
-    });
+    const response = await triggerCrash(url);
     expect(response.status).toBe(202);
     expect(await response.json()).toEqual({ mode: "live", crashes: 3 });
     expect([...demo.requests].sort()).toEqual([
@@ -496,7 +568,8 @@ describe("server", () => {
       'POST /checkout {"cartId":"cart-2"}',
       'POST /checkout {"cartId":"cart-3"}',
     ]);
-    expect(await getActive(url)).toMatchObject({ type: "STANDBY" });
+    expect(await getActive(url)).toMatchObject({ type: "BOARD", incidents: [] });
+    expect((await triggerCrash(url, "inventory")).status).toBe(400);
   });
 
   it("answers 502 when the demo app does not crash", async () => {
@@ -505,10 +578,7 @@ describe("server", () => {
       DEMO_CRASH_COUNT: "2",
       DEMO_CRASH_SPREAD_MS: "0",
     });
-    const response = await fetch(`${url}/api/demo/trigger-crash`, {
-      method: "POST",
-      headers: AUTH,
-    });
+    const response = await triggerCrash(url);
     expect(response.status).toBe(502);
     expect(await response.json()).toEqual({
       mode: "live",
@@ -527,16 +597,17 @@ describe("server", () => {
       pcmBase64,
     });
 
-    it("is an ERROR while triaging and never reaches the transcriber", async () => {
+    it("is an ERROR while diagnosing and never reaches the transcriber", async () => {
       const { url, ports } = await start(100);
       const client = await HudClient.connect(url);
       await postWebhook(url, fixture, signSentryBody(fixture, SECRET));
-      await client.waitForPhase("triaging");
+      await client.waitForPhase("INC-204", "diagnosing");
       client.send(voice("AAAAAA=="));
       expect(await client.waitFor((frame) => frame.type === "ERROR")).toEqual({
         type: "ERROR",
         code: "illegal_command",
         message: "Claude is still diagnosing. Wait for the fix card.",
+        incidentId: "INC-204",
       });
       expect(ports.transcriber.calls).toEqual([]);
     });
@@ -545,21 +616,27 @@ describe("server", () => {
       const { url, ports } = await start();
       const client = await openToReady(url);
       client.send(voice(capped));
-      const tweaking = await client.waitForPhase("tweaking");
-      expect(tweaking).toMatchObject({
-        incident: { instruction: "Also log a warning before returning 400" },
+      const revising = await client.waitFor((frame) => {
+        if (frame.type !== "BOARD") return false;
+        const stage = frame.incidents[0]?.stage;
+        return stage?.phase === "ready" && stage.fix?.status === "revising";
+      });
+      expect(openOn(revising, "INC-204").stage).toMatchObject({
+        fix: { status: "revising", instruction: "Also log a warning before returning 400" },
       });
       expect(ports.transcriber.calls).toEqual([{ bytes: 336_000, sampleRate: 16000 }]);
-      const revised = await client.waitFor(
-        (frame) =>
-          frame.type === "INCIDENT_UPDATE" &&
-          frame.incident.phase === "ready" &&
-          frame.incident.diagnosis.proposedFixOneLiner === "Log a warning before returning 400",
-      );
-      if (revised.type !== "INCIDENT_UPDATE" || revised.incident.phase !== "ready") {
-        throw new Error("expected a ready update");
-      }
-      expect(revised.incident.diagnosis.pullRequest.detail?.lines.slice(0, 6)).toEqual([
+      const revised = await client.waitFor((frame) => {
+        if (frame.type !== "BOARD") return false;
+        const stage = frame.incidents[0]?.stage;
+        return (
+          stage?.phase === "ready" &&
+          stage.fix?.status === "tested" &&
+          stage.fix.proposal.summary === "Log a warning before returning 400"
+        );
+      });
+      const stage = openOn(revised, "INC-204").stage;
+      if (stage.phase !== "ready" || !stage.fix) throw new Error("expected a ready fix");
+      expect(stage.fix.proposal.pullRequest.detail?.lines.slice(0, 6)).toEqual([
         "src/checkout.ts +4 -1",
         "@@ line 82",
         "   const total = priceCart(cart);",
@@ -567,7 +644,7 @@ describe("server", () => {
         "+  if (cart.items.length === 0) {",
         '+    console.warn("Also log a warning before returning 400");',
       ]);
-      expect(revised.incident.appliedTweaks).toEqual([
+      expect(stage.fix.proposal.appliedTweaks).toEqual([
         {
           instruction: "Also log a warning before returning 400",
           via: "voice",
@@ -584,8 +661,11 @@ describe("server", () => {
         type: "ERROR",
         code: "not_understood",
         message: "Didn't catch that. Hold and speak again.",
+        incidentId: "INC-204",
       });
-      expect(await getActive(url)).toMatchObject({ incident: { phase: "ready" } });
+      expect(await getActive(url)).toMatchObject({
+        incidents: [{ stage: { phase: "ready", fix: { status: "tested" } } }],
+      });
     });
   });
 });

@@ -463,7 +463,7 @@ describe("GitHub App config", () => {
     expect(config.github?.auth).toMatchObject({ appId: "1234", installationId: "99" });
     expect(config.github?.auth).not.toHaveProperty("token");
     buildPorts(config, (message) => logged.push(message));
-    expect(logged[0]).toContain("fixer=fake sourceControl=github-app");
+    expect(logged[0]).toContain("workshop=fake sourceControl=github-app");
   });
 
   it("loads the key so it signs a JWT the matching public key verifies", () => {
