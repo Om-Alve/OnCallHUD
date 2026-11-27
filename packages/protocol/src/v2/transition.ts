@@ -407,7 +407,7 @@ const everyOpenPhase = {
 
 // --- The table ----------------------------------------------------------------------------
 
-const MAIN_MOVED_NOTICE = "Main changed before the merge · re-testing";
+const MAIN_MOVED_NOTICE = "Main moved before the merge · re-testing";
 
 const table: { [P in Phase]: Handlers<P> } = {
   queued: {

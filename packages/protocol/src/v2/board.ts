@@ -239,8 +239,8 @@ export function workKey(work: Work): string {
 }
 
 export const RESTART_NOTICES = {
-  revisionLost: "Server restarted · revision lost · speak it again",
-  acceptLost: "Server restarted before the merge · accept again",
+  revisionLost: "Restarted · revision lost · speak again",
+  acceptLost: "Restarted before the merge · accept again",
 } as const;
 
 function restoreReady(stage: ReadyStage): ReadyStage {

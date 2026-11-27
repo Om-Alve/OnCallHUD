@@ -313,7 +313,7 @@ describe("transition: main moved under a tested proposal", () => {
     expect(next.stage).toMatchObject({
       phase: "ready",
       fix: { status: "retesting", mergedBy: "INC-207" },
-      notice: "Main changed before the merge · re-testing",
+      notice: "Main moved before the merge · re-testing",
     });
   });
 
