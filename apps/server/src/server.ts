@@ -1,9 +1,11 @@
-import { createHash, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage } from "node:http";
 import type { AddressInfo } from "node:net";
 import { getRequestListener } from "@hono/node-server";
 import {
+  type AuthRefusal,
   CLIENT_FRAME_MAX_BYTES,
+  DEVICE_REVOKED_CLOSE_CODE,
+  type DeviceIdentity,
   HUD_SUBPROTOCOL,
   parseClientMessage,
   type ServerMessage,
@@ -14,35 +16,51 @@ import { Hono } from "hono";
 import { cors } from "hono/cors";
 import { type WebSocket, WebSocketServer } from "ws";
 import { z } from "zod";
+import { mountAuthRoutes } from "./auth-routes";
 import type { Config } from "./config";
 import { DemoCrashSchema, demoAlert } from "./demo-alerts";
 import { crashBurst } from "./demo-crash";
+import type { DeviceRegistry } from "./devices";
 import {
   type CommandResult,
   IncidentService,
   type IncidentServiceOptions,
   type Logger,
 } from "./incident-service";
+import { PairingDesk } from "./pairing";
 import { parseSentryEventAlert, verifySentrySignature } from "./sentry";
 
 const HUD_PATH = "/ws/hud";
 
-const digest = (value: string) => createHash("sha256").update(value).digest();
-
-/** Compares in constant time; hashing first makes the lengths equal. */
-export function tokenMatches(offered: string | undefined, expected: string): boolean {
-  return offered !== undefined && timingSafeEqual(digest(offered), digest(expected));
-}
-
-/** Whether an upgrade request offers the HUD subprotocol and the right token. */
-function upgradeAllowed(request: IncomingMessage, token: string): boolean {
+/** The device an upgrade request's token belongs to, or why there is none. A request that does not
+ * offer the HUD subprotocol is refused like one without a token. */
+function upgradeDevice(
+  request: IncomingMessage,
+  devices: DeviceRegistry,
+): { ok: true; device: DeviceIdentity } | { ok: false; refusal: AuthRefusal } {
   const header = request.headers["sec-websocket-protocol"];
   const offered = header?.split(",").map((entry) => entry.trim()) ?? [];
-  return offered.includes(HUD_SUBPROTOCOL) && tokenMatches(tokenFromProtocols(header), token);
+  if (!offered.includes(HUD_SUBPROTOCOL)) return { ok: false, refusal: "missing_token" };
+  return devices.authenticate(tokenFromProtocols(header));
 }
 
-export function createApp(service: IncidentService, config: Config, log: Logger = () => {}): Hono {
-  const app = new Hono();
+type AppEnv = { Variables: { device: DeviceIdentity } };
+
+export interface AppAuth {
+  devices: DeviceRegistry;
+  desk: PairingDesk;
+  /** Open sockets per device id, for the owner's device list. */
+  connected: (deviceId: string) => number;
+  now: () => number;
+}
+
+export function createApp(
+  service: IncidentService,
+  config: Config,
+  auth: AppAuth,
+  log: Logger = () => {},
+): Hono<AppEnv> {
+  const app = new Hono<AppEnv>();
   // Any origin: the phone WebView's origin is not known without hardware, and no browser sends
   // the bearer token on its own, so a page elsewhere gains nothing from reading these answers.
   app.use(
@@ -50,13 +68,22 @@ export function createApp(service: IncidentService, config: Config, log: Logger 
     cors({ origin: "*", allowMethods: ["GET", "POST"], allowHeaders: ["Authorization"] }),
   );
   app.use("/api/*", async (c, next) => {
-    if (!tokenMatches(tokenFromAuthorization(c.req.header("authorization")), config.hudToken)) {
-      return c.json({ error: "missing or wrong HUD token" }, 401);
-    }
+    const authenticated = auth.devices.authenticate(
+      tokenFromAuthorization(c.req.header("authorization")),
+    );
+    if (!authenticated.ok) return c.json({ error: authenticated.refusal }, 401);
+    c.set("device", authenticated.device);
     await next();
   });
 
   app.get("/healthz", (c) => c.json({ ok: true }));
+
+  const pairing = new Hono();
+  mountAuthRoutes(pairing, { ...auth, ownerSecret: config.ownerSecret, log });
+  app.route("/", pairing);
+
+  // Who the presented token belongs to; the plugin asks when its socket is refused.
+  app.get("/api/device", (c) => c.json({ device: c.get("device") }));
 
   // The whole board; the path is the one the plugin hydrates from.
   app.get("/api/incidents/active", (c) => c.json(service.board()));
@@ -133,13 +160,29 @@ function refused(socket: WebSocket, result: CommandResult): void {
   });
 }
 
-function attachHud(wss: WebSocketServer, service: IncidentService): void {
+/** The open sockets and the device each one authenticated as. */
+type Sockets = Map<WebSocket, DeviceIdentity>;
+
+function attachHud(
+  wss: WebSocketServer,
+  service: IncidentService,
+  devices: DeviceRegistry,
+  sockets: Sockets,
+): void {
   service.subscribe((message) => {
-    for (const socket of wss.clients) send(socket, message);
+    for (const socket of sockets.keys()) send(socket, message);
   });
-  wss.on("connection", (socket) => {
+  devices.onRevoke((deviceId) => {
+    for (const [socket, device] of sockets) {
+      if (device.deviceId === deviceId) socket.close(DEVICE_REVOKED_CLOSE_CODE, "device_revoked");
+    }
+  });
+  wss.on("connection", (socket: WebSocket, device: DeviceIdentity) => {
+    sockets.set(socket, device);
+    socket.on("close", () => sockets.delete(socket));
     send(socket, service.board());
     socket.on("message", (data) => {
+      devices.seen(device.deviceId);
       let frame: unknown;
       try {
         frame = JSON.parse(data.toString());
@@ -156,11 +199,13 @@ function attachHud(wss: WebSocketServer, service: IncidentService): void {
         send(socket, service.board());
         return;
       }
-      if (parsed.message.type === "VOICE_TWEAK") {
-        void service.voiceTweak(parsed.message).then((result) => refused(socket, result));
+      // The identity is the socket's, whatever the frame claims.
+      const command = { ...parsed.message, device };
+      if (command.type === "VOICE_TWEAK") {
+        void service.voiceTweak(command).then((result) => refused(socket, result));
         return;
       }
-      refused(socket, service.command(parsed.message));
+      refused(socket, service.command(command));
     });
   });
 }
@@ -176,7 +221,7 @@ export async function startServer(
   options: Omit<
     IncidentServiceOptions,
     "services" | "handles" | "repository" | "maxAgents" | "watch"
-  >,
+  > & { devices: DeviceRegistry },
 ): Promise<RunningServer> {
   const service = new IncidentService({
     ...options,
@@ -186,7 +231,15 @@ export async function startServer(
     maxAgents: config.maxAgents,
     watch: config.watch,
   });
-  const app = createApp(service, config, options.log);
+  const { devices } = options;
+  const sockets: Sockets = new Map();
+  const auth: AppAuth = {
+    devices,
+    desk: new PairingDesk(devices, options.now),
+    connected: (deviceId) => [...sockets.values()].filter((d) => d.deviceId === deviceId).length,
+    now: options.now,
+  };
+  const app = createApp(service, config, auth, options.log);
   const server = createServer(getRequestListener(app.fetch));
   // ws defaults to 100 MiB; the largest legal frame is a VOICE_TWEAK at its cap.
   const wss = new WebSocketServer({
@@ -196,18 +249,24 @@ export async function startServer(
     handleProtocols: (offered) => (offered.has(HUD_SUBPROTOCOL) ? HUD_SUBPROTOCOL : false),
   });
   await service.start();
-  attachHud(wss, service);
+  attachHud(wss, service, devices, sockets);
 
   server.on("upgrade", (request, socket, head) => {
     if (new URL(request.url ?? "/", "http://localhost").pathname !== HUD_PATH) {
       socket.destroy();
       return;
     }
-    if (!upgradeAllowed(request, config.hudToken)) {
-      socket.end("HTTP/1.1 401 Unauthorized\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+    const authenticated = upgradeDevice(request, devices);
+    if (!authenticated.ok) {
+      const body = JSON.stringify({ error: authenticated.refusal });
+      socket.end(
+        `HTTP/1.1 401 Unauthorized\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: ${body.length}\r\n\r\n${body}`,
+      );
       return;
     }
-    wss.handleUpgrade(request, socket, head, (ws) => wss.emit("connection", ws, request));
+    wss.handleUpgrade(request, socket, head, (ws) =>
+      wss.emit("connection", ws, authenticated.device),
+    );
   });
 
   return new Promise((resolve) => {

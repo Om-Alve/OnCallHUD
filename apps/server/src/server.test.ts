@@ -6,22 +6,29 @@ import { fileURLToPath } from "node:url";
 import {
   type BoardMessage,
   bearer,
+  type DeviceIdentity,
   hudSocketProtocols,
   type Incident,
   parseServerMessage,
   type ServerMessage,
 } from "@oncall-hud/protocol";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { WebSocket } from "ws";
 import { loadConfig } from "./config";
+import { DeviceRegistry, MemoryDeviceStore } from "./devices";
 import { createFakePorts, type FakePorts } from "./fakes";
+import { pairDevice } from "./owner-client";
 import { FIXTURE_PATH, signSentryBody } from "./sentry";
 import { type RunningServer, startServer } from "./server";
 import { MemoryStateStore } from "./state";
 
 const SECRET = "test-secret";
-const TOKEN = "0123456789abcdef0123456789abcdef";
-const AUTH = bearer(TOKEN);
+const OWNER_SECRET = "0123456789abcdef0123456789abcdef";
+const DEVICE_NAME = "Test G2";
+/** The device token of the glasses start() paired. */
+let token = "";
+let device: DeviceIdentity;
+const auth = () => bearer(token);
 const fixture = readFileSync(FIXTURE_PATH, "utf8");
 
 let running: RunningServer | undefined;
@@ -68,7 +75,7 @@ async function start(
 ): Promise<{ url: string; ports: FakePorts; logged: string[] }> {
   const config = loadConfig({
     SENTRY_WEBHOOK_SECRET: SECRET,
-    HUD_TOKEN: TOKEN,
+    OWNER_SECRET,
     PORT: "0",
     FAKE_AGENT_STEP_MS: String(stepMs),
     SERVICES: "checkout-api, auth-api",
@@ -78,6 +85,7 @@ async function start(
   const logged: string[] = [];
   running = await startServer(config, {
     ports,
+    devices: new DeviceRegistry(new MemoryDeviceStore(), Date.now),
     now: Date.now,
     state: new MemoryStateStore(),
     setTimer: (fn, ms) => {
@@ -86,6 +94,8 @@ async function start(
     },
     log: (message) => logged.push(message),
   });
+  ({ token, device } = await pairDevice(running.url, OWNER_SECRET, DEVICE_NAME));
+  logged.splice(0);
   return { url: running.url, ports, logged };
 }
 
@@ -103,7 +113,7 @@ class HudClient {
   }
 
   static async connect(url: string): Promise<HudClient> {
-    const socket = new WebSocket(`${url.replace("http", "ws")}/ws/hud`, hudSocketProtocols(TOKEN));
+    const socket = new WebSocket(`${url.replace("http", "ws")}/ws/hud`, hudSocketProtocols(token));
     sockets.push(socket);
     const client = new HudClient(socket);
     await new Promise((resolve, reject) => {
@@ -112,6 +122,13 @@ class HudClient {
     });
     await client.waitFor(() => true);
     return client;
+  }
+
+  /** Resolves with the close code and reason when the server closes the socket. */
+  closed(): Promise<{ code: number; reason: string }> {
+    return new Promise((resolve) =>
+      this.socket.once("close", (code, reason) => resolve({ code, reason: String(reason) })),
+    );
   }
 
   send(frame: unknown): void {
@@ -198,7 +215,7 @@ function postWebhook(
 }
 
 async function getActive(url: string): Promise<unknown> {
-  return (await fetch(`${url}/api/incidents/active`, { headers: AUTH })).json();
+  return (await fetch(`${url}/api/incidents/active`, { headers: auth() })).json();
 }
 
 /** The active snapshot with its serverTime left open, since each response stamps its own. */
@@ -231,7 +248,7 @@ function acceptFrame(client: HudClient, incidentId: string) {
 async function triggerCrash(url: string, crash?: string): Promise<Response> {
   return fetch(`${url}/api/demo/trigger-crash`, {
     method: "POST",
-    headers: AUTH,
+    headers: auth(),
     ...(crash === undefined ? {} : { body: JSON.stringify({ crash }) }),
   });
 }
@@ -254,8 +271,8 @@ async function tryUpgrade(
   return { status, frames };
 }
 
-describe("HUD token", () => {
-  it("refuses an upgrade without the token or with a wrong one, before any frame", async () => {
+describe("device tokens", () => {
+  it("refuse an upgrade without a token or with an unknown one, before any frame", async () => {
     const { url } = await start();
     expect(await tryUpgrade(url)).toEqual({ status: 401, frames: [] });
     expect(await tryUpgrade(url, ["oncall-hud"])).toEqual({ status: 401, frames: [] });
@@ -263,11 +280,16 @@ describe("HUD token", () => {
       status: 401,
       frames: [],
     });
+    // The token alone, without the protocol name, is refused too.
+    expect(await tryUpgrade(url, [`oncall-hud-token.${token}`])).toEqual({
+      status: 401,
+      frames: [],
+    });
   });
 
-  it("opens the socket with the right token and answers with the protocol name alone", async () => {
+  it("open the socket for a paired device and answer with the protocol name alone", async () => {
     const { url } = await start();
-    const socket = new WebSocket(`${url.replace("http", "ws")}/ws/hud`, hudSocketProtocols(TOKEN));
+    const socket = new WebSocket(`${url.replace("http", "ws")}/ws/hud`, hudSocketProtocols(token));
     sockets.push(socket);
     const first = await new Promise<string>((resolve) =>
       socket.once("message", (data) => resolve(String(data))),
@@ -276,31 +298,36 @@ describe("HUD token", () => {
     expect(JSON.parse(first)).toMatchObject({ type: "BOARD", incidents: [] });
   });
 
-  it("refuses every /api route without the token or with a wrong one", async () => {
+  it("are required on every /api route, which says why it refused", async () => {
     const { url, ports } = await start();
     const routes = [
       { method: "GET", path: "/api/incidents/active" },
+      { method: "GET", path: "/api/device" },
       { method: "POST", path: "/api/demo/trigger-crash" },
     ];
-    for (const headers of [
-      {},
-      bearer("fedcba9876543210fedcba9876543210"),
-      { Authorization: TOKEN },
-    ]) {
+    for (const [headers, refusal] of [
+      [{}, "missing_token"],
+      [bearer("fedcba9876543210fedcba9876543210"), "unknown_device"],
+      [{ Authorization: token }, "missing_token"],
+      [bearer(OWNER_SECRET), "unknown_device"],
+    ] as const) {
       for (const { method, path } of routes) {
         const response = await fetch(`${url}${path}`, { method, headers });
         expect([path, response.status, await response.json()]).toEqual([
           path,
           401,
-          { error: "missing or wrong HUD token" },
+          { error: refusal },
         ]);
       }
     }
     expect(ports.workshop.calls).toEqual([]);
     expect(await getActive(url)).toMatchObject({ type: "BOARD", incidents: [] });
+    expect(await (await fetch(`${url}/api/device`, { headers: auth() })).json()).toEqual({
+      device: { deviceId: device.deviceId, name: DEVICE_NAME },
+    });
   });
 
-  it("answers the plugin's preflight without the token and keeps /healthz open", async () => {
+  it("answer the plugin's preflight without a token and keep /healthz open", async () => {
     const { url } = await start();
     const preflight = await fetch(`${url}/api/incidents/active`, {
       method: "OPTIONS",
@@ -316,7 +343,93 @@ describe("HUD token", () => {
     expect((await fetch(`${url}/healthz`)).status).toBe(200);
   });
 
-  it("is required at startup", () => {
+  it("stop working the moment the owner revokes the device, closing its socket", async () => {
+    const { url } = await start();
+    const client = await HudClient.connect(url);
+    const closed = client.closed();
+    const revoked = await fetch(`${url}/owner/api/devices/${device.deviceId}/revoke`, {
+      method: "POST",
+      headers: bearer(OWNER_SECRET),
+    });
+    expect(revoked.status).toBe(200);
+    expect(await closed).toEqual({ code: 4401, reason: "device_revoked" });
+    const api = await fetch(`${url}/api/incidents/active`, { headers: auth() });
+    expect([api.status, await api.json()]).toEqual([401, { error: "device_revoked" }]);
+    expect(await tryUpgrade(url, hudSocketProtocols(token))).toEqual({ status: 401, frames: [] });
+  });
+
+  it("revoke one device and leave another paired device connected", async () => {
+    const { url } = await start();
+    const first = await HudClient.connect(url);
+    const other = await pairDevice(url, OWNER_SECRET, "Spare G2");
+    const firstClosed = first.closed();
+    await fetch(`${url}/owner/api/devices/${other.device.deviceId}/revoke`, {
+      method: "POST",
+      headers: bearer(OWNER_SECRET),
+    });
+    expect(
+      (await fetch(`${url}/api/incidents/active`, { headers: bearer(other.token) })).status,
+    ).toBe(401);
+    first.send({ type: "SYNC" });
+    await first.nextFrame();
+    expect(
+      await Promise.race([firstClosed, new Promise((r) => setTimeout(() => r("open"), 200))]),
+    ).toBe("open");
+  });
+
+  it("never appear in the server's log or in an answer's headers", async () => {
+    const { url, logged } = await start();
+    const second = await pairDevice(url, OWNER_SECRET, "Spare G2");
+    const client = await HudClient.connect(url);
+    client.send({ type: "REJECT", incidentId: "INC-404" });
+    await client.nextFrame();
+    const api = await fetch(`${url}/api/incidents/active`, { headers: auth() });
+    expect(logged.join("\n")).not.toContain(token);
+    expect(logged.join("\n")).not.toContain(second.token);
+    expect([...api.headers.values()].join("\n")).not.toContain(token);
+  });
+
+  it("stamp each command with the device of the socket that sent it, not the one it claims", async () => {
+    const { url, ports } = await start(0, { WATCH_MS: "60000", WATCH_GRACE_MS: "1000" });
+    const client = await openToReady(url);
+    client.send({
+      ...acceptFrame(client, "INC-204"),
+      device: { deviceId: "dev_forged", name: "Mallory" },
+    });
+    const undo = await client.waitForPhase("INC-204", "undo_window");
+    expect(openOn(undo, "INC-204").stage).toMatchObject({ phase: "undo_window", by: device });
+    const watching = await client.waitForPhase("INC-204", "watching", 6000);
+    expect(openOn(watching, "INC-204").stage).toMatchObject({ merged: { acceptedBy: device } });
+    expect(ports.sourceControl.mergeNotes).toEqual([
+      `Approved on OnCall HUD from Test G2 (device ${device.deviceId}).`,
+    ]);
+    await vi.waitFor(() =>
+      expect(
+        ports.chat
+          .flatMap((chat) => chat.posts)
+          .map((post) => post.text)
+          .join("\n"),
+      ).toContain("(PR #412) from Test G2 — merged"),
+    );
+  });
+
+  it("stamp a reject with the device, for the escalation message", async () => {
+    const { url, ports } = await start();
+    const client = await openToReady(url);
+    client.send({ type: "REJECT", incidentId: "INC-204" });
+    const escalated = await client.waitForPhase("INC-204", "escalated");
+    expect(escalated.recent[0]?.stage).toMatchObject({ phase: "escalated", by: device });
+    await vi.waitFor(() =>
+      expect(
+        ports.chat
+          .flatMap((chat) => chat.posts)
+          .map((post) => post.text)
+          .join("\n"),
+      ).toContain("rejected the AI proposals for INC-204 from Test G2"),
+    );
+  });
+
+  it("need OWNER_SECRET at startup", () => {
     const serverDir = fileURLToPath(new URL("../", import.meta.url));
     const started = spawnSync(`${serverDir}node_modules/.bin/tsx`, ["src/main.ts"], {
       cwd: serverDir,
@@ -330,12 +443,12 @@ describe("HUD token", () => {
       timeout: 20_000,
     });
     expect([started.status, started.stdout]).toEqual([1, ""]);
-    expect(started.stderr).toContain("HUD_TOKEN is required");
+    expect(started.stderr).toContain("OWNER_SECRET is required");
     expect(() => loadConfig({ SENTRY_WEBHOOK_SECRET: SECRET })).toThrow(
-      "HUD_TOKEN is required: the secret the glasses plugin presents on /ws/hud and /api. Generate one with `openssl rand -hex 32` and set it in .env.",
+      "OWNER_SECRET is required: it approves the pairing of a pair of glasses and revokes one. Generate it with `openssl rand -hex 32` and set it in .env.",
     );
-    expect(() => loadConfig({ SENTRY_WEBHOOK_SECRET: SECRET, HUD_TOKEN: "short" })).toThrow(
-      "HUD_TOKEN must be at least 32 letters, digits, - or _. Generate one with `openssl rand -hex 32`.",
+    expect(() => loadConfig({ SENTRY_WEBHOOK_SECRET: SECRET, OWNER_SECRET: "short" })).toThrow(
+      "OWNER_SECRET must be 32 to 256 letters, digits, - or _. Generate it with `openssl rand -hex 32`.",
     );
   });
 });

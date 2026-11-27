@@ -64,7 +64,7 @@ beforeEach(async () => {
     PATH: process.env.PATH,
     HOME: process.env.HOME,
     SENTRY_WEBHOOK_SECRET: "demo-stack-test",
-    HUD_TOKEN: "0123456789abcdef0123456789abcdef",
+    OWNER_SECRET: "0123456789abcdef0123456789abcdef",
     PORT: String(await freePort()),
     DEMO_APP_PORT: String(await freePort()),
     DEMO_PLUGIN_PORT: String(await freePort()),
@@ -140,7 +140,7 @@ describe.skipIf(!installed)("the demo stack", () => {
       "Adapters:  workshop=fake sourceControl=fake chat=fake incidentLog=fake runbooks=fake metrics=fake alertSource=fake transcriber=fake",
     );
     expect(up.output()).toContain(
-      `Crash:     curl -X POST -H "Authorization: Bearer $(sed -n 's/^HUD_TOKEN=//p' .env)" http://localhost:${cfg.serverPort}/api/demo/trigger-crash`,
+      `Crash:     pnpm demo:crash --server http://localhost:${cfg.serverPort}`,
     );
     // demo:up copies each member's log every 200 ms, so its prefixed lines can trail "healthy.".
     await until("the server's prefixed adapters line", async () =>
@@ -201,7 +201,7 @@ describe.skipIf(!installed)("the demo stack", () => {
       simulator: "stopped",
     });
 
-    // The panel reads the snapshot and fires the crash through /api, which needs the HUD token.
+    // The panel reads the snapshot and fires the crash through /api, with the device it paired.
     await until("the panel's snapshot", async () =>
       (await status()).snapshot?.type === "BOARD" ? true : undefined,
     );

@@ -22,6 +22,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { bearer } from "@oncall-hud/protocol";
 import { type TunnelState, tunnelState } from "../src/demo-control";
+import { pairReplacing } from "../src/owner-client";
 
 const SERVER_DIR = fileURLToPath(new URL("../", import.meta.url));
 const PLUGIN_DIR = fileURLToPath(new URL("../../plugin/", import.meta.url));
@@ -79,8 +80,28 @@ const localOnly = (env: NodeJS.ProcessEnv) => ({ PATH: env.PATH, HOME: env.HOME 
 export const serverUrl = (cfg: StackConfig) => `http://localhost:${cfg.serverPort}`;
 export const appUrl = (cfg: StackConfig) => `http://localhost:${cfg.appPort}`;
 export const pluginUrl = (cfg: StackConfig) => `http://127.0.0.1:${cfg.pluginPort}/`;
-/** The header the server's /api routes require, from HUD_TOKEN in the stack's environment. */
-export const serverAuth = (cfg: StackConfig) => bearer(cfg.env.HUD_TOKEN ?? "");
+let stackToken: { name: string; token: string } | undefined;
+
+/**
+ * The header the server's /api routes require. Each tool pairs itself as a device named after it
+ * (`demo:up`, `demo:control`) with OWNER_SECRET, revoking the device an earlier run of the same tool
+ * paired, and keeps the token in memory only.
+ */
+export async function serverAuth(
+  cfg: StackConfig,
+  name: string,
+): Promise<{ Authorization: string }> {
+  if (stackToken?.name !== name) {
+    const paired = await pairReplacing(serverUrl(cfg), cfg.env.OWNER_SECRET ?? "", name);
+    stackToken = { name, token: paired.token };
+  }
+  return bearer(stackToken.token);
+}
+
+/** Drops the remembered token, after the server refused it. */
+export function forgetServerAuth(): void {
+  stackToken = undefined;
+}
 
 export function memberSpec(cfg: StackConfig, name: MemberName): MemberSpec {
   switch (name) {
@@ -119,7 +140,6 @@ export function memberSpec(cfg: StackConfig, name: MemberName): MemberSpec {
         env: {
           ...localOnly(cfg.env),
           VITE_SERVER_URL: `http://127.0.0.1:${cfg.serverPort}`,
-          VITE_HUD_TOKEN: cfg.env.HUD_TOKEN,
         },
         port: cfg.pluginPort,
       };
@@ -474,9 +494,9 @@ export interface StartOptions {
  * when a stack is already running or a port is taken. On failure it stops what it started.
  */
 export async function startStack(cfg: StackConfig, options: StartOptions): Promise<void> {
-  if (!cfg.env.HUD_TOKEN) {
+  if (!cfg.env.OWNER_SECRET) {
     throw new Error(
-      "HUD_TOKEN is not set in oncall-hud/.env. Generate one with `openssl rand -hex 32`; the server and the plugin both need it.",
+      "OWNER_SECRET is not set in oncall-hud/.env. Generate it with `openssl rand -hex 32`; the server needs it to pair the glasses.",
     );
   }
   const say = options.say ?? (() => {});
@@ -502,12 +522,18 @@ export async function startStack(cfg: StackConfig, options: StartOptions): Promi
     start("app");
     start("server");
     await waitFor("The demo app", () => healthy(`${appUrl(cfg)}/healthz`), STARTUP_TIMEOUT_MS);
-    // An /api route, so a server that refuses the stack's own HUD_TOKEN fails here.
-    await waitFor(
-      "The server",
-      () => healthy(`${serverUrl(cfg)}/api/incidents/active`, 3000, serverAuth(cfg)),
-      STARTUP_TIMEOUT_MS,
-    );
+    await waitFor("The server", () => healthy(`${serverUrl(cfg)}/healthz`), STARTUP_TIMEOUT_MS);
+    // An /api route with a device the stack pairs for itself, so a server that refuses the
+    // stack's OWNER_SECRET fails here.
+    if (
+      !(await healthy(
+        `${serverUrl(cfg)}/api/incidents/active`,
+        3000,
+        await serverAuth(cfg, options.owner),
+      ))
+    ) {
+      throw new Error("The server refused the device the stack paired for itself.");
+    }
     if (options.tunnel) {
       start("tunnel");
       await waitFor(

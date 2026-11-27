@@ -10,6 +10,7 @@ import { type BoardPhases, CrashTimeline } from "../src/demo-control";
 import { DEFAULT_STATE_FILE, FileStateStore } from "../src/state";
 import { PAGE } from "./demo-control-page";
 import {
+  forgetServerAuth,
   healthy,
   logPath,
   type MemberName,
@@ -121,8 +122,9 @@ async function triggerCrash(): Promise<string> {
   timeline.trigger(Date.now(), snapshot);
   const response = await fetch(`${SERVER}/api/demo/trigger-crash`, {
     method: "POST",
-    headers: serverAuth(cfg),
+    headers: await serverAuth(cfg, "demo:control"),
   });
+  if (response.status === 401) forgetServerAuth();
   const body = (await response.json()) as {
     mode?: string;
     crashes?: number;
@@ -144,9 +146,10 @@ async function poll(): Promise<void> {
   }
   try {
     const response = await fetch(`${SERVER}/api/incidents/active`, {
-      headers: serverAuth(cfg),
+      headers: await serverAuth(cfg, "demo:control"),
       signal: AbortSignal.timeout(1_000),
     });
+    if (response.status === 401) forgetServerAuth();
     snapshot = response.ok ? ((await response.json()) as BoardPhases) : null;
     timeline.observe(snapshot, Date.now());
   } catch {

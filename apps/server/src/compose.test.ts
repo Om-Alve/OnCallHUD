@@ -21,7 +21,7 @@ describe("buildPorts", () => {
   it("uses every fake and says so in one line when no credentials are set", () => {
     const logged: string[] = [];
     const ports = buildPorts(
-      loadConfig({ SENTRY_WEBHOOK_SECRET: "x", HUD_TOKEN: "0123456789abcdef0123456789abcdef" }),
+      loadConfig({ SENTRY_WEBHOOK_SECRET: "x", OWNER_SECRET: "0123456789abcdef0123456789abcdef" }),
       (message) => logged.push(message),
     );
     expect(ports.workshop).toBeInstanceOf(FakeWorkshop);
@@ -43,7 +43,7 @@ describe("Sentry config", () => {
     const ports = buildPorts(
       loadConfig({
         SENTRY_WEBHOOK_SECRET: "x",
-        HUD_TOKEN: "0123456789abcdef0123456789abcdef",
+        OWNER_SECRET: "0123456789abcdef0123456789abcdef",
         SENTRY_AUTH_TOKEN: "t",
         SENTRY_ORG: "none-w04",
         SENTRY_PROJECT: "checkout-api",
@@ -57,7 +57,7 @@ describe("Sentry config", () => {
   it("mints tokens from the installation when no static token is set", () => {
     const config = loadConfig({
       SENTRY_WEBHOOK_SECRET: "client-secret",
-      HUD_TOKEN: "0123456789abcdef0123456789abcdef",
+      OWNER_SECRET: "0123456789abcdef0123456789abcdef",
       SENTRY_CLIENT_ID: "client-1",
       SENTRY_INSTALLATION_ID: "inst-1",
       SENTRY_ORG: "none-w04",
@@ -74,7 +74,7 @@ describe("Sentry config", () => {
     expect(() =>
       loadConfig({
         SENTRY_WEBHOOK_SECRET: "x",
-        HUD_TOKEN: "0123456789abcdef0123456789abcdef",
+        OWNER_SECRET: "0123456789abcdef0123456789abcdef",
         SENTRY_ORG: "none-w04",
         SENTRY_PROJECT: "p",
       }),
@@ -84,7 +84,7 @@ describe("Sentry config", () => {
     expect(() =>
       loadConfig({
         SENTRY_WEBHOOK_SECRET: "x",
-        HUD_TOKEN: "0123456789abcdef0123456789abcdef",
+        OWNER_SECRET: "0123456789abcdef0123456789abcdef",
         SENTRY_AUTH_TOKEN: "t",
         SENTRY_ORG: "none-w04",
       }),
@@ -95,7 +95,7 @@ describe("Sentry config", () => {
 describe("polling Sentry", () => {
   const SENTRY = {
     SENTRY_WEBHOOK_SECRET: "x",
-    HUD_TOKEN: "0123456789abcdef0123456789abcdef",
+    OWNER_SECRET: "0123456789abcdef0123456789abcdef",
     SENTRY_AUTH_TOKEN: "t",
     SENTRY_ORG: "none-w04",
     SENTRY_PROJECT: "checkout-api",
@@ -131,7 +131,7 @@ describe("polling Sentry", () => {
   it("stays off without the Sentry group, whatever the poll variables say", () => {
     const config = loadConfig({
       SENTRY_WEBHOOK_SECRET: "x",
-      HUD_TOKEN: "0123456789abcdef0123456789abcdef",
+      OWNER_SECRET: "0123456789abcdef0123456789abcdef",
       SENTRY_POLL: "on",
       SENTRY_POLL_INTERVAL_MS: "1000",
     });
@@ -172,7 +172,7 @@ describe("the voice group", () => {
     const ports = buildPorts(
       loadConfig({
         SENTRY_WEBHOOK_SECRET: "x",
-        HUD_TOKEN: "0123456789abcdef0123456789abcdef",
+        OWNER_SECRET: "0123456789abcdef0123456789abcdef",
         DEEPGRAM_API_KEY: "dg",
       }),
       (message) => logged.push(message),
@@ -185,7 +185,7 @@ describe("the voice group", () => {
     expect(() =>
       loadConfig({
         SENTRY_WEBHOOK_SECRET: "x",
-        HUD_TOKEN: "0123456789abcdef0123456789abcdef",
+        OWNER_SECRET: "0123456789abcdef0123456789abcdef",
         DEEPGRAM_MODEL: "nova-3",
       }),
     ).toThrow("DEEPGRAM_API_KEY is required when DEEPGRAM_MODEL is set.");
@@ -197,7 +197,7 @@ describe("the voice group", () => {
       buildPorts(
         loadConfig({
           SENTRY_WEBHOOK_SECRET: "x",
-          HUD_TOKEN: "0123456789abcdef0123456789abcdef",
+          OWNER_SECRET: "0123456789abcdef0123456789abcdef",
           ...env,
         }),
         () => {},
@@ -216,7 +216,7 @@ describe("the voice group", () => {
 describe("the workshop", () => {
   const github = { GITHUB_REPO: "acme/demo", GITHUB_TOKEN: "t" };
   const anthropic = { ANTHROPIC_API_KEY: "k", ANTHROPIC_MODEL: "claude-opus-5-5" };
-  const base = { SENTRY_WEBHOOK_SECRET: "x", HUD_TOKEN: "0123456789abcdef0123456789abcdef" };
+  const base = { SENTRY_WEBHOOK_SECRET: "x", OWNER_SECRET: "0123456789abcdef0123456789abcdef" };
 
   it("is Claude's when the anthropic and github groups are set", () => {
     const logged: string[] = [];
@@ -241,7 +241,7 @@ describe("the workshop", () => {
 });
 
 describe("the board's limits", () => {
-  const base = { SENTRY_WEBHOOK_SECRET: "x", HUD_TOKEN: "0123456789abcdef0123456789abcdef" };
+  const base = { SENTRY_WEBHOOK_SECRET: "x", OWNER_SECRET: "0123456789abcdef0123456789abcdef" };
 
   it("defaults to two agents and a five-minute watch whose first minute does not count", () => {
     expect(loadConfig(base)).toMatchObject({
@@ -268,7 +268,7 @@ describe("the board's limits", () => {
 });
 
 describe("the fake workshop's timing", () => {
-  const base = { SENTRY_WEBHOOK_SECRET: "x", HUD_TOKEN: "0123456789abcdef0123456789abcdef" };
+  const base = { SENTRY_WEBHOOK_SECRET: "x", OWNER_SECRET: "0123456789abcdef0123456789abcdef" };
 
   it("re-tests as fast as an agent step unless FAKE_RETEST_MS says otherwise", () => {
     expect(loadConfig({ ...base, FAKE_AGENT_STEP_MS: "200" })).toMatchObject({
@@ -297,7 +297,7 @@ describe("credential groups", () => {
   it("treats blank and whitespace values as unset in every group", () => {
     const config = loadConfig({
       SENTRY_WEBHOOK_SECRET: "x",
-      HUD_TOKEN: "0123456789abcdef0123456789abcdef",
+      OWNER_SECRET: "0123456789abcdef0123456789abcdef",
       ANTHROPIC_API_KEY: " ",
       ANTHROPIC_MODEL: "",
       GITHUB_REPO: "",
@@ -321,7 +321,7 @@ describe("credential groups", () => {
     expect(() =>
       loadConfig({
         SENTRY_WEBHOOK_SECRET: "x",
-        HUD_TOKEN: "0123456789abcdef0123456789abcdef",
+        OWNER_SECRET: "0123456789abcdef0123456789abcdef",
         SENTRY_CLIENT_ID: "c",
       }),
     ).toThrow(

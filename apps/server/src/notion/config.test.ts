@@ -9,7 +9,7 @@ describe("the notion config group", () => {
     expect(
       loadConfig({
         SENTRY_WEBHOOK_SECRET: "x",
-        HUD_TOKEN: "0123456789abcdef0123456789abcdef",
+        OWNER_SECRET: "0123456789abcdef0123456789abcdef",
         NOTION_TOKEN: "",
       }).notion,
     ).toBeUndefined();
@@ -25,7 +25,7 @@ describe("the notion config group", () => {
     expect(() =>
       loadConfig({
         SENTRY_WEBHOOK_SECRET: "x",
-        HUD_TOKEN: "0123456789abcdef0123456789abcdef",
+        OWNER_SECRET: "0123456789abcdef0123456789abcdef",
         ...env,
       }),
     ).toThrow(message);
@@ -35,7 +35,7 @@ describe("the notion config group", () => {
     const logged: string[] = [];
     const config = loadConfig({
       SENTRY_WEBHOOK_SECRET: "x",
-      HUD_TOKEN: "0123456789abcdef0123456789abcdef",
+      OWNER_SECRET: "0123456789abcdef0123456789abcdef",
       NOTION_TOKEN: "secret",
       NOTION_PARENT_PAGE_ID: "page",
     });
@@ -58,7 +58,7 @@ describe("the notion config group", () => {
   it("fails the readiness check with the notion:setup hint when a database is missing", async () => {
     const config = loadConfig({
       SENTRY_WEBHOOK_SECRET: "x",
-      HUD_TOKEN: "0123456789abcdef0123456789abcdef",
+      OWNER_SECRET: "0123456789abcdef0123456789abcdef",
       NOTION_TOKEN: "secret",
       NOTION_PARENT_PAGE_ID: "page",
     });
@@ -82,7 +82,10 @@ describe("the notion config group", () => {
   it("passes the readiness check with only fake adapters", async () => {
     await expect(
       buildPorts(
-        loadConfig({ SENTRY_WEBHOOK_SECRET: "x", HUD_TOKEN: "0123456789abcdef0123456789abcdef" }),
+        loadConfig({
+          SENTRY_WEBHOOK_SECRET: "x",
+          OWNER_SECRET: "0123456789abcdef0123456789abcdef",
+        }),
         () => {},
       ).ready(),
     ).resolves.toBeUndefined();

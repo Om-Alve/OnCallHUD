@@ -1,10 +1,11 @@
 import { createPrivateKey, type KeyObject } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import {
   DEFAULT_MAX_AGENTS,
   DEFAULT_WATCH_GRACE_MS,
   DEFAULT_WATCH_MS,
-  HUD_TOKEN_PATTERN,
+  SECRET_PATTERN,
 } from "@oncall-hud/protocol";
 import { z } from "zod";
 import { DEFAULT_HANDLES, type Handles } from "./chat-text";
@@ -71,15 +72,16 @@ const EnvSchema = z.object({
       error: "SENTRY_WEBHOOK_SECRET is required. Copy .env.example to .env and set it.",
     })
     .min(1, "SENTRY_WEBHOOK_SECRET must not be empty."),
-  HUD_TOKEN: z
+  OWNER_SECRET: z
     .string({
       error:
-        "HUD_TOKEN is required: the secret the glasses plugin presents on /ws/hud and /api. Generate one with `openssl rand -hex 32` and set it in .env.",
+        "OWNER_SECRET is required: it approves the pairing of a pair of glasses and revokes one. Generate it with `openssl rand -hex 32` and set it in .env.",
     })
     .regex(
-      HUD_TOKEN_PATTERN,
-      "HUD_TOKEN must be at least 32 letters, digits, - or _. Generate one with `openssl rand -hex 32`.",
+      SECRET_PATTERN,
+      "OWNER_SECRET must be 32 to 256 letters, digits, - or _. Generate it with `openssl rand -hex 32`.",
     ),
+  DEVICES_FILE: z.preprocess(unsetIfBlank, z.string().optional()),
   FAKE_AGENT_STEP_MS: z.coerce.number().int().nonnegative().default(1500),
   FAKE_RETEST_MS: z.preprocess(unsetIfBlank, z.coerce.number().int().nonnegative().optional()),
   SERVICES: z
@@ -151,8 +153,10 @@ export const FAKE_REPOSITORY = "acme/checkout-api";
 export interface Config {
   port: number;
   sentryWebhookSecret: string;
-  /** The shared secret the paired plugin presents; required on /ws/hud and every /api route. */
-  hudToken: string;
+  /** Approves pairings and revokes devices on /owner/api/*; never accepted on /api or /ws/hud. */
+  ownerSecret: string;
+  /** JSON file holding the paired devices: names and token hashes. */
+  devicesFile: string;
   fakeAgentStepMs: number;
   /** How long a fake re-test takes; FAKE_AGENT_STEP_MS unless FAKE_RETEST_MS is set. */
   fakeRetestMs: number;
@@ -221,7 +225,8 @@ export function loadConfig(env: Env): Config {
   return {
     port: result.data.PORT,
     sentryWebhookSecret: result.data.SENTRY_WEBHOOK_SECRET,
-    hudToken: data.HUD_TOKEN,
+    ownerSecret: data.OWNER_SECRET,
+    devicesFile: data.DEVICES_FILE ?? join(dirname(data.STATE_FILE), "devices.json"),
     fakeAgentStepMs: result.data.FAKE_AGENT_STEP_MS,
     fakeRetestMs: result.data.FAKE_RETEST_MS ?? result.data.FAKE_AGENT_STEP_MS,
     services: result.data.SERVICES,

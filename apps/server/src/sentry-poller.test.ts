@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import type { AlertFacts } from "@oncall-hud/protocol";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { loadConfig } from "./config";
+import { DeviceRegistry, MemoryDeviceStore } from "./devices";
 import { createFakePorts } from "./fakes";
 import type { HttpFetch } from "./github";
 import { FIXTURE_PATH, loadFixtureAlert, signSentryBody } from "./sentry";
@@ -323,13 +324,14 @@ describe("the poller and the webhook together", () => {
   it("go through one intake, so the webhook for the issue the poller opened only counts it", async () => {
     const config = loadConfig({
       SENTRY_WEBHOOK_SECRET: "test-secret",
-      HUD_TOKEN: "0123456789abcdef0123456789abcdef",
+      OWNER_SECRET: "0123456789abcdef0123456789abcdef",
       PORT: "0",
       FAKE_AGENT_STEP_MS: "60000",
     });
     const logged: string[] = [];
     running = await startServer(config, {
       ports: createFakePorts({ stepMs: config.fakeAgentStepMs }),
+      devices: new DeviceRegistry(new MemoryDeviceStore(), Date.now),
       now: Date.now,
       state: new MemoryStateStore(),
       setTimer: (fn, ms) => {

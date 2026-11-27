@@ -11,7 +11,8 @@ import {
   VOICE_SAMPLE_RATE,
 } from "@oncall-hud/protocol";
 import { WebSocket } from "ws";
-import { ENV_FILE, readEnvValue } from "./env-file";
+import { pairReplacing } from "../src/owner-client";
+import { ownerTarget } from "./owner-env";
 import { SPOKEN_INSTRUCTION, spokenPcm } from "./spoken-pcm";
 
 const WAIT_FOR_READY_MS = 180_000;
@@ -22,12 +23,10 @@ if (!serverUrl) {
   console.error("Usage: voice:live <server-url>, e.g. http://localhost:8787");
   process.exit(1);
 }
-// Only HUD_TOKEN is read from .env, so no other credential enters this process.
-const hudToken = process.env.HUD_TOKEN || readEnvValue(ENV_FILE, "HUD_TOKEN");
-if (!hudToken) {
-  console.error("voice:live needs HUD_TOKEN, from the environment or oncall-hud/.env.");
-  process.exit(1);
-}
+// Only OWNER_SECRET and PORT are read from .env, so no other credential enters this process. The
+// script pairs itself as the device "voice:live", replacing the one its last run paired.
+const { ownerSecret } = ownerTarget(serverUrl);
+const { token: hudToken } = await pairReplacing(serverUrl, ownerSecret, "voice:live");
 const socketUrl = new URL("/ws/hud", serverUrl);
 socketUrl.protocol = socketUrl.protocol === "https:" ? "wss:" : "ws:";
 
