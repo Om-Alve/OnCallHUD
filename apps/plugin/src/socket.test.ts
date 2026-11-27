@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { Backoff, HudSocket, type SocketHandlers } from "./socket";
 import type { SocketEvent } from "./state";
 
-function harness() {
+function harness(onClose?: (code: number | undefined, client: HudSocket) => void) {
   const sockets: {
     url: string;
     protocols: string[];
@@ -14,8 +14,9 @@ function harness() {
   let pending: (() => void) | null = null;
   const events: SocketEvent[] = [];
   const warnings: string[] = [];
-  const client = new HudSocket({
+  const client: HudSocket = new HudSocket({
     url: "ws://hub/ws/hud",
+    ...(onClose === undefined ? {} : { onClose: (code) => onClose(code, client) }),
     protocols: ["oncall-hud", "oncall-hud-token.0123456789abcdef0123456789abcdef"],
     onEvent: (e) => events.push(e),
     onWarning: (w) => warnings.push(w),
@@ -50,9 +51,9 @@ function harness() {
       latest().open = true;
       latest().handlers.open();
     },
-    drop() {
+    drop(code?: number) {
       latest().open = false;
-      latest().handlers.close();
+      latest().handlers.close(code);
     },
     fire() {
       const fn = pending;
@@ -142,5 +143,22 @@ describe("HudSocket", () => {
     h.fire();
     expect(h.sockets).toHaveLength(1);
     expect(h.events).toEqual([{ type: "socket_opened" }]);
+  });
+
+  it("tells the shell each close code, and a close from there stops reconnecting", () => {
+    const codes: (number | undefined)[] = [];
+    const h = harness((code, client) => {
+      codes.push(code);
+      if (code === 4401) client.close();
+    });
+    h.client.start();
+    h.open();
+    h.drop(1006);
+    h.fire();
+    h.open();
+    h.drop(4401);
+    h.fire();
+    expect(codes).toEqual([1006, 4401]);
+    expect(h.sockets).toHaveLength(2);
   });
 });

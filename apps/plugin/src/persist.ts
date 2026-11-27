@@ -1,4 +1,10 @@
-import { type BoardMessage, parseServerMessage } from "@oncall-hud/protocol";
+import {
+  type BoardMessage,
+  type DeviceIdentity,
+  DeviceIdentitySchema,
+  parseServerMessage,
+  SECRET_PATTERN,
+} from "@oncall-hud/protocol";
 
 export const SNAPSHOT_KEY = "oncall-hud.snapshot";
 // Version 1 held a single-incident snapshot; it is not read back.
@@ -41,19 +47,15 @@ export type WebStorage = Pick<Storage, "getItem" | "setItem">;
 
 export type SavedSource = "bridge" | "webview";
 
-/**
- * Reads the saved board from the bridge and from the WebView's localStorage and returns the
- * newer one. The simulator keeps bridge storage only for the life of its process, while the
- * WebView's localStorage survives a relaunch; hardware may differ, so both are written and read.
- * The bridge read gives up after `timeoutMs`, so a host that never answers cannot hold the first
- * frame back.
- */
-export async function readSaved(
+/** The raw value of `key` in the bridge and in the WebView, either null when absent or failing. The
+ * bridge read gives up after `timeoutMs`, so a host that never answers cannot hold startup back. */
+async function readBoth(
   bridge: StorageBridge,
   web: WebStorage | null,
+  key: string,
   timeoutMs: number,
-  onWarning: (message: string) => void = () => {},
-): Promise<(Saved & { source: SavedSource }) | null> {
+  onWarning: (message: string) => void,
+): Promise<{ bridge: string | null; web: string | null }> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<null>((resolve) => {
     timer = setTimeout(() => {
@@ -61,20 +63,59 @@ export async function readSaved(
       resolve(null);
     }, timeoutMs);
   });
-  let fromBridge: Saved | null = null;
+  let fromBridge: string | null = null;
   try {
-    fromBridge = decodeSaved(await Promise.race([bridge.getLocalStorage(SNAPSHOT_KEY), timeout]));
+    fromBridge = await Promise.race([bridge.getLocalStorage(key), timeout]);
   } catch (error) {
     onWarning(`getLocalStorage threw: ${String(error)}`);
   } finally {
     clearTimeout(timer);
   }
-  let fromWeb: Saved | null = null;
+  let fromWeb: string | null = null;
   try {
-    fromWeb = decodeSaved(web?.getItem(SNAPSHOT_KEY));
+    fromWeb = web?.getItem(key) ?? null;
   } catch (error) {
     onWarning(`localStorage.getItem threw: ${String(error)}`);
   }
+  return { bridge: fromBridge, web: fromWeb };
+}
+
+/** Writes `value` under `key` to both stores; a store that fails is reported and the other still
+ * holds it. */
+function writeBoth(
+  bridge: StorageBridge,
+  web: WebStorage | null,
+  key: string,
+  value: string,
+  onWarning: (message: string) => void,
+): void {
+  try {
+    web?.setItem(key, value);
+  } catch (error) {
+    onWarning(`localStorage.setItem threw: ${String(error)}`);
+  }
+  bridge.setLocalStorage(key, value).then(
+    (ok) => {
+      if (!ok) onWarning(`setLocalStorage refused ${key}`);
+    },
+    (error) => onWarning(`setLocalStorage threw: ${String(error)}`),
+  );
+}
+
+/**
+ * Reads the saved board from the bridge and from the WebView's localStorage and returns the
+ * newer one. The simulator keeps bridge storage only for the life of its process, while the
+ * WebView's localStorage survives a relaunch; hardware may differ, so both are written and read.
+ */
+export async function readSaved(
+  bridge: StorageBridge,
+  web: WebStorage | null,
+  timeoutMs: number,
+  onWarning: (message: string) => void = () => {},
+): Promise<(Saved & { source: SavedSource }) | null> {
+  const raw = await readBoth(bridge, web, SNAPSHOT_KEY, timeoutMs, onWarning);
+  const fromBridge = decodeSaved(raw.bridge);
+  const fromWeb = decodeSaved(raw.web);
   if (fromWeb !== null && (fromBridge === null || fromWeb.savedAt > fromBridge.savedAt)) {
     return { ...fromWeb, source: "webview" };
   }
@@ -89,16 +130,72 @@ export function writeSaved(
   savedAt: number,
   onWarning: (message: string) => void = () => {},
 ): void {
-  const value = encodeSaved(message, savedAt);
+  writeBoth(bridge, web, SNAPSHOT_KEY, encodeSaved(message, savedAt), onWarning);
+}
+
+// --- The device token ------------------------------------------------------------------------
+
+export const DEVICE_KEY = "oncall-hud.device";
+
+/** The token this device was paired with, and the server that issued it. */
+export interface StoredDevice {
+  /** The server's origin; a token from another server is not offered to this one. */
+  server: string;
+  token: string;
+  device: DeviceIdentity;
+}
+
+export function encodeDevice(stored: StoredDevice): string {
+  return JSON.stringify({ v: 1, ...stored });
+}
+
+/** The stored device for `server`, or null for an empty key, another server or a bad value. */
+export function decodeDevice(raw: string | null | undefined, server: string): StoredDevice | null {
+  if (raw === null || raw === undefined || raw === "") return null;
+  let json: unknown;
   try {
-    web?.setItem(SNAPSHOT_KEY, value);
-  } catch (error) {
-    onWarning(`localStorage.setItem threw: ${String(error)}`);
+    json = JSON.parse(raw);
+  } catch {
+    return null;
   }
-  bridge.setLocalStorage(SNAPSHOT_KEY, value).then(
-    (ok) => {
-      if (!ok) onWarning("setLocalStorage refused the board");
-    },
-    (error) => onWarning(`setLocalStorage threw: ${String(error)}`),
-  );
+  if (typeof json !== "object" || json === null) return null;
+  const { v, token, device } = json as { v?: unknown; token?: unknown; device?: unknown };
+  const stored = (json as { server?: unknown }).server;
+  if (v !== 1 || stored !== server || typeof token !== "string" || !SECRET_PATTERN.test(token)) {
+    return null;
+  }
+  const parsed = DeviceIdentitySchema.safeParse(device);
+  return parsed.success ? { server, token, device: parsed.data } : null;
+}
+
+/** The token from either store: the WebView's survives a relaunch on the simulator, the bridge's
+ * may be the one that survives on a phone. */
+export async function readDevice(
+  bridge: StorageBridge,
+  web: WebStorage | null,
+  server: string,
+  timeoutMs: number,
+  onWarning: (message: string) => void = () => {},
+): Promise<StoredDevice | null> {
+  const raw = await readBoth(bridge, web, DEVICE_KEY, timeoutMs, onWarning);
+  return decodeDevice(raw.web, server) ?? decodeDevice(raw.bridge, server);
+}
+
+export function writeDevice(
+  bridge: StorageBridge,
+  web: WebStorage | null,
+  stored: StoredDevice,
+  onWarning: (message: string) => void = () => {},
+): void {
+  writeBoth(bridge, web, DEVICE_KEY, encodeDevice(stored), onWarning);
+}
+
+/** Forgets the token and the board it was allowed to see, after the server refused the token. */
+export function forgetDevice(
+  bridge: StorageBridge,
+  web: WebStorage | null,
+  onWarning: (message: string) => void = () => {},
+): void {
+  writeBoth(bridge, web, DEVICE_KEY, "", onWarning);
+  writeBoth(bridge, web, SNAPSHOT_KEY, "", onWarning);
 }

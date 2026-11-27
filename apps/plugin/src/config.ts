@@ -1,9 +1,16 @@
 import { bearer, hudSocketProtocols } from "@oncall-hud/protocol";
 
+/** Where the server is: the one value fixed at build time (VITE_SERVER_URL). */
 export interface Config {
   httpBase: string;
   socketUrl: string;
-  /** Offered on /ws/hud: the protocol name and the HUD token. */
+  /** The owner's page that approves a pairing code, named on the pairing screen. */
+  ownerPageUrl: string;
+}
+
+/** How this device presents its token, once paired. */
+export interface DeviceAuth {
+  /** Offered on /ws/hud: the protocol name and the device token. */
   socketProtocols: string[];
   /** Sent on every /api request. */
   apiHeaders: Record<string, string>;
@@ -11,9 +18,7 @@ export interface Config {
 
 export const DEFAULT_SERVER_URL = "http://localhost:8787";
 
-/** The server to reach and how to present the HUD token, both fixed at build time. An empty
- * token still builds (the dev server without .env); the server then refuses the plugin. */
-export function parseConfig(serverUrl: string | undefined, hudToken: string | undefined): Config {
+export function parseConfig(serverUrl: string | undefined): Config {
   const raw = serverUrl === undefined || serverUrl === "" ? DEFAULT_SERVER_URL : serverUrl;
   const url = new URL(raw);
   if (url.protocol !== "http:" && url.protocol !== "https:") {
@@ -22,11 +27,13 @@ export function parseConfig(serverUrl: string | undefined, hudToken: string | un
   const httpBase = url.origin;
   const socket = new URL("/ws/hud", httpBase);
   socket.protocol = url.protocol === "https:" ? "wss:" : "ws:";
-  const token = hudToken ?? "";
   return {
     httpBase,
     socketUrl: socket.toString(),
-    socketProtocols: hudSocketProtocols(token),
-    apiHeaders: bearer(token),
+    ownerPageUrl: new URL("/owner", httpBase).toString(),
   };
+}
+
+export function deviceAuth(token: string): DeviceAuth {
+  return { socketProtocols: hudSocketProtocols(token), apiHeaders: bearer(token) };
 }
