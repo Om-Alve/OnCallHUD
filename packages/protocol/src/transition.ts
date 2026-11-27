@@ -77,7 +77,7 @@ export type IncidentEvent =
 export type IncidentEventType = IncidentEvent["type"];
 export type IncidentEventOf<T extends IncidentEventType> = Extract<IncidentEvent, { type: T }>;
 
-export type TransitionError =
+type TransitionError =
   | { code: "illegal_transition"; phase: Phase; event: IncidentEventType }
   /** An accept the phase takes, refused for the reason the lens shows. */
   | { code: "not_acceptable"; phase: Phase; event: "accept"; reason: string };
@@ -623,9 +623,4 @@ export function transition(incident: Incident, event: IncidentEvent): Transition
     };
   }
   return { ok: true, incident: next };
-}
-
-/** Whether `transition` takes this event type in this phase at all, whatever the payload. */
-export function takes(phase: Phase, type: IncidentEventType): boolean {
-  return (table[phase] as Partial<Record<IncidentEventType, unknown>>)[type] !== undefined;
 }

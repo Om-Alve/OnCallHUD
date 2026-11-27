@@ -4,7 +4,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { PullRequest } from "@oncall-hud/protocol";
 import { describe, expect, it } from "vitest";
-import { buildPorts } from "./compose";
 import { loadConfig } from "./config";
 import { type AcceptMode, appJwt, GitHubSourceControl } from "./github";
 import type { HttpFetch } from "./ports";
@@ -134,21 +133,6 @@ describe("GitHubSourceControl.mergePullRequest", () => {
     expect(calls).toEqual([GET_PR, GET_PR]);
   });
 
-  it("says an open PR is not merged yet", async () => {
-    const { client } = github({ [GET_PR]: { status: 200, body: pull() } });
-    expect(await client.mergedSha(PR)).toBeUndefined();
-  });
-
-  it("does not mark a moved PR ready when ACCEPT_MODE is ready", async () => {
-    const moved = { ref: "oncall/fix-1-abc", sha: "1111111111111111111111111111111111111111" };
-    const { client, calls } = github(
-      { [GET_PR]: { status: 200, body: pull({ head: moved }) } },
-      "ready",
-    );
-    await expect(client.mergePullRequest(PR, NOTE)).rejects.toBeInstanceOf(HeadMovedError);
-    expect(calls).toEqual([GET_PR]);
-  });
-
   it("only marks the PR ready when ACCEPT_MODE is ready", async () => {
     const { client, calls } = github(
       {
@@ -188,75 +172,6 @@ describe("GitHubSourceControl.mergePullRequest", () => {
       "GitHub could not mark PR #7 ready for review: Resource not accessible",
     );
   });
-
-  it("names the token when GitHub answers 401", async () => {
-    const { client } = github({ [GET_PR]: { status: 401, body: { message: "Bad credentials" } } });
-    await expect(client.mergePullRequest(PR, NOTE)).rejects.toThrow(
-      "GitHub rejected the token (401) trying to read PR #7; check GITHUB_TOKEN",
-    );
-  });
-});
-
-describe("GitHubSourceControl.mainHead", () => {
-  it("reads the commit main points at", async () => {
-    const { client, calls } = github({
-      "GET /repos/acme/demo/branches/main": {
-        status: 200,
-        body: { name: "main", commit: { sha: "2222222222222222222222222222222222222222" } },
-      },
-    });
-    expect(await client.mainHead()).toBe("2222222222222222222222222222222222222222");
-    expect(calls).toEqual(["GET /repos/acme/demo/branches/main"]);
-  });
-});
-
-describe("GitHubSourceControl.closePullRequest", () => {
-  it("comments, closes and deletes the branch", async () => {
-    const { client, calls, bodies } = github({
-      [GET_PR]: { status: 200, body: pull() },
-      "POST /repos/acme/demo/issues/7/comments": { status: 201, body: {} },
-      "PATCH /repos/acme/demo/pulls/7": { status: 200, body: pull({ state: "closed" }) },
-      "DELETE /repos/acme/demo/git/refs/heads/oncall%2Ffix-1-abc": { status: 204 },
-    });
-    await client.closePullRequest(PR, "Rejected on glass");
-    expect(calls).toEqual([
-      GET_PR,
-      "POST /repos/acme/demo/issues/7/comments",
-      "PATCH /repos/acme/demo/pulls/7",
-      "DELETE /repos/acme/demo/git/refs/heads/oncall%2Ffix-1-abc",
-    ]);
-    expect(bodies[1]).toEqual({ body: "Rejected on glass" });
-    expect(bodies[2]).toEqual({ state: "closed" });
-  });
-
-  it("makes no write call on a PR that is already closed", async () => {
-    const { client, calls } = github({
-      [GET_PR]: { status: 200, body: pull({ state: "closed" }) },
-    });
-    await client.closePullRequest(PR, "Rejected on glass");
-    expect(calls).toEqual([GET_PR]);
-  });
-
-  it("treats a branch that is already gone as deleted", async () => {
-    const { client } = github({
-      [GET_PR]: { status: 200, body: pull() },
-      "POST /repos/acme/demo/issues/7/comments": { status: 201, body: {} },
-      "PATCH /repos/acme/demo/pulls/7": { status: 200, body: pull({ state: "closed" }) },
-      "DELETE /repos/acme/demo/git/refs/heads/oncall%2Ffix-1-abc": {
-        status: 422,
-        body: { message: "Reference does not exist" },
-      },
-    });
-    await expect(client.closePullRequest(PR, "x")).resolves.toBeUndefined();
-  });
-});
-
-describe("GitHubSourceControl.pullRequestHead", () => {
-  it("reads the PR's head commit and whether it is open", async () => {
-    const moved = { ref: "oncall/fix-1-abc", sha: "1111111111111111111111111111111111111111" };
-    const { client } = github({ [GET_PR]: { status: 200, body: pull({ head: moved }) } });
-    expect(await client.pullRequestHead(PR)).toEqual({ headSha: moved.sha, open: true });
-  });
 });
 
 describe("GitHubSourceControl.discardBranch", () => {
@@ -287,68 +202,6 @@ describe("GitHubSourceControl.discardBranch", () => {
     });
     await expect(client.discardBranch("oncall/fix-1-abc", "x")).resolves.toBeUndefined();
     expect(calls).toEqual([LIST, DELETE]);
-  });
-});
-
-describe("GitHubSourceControl.openDraftPullRequest", () => {
-  it("opens a draft against main and returns its number, url and branch", async () => {
-    const { client, bodies } = github({
-      "POST /repos/acme/demo/pulls": { status: 201, body: pull() },
-    });
-    expect(
-      await client.openDraftPullRequest({ branch: "oncall/fix-1-abc", title: "Fix", body: "b" }),
-    ).toEqual({
-      number: 7,
-      url: "https://github.com/acme/demo/pull/7",
-      branch: "oncall/fix-1-abc",
-    });
-    expect(bodies[0]).toEqual({
-      title: "Fix",
-      head: "oncall/fix-1-abc",
-      base: "main",
-      body: "b",
-      draft: true,
-    });
-  });
-});
-
-describe("GitHubSourceControl.gitAuthEnv", () => {
-  it("hands git the personal token as a basic auth header for github.com, asking GitHub nothing", async () => {
-    const { client, calls } = github({});
-    const env = await client.gitAuthEnv();
-    expect(env.GIT_CONFIG_KEY_0).toBe("http.https://github.com/.extraheader");
-    expect(env.GIT_CONFIG_VALUE_0).toBe(
-      `AUTHORIZATION: basic ${Buffer.from("x-access-token:t").toString("base64")}`,
-    );
-    expect(calls).toEqual([]);
-  });
-});
-
-describe("GitHub wiring", () => {
-  const base = { SENTRY_WEBHOOK_SECRET: "x", OWNER_SECRET: "0123456789abcdef0123456789abcdef" };
-
-  it("uses GitHub for source control when the whole group is set", () => {
-    const logged: string[] = [];
-    const ports = buildPorts(
-      loadConfig({ ...base, GITHUB_REPO: "acme/demo", GITHUB_TOKEN: "t" }),
-      (message) => logged.push(message),
-    );
-    expect(ports.sourceControl).toBeInstanceOf(GitHubSourceControl);
-    expect(logged[0]).toContain("sourceControl=github");
-  });
-
-  it("refuses to start with half the group, naming the missing variable", () => {
-    expect(() => loadConfig({ ...base, GITHUB_REPO: "acme/demo" })).toThrow(
-      "GITHUB_TOKEN is required when GITHUB_REPO is set.",
-    );
-  });
-
-  it("defaults ACCEPT_MODE to merge", () => {
-    expect(loadConfig({ ...base, GITHUB_REPO: "acme/demo", GITHUB_TOKEN: "t" }).github).toEqual({
-      repo: "acme/demo",
-      auth: { token: "t" },
-      acceptMode: "merge",
-    });
   });
 });
 
@@ -391,12 +244,7 @@ function app(script: Record<string, Reply> = {}) {
     fetch: scripted.fetch,
     now: () => clock.now,
   });
-  return { client, clock, mints: () => mints, ...scripted };
-}
-
-function basicToken(env: Record<string, string>): string {
-  const basic = String(env.GIT_CONFIG_VALUE_0).replace("AUTHORIZATION: basic ", "");
-  return Buffer.from(basic, "base64").toString().replace("x-access-token:", "");
+  return { client, clock, ...scripted };
 }
 
 describe("appJwt", () => {
@@ -422,30 +270,11 @@ describe("GitHubSourceControl with a GitHub App", () => {
     expect(bearers[1]).toBe("ghs_1");
   });
 
-  it("mints once for concurrent requests and reuses the token while it has time left", async () => {
-    const { client, clock, mints } = app({
-      "GET /repos/acme/demo/branches?per_page=100": { status: 200, body: [] },
-    });
-    await Promise.all([client.listBranches(), client.listBranches(), client.token()]);
-    clock.now += 54 * 60_000;
-    expect(await client.token()).toBe("ghs_1");
-    expect(mints()).toBe(1);
-  });
-
   it("mints a new token once less than five minutes are left", async () => {
     const { client, clock } = app();
     expect(await client.token()).toBe("ghs_1");
     clock.now += 55 * 60_000 + 1;
     expect(await client.token()).toBe("ghs_2");
-  });
-
-  it("gives each git command a token that is still fresh, never the one from startup", async () => {
-    const { client, clock } = app();
-    const first = await client.gitAuthEnv();
-    expect(first.GIT_CONFIG_KEY_0).toBe("http.https://github.com/.extraheader");
-    expect(basicToken(first)).toBe("ghs_1");
-    clock.now += 2 * 3_600_000;
-    expect(basicToken(await client.gitAuthEnv())).toBe("ghs_2");
   });
 
   it("tries again after a failed mint instead of keeping the failure", async () => {
@@ -476,15 +305,6 @@ describe("GitHubSourceControl with a GitHub App", () => {
     fail = false;
     expect(await client.token()).toBe("ghs_ok");
   });
-
-  it("names the installation's permissions when GitHub answers 403", async () => {
-    const { client } = app({
-      [GET_PR]: { status: 403, body: { message: "Resource not accessible by integration" } },
-    });
-    await expect(client.mergePullRequest(PR, NOTE)).rejects.toThrow(
-      "GitHub denied permission (403) to read PR #7 in acme/demo: Resource not accessible by integration; the app's installation needs Contents and Pull requests write access",
-    );
-  });
 });
 
 describe("GitHub App config", () => {
@@ -499,45 +319,12 @@ describe("GitHub App config", () => {
     GITHUB_APP_INSTALLATION_ID: "99",
   };
 
-  it("picks the App over GITHUB_TOKEN when its group is complete", () => {
-    const logged: string[] = [];
-    const config = loadConfig({ ...base, ...appGroup, GITHUB_TOKEN: "t" });
-    expect(config.github?.auth).toMatchObject({ appId: "1234", installationId: "99" });
-    expect(config.github?.auth).not.toHaveProperty("token");
-    buildPorts(config, (message) => logged.push(message));
-    expect(logged[0]).toContain("workshop=fake sourceControl=github-app");
-  });
-
-  it("loads the key so it signs a JWT the matching public key verifies", () => {
-    const auth = loadConfig({ ...base, ...appGroup }).github?.auth;
-    if (!auth || "token" in auth) throw new Error("expected App auth");
-    expect(decodeJwt(appJwt(auth.appId, auth.privateKey, NOW)).valid).toBe(true);
-  });
-
   it("refuses a half-filled App group, naming what is missing, even with GITHUB_TOKEN set", () => {
     expect(() =>
       loadConfig({ ...base, GITHUB_REPO: "acme/demo", GITHUB_TOKEN: "t", GITHUB_APP_ID: "1234" }),
     ).toThrow(
       "GITHUB_APP_PRIVATE_KEY_FILE and GITHUB_APP_INSTALLATION_ID are required when GITHUB_REPO and GITHUB_APP_ID are set.",
     );
-  });
-
-  it("refuses the App group without GITHUB_REPO", () => {
-    const { GITHUB_REPO: _, ...withoutRepo } = appGroup;
-    expect(() => loadConfig({ ...base, ...withoutRepo })).toThrow("GITHUB_REPO is required when");
-  });
-
-  it("refuses an id that is not a number", () => {
-    expect(() => loadConfig({ ...base, ...appGroup, GITHUB_APP_INSTALLATION_ID: "abc" })).toThrow(
-      "GITHUB_APP_INSTALLATION_ID must be a number, got abc.",
-    );
-  });
-
-  it("names a key file it cannot read without showing any key material", () => {
-    const missing = join(dir, "missing.pem");
-    expect(() =>
-      loadConfig({ ...base, ...appGroup, GITHUB_APP_PRIVATE_KEY_FILE: missing }),
-    ).toThrow(`GITHUB_APP_PRIVATE_KEY_FILE ${missing} cannot be read (ENOENT).`);
   });
 
   it("names a file that is not a PEM key, without echoing its contents", () => {

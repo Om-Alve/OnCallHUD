@@ -34,7 +34,7 @@ export const counted = (passed: number, total = passed): TestRun => ({
   total,
 });
 
-export function proposal(
+function proposal(
   summary: string,
   number: number,
   headSha: string,
@@ -93,7 +93,7 @@ export const ROLLBACK = proposal("Revert PR #41 Guard empty cart", 44, SHA.rollb
 });
 export const SUSPECT = { sha: SHA.suspect, subject: "Add first-item promotion" };
 
-export const RUNBOOK: NonNullable<Incident["runbook"]> = {
+const RUNBOOK: NonNullable<Incident["runbook"]> = {
   title: "Null Cart Guard",
   notionPageId: "runbook-4",
   steps: [
@@ -132,7 +132,7 @@ export const ISSUE: Incident["issues"][number] = {
 };
 
 export const SERIES = [2, 1, 2, 3, 2, 1, 2, 2, 3, 2, 4, 9, 18, 31, 42];
-export const ROOT_CAUSE = "Empty cart reaches firstItemPromotion";
+const ROOT_CAUSE = "Empty cart reaches firstItemPromotion";
 
 /**
  * One sample of every stage, for incidents opened at `opened`. The tests use fixed times; the
@@ -258,7 +258,7 @@ export function fixtures(opened: number) {
   return { stages, incident, closed, board };
 }
 
-export const OPENED = at(19, 14);
+const OPENED = at(19, 14);
 export const NOW = at(19, 20);
 const atOpened = fixtures(OPENED);
 export const { stages, incident, closed, board } = atOpened;
@@ -268,11 +268,7 @@ export const STANDBY = board([], {
 });
 
 /** An issue of its own, as Sentry names it. */
-export function issueOf(
-  issueId: string,
-  title: string,
-  culprit: string,
-): Incident["issues"][number] {
+function issueOf(issueId: string, title: string, culprit: string): Incident["issues"][number] {
   return { ...ISSUE, issueId, title, culprit, url: `https://acme.sentry.io/issues/${issueId}/` };
 }
 
@@ -340,7 +336,7 @@ export function stateWith(lens: Lens, board: BoardMessage | null, now = NOW): Ap
 }
 
 /** The lens focused on `incident` with fresh navigation, or with `nav` for its phase. */
-export function focusOn(incident: Incident, nav?: unknown, seen: string[] = []): Lens {
+function focusOn(incident: Incident, nav?: unknown, seen: string[] = []): Lens {
   const card = openCard(incident, null);
   const focus = (nav === undefined ? card : { ...card, nav }) as Card;
   return { focus, inboxCursor: null, seen: new Set(seen) };

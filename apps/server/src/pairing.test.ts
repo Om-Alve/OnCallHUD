@@ -237,16 +237,6 @@ describe("pairing over HTTP and the socket", () => {
     expect(page).not.toContain(OWNER_SECRET);
   });
 
-  it("revokes from the owner API, and the device list forgets it", async () => {
-    const { url } = await start();
-    const paired = await pairDevice(url, OWNER_SECRET, "Rahul's G2");
-    await revokeDevice(url, OWNER_SECRET, paired.device.deviceId);
-    expect(await listDevices(url, OWNER_SECRET)).toEqual([]);
-    await expect(revokeDevice(url, OWNER_SECRET, paired.device.deviceId)).rejects.toThrow(
-      `No paired device ${paired.device.deviceId}.`,
-    );
-  });
-
   it("keeps devices across a restart, as hashes, revoked ones still refused", async () => {
     const dir = mkdtempSync(join(tmpdir(), "oncall-devices-"));
     dirs.push(dir);

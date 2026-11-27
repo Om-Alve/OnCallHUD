@@ -21,7 +21,7 @@ const property = {
 
 const emoji = (value: string) => ({ type: "emoji", emoji: value });
 
-export function incidentTitle(incident: Incident): string {
+function incidentTitle(incident: Incident): string {
   return `${incident.incidentId} · ${incident.service}`;
 }
 
@@ -34,7 +34,6 @@ export class NotionIncidentLog implements IncidentLog {
     private readonly options: {
       client: NotionClient;
       databases: () => Promise<Databases>;
-      now?: () => number;
     },
   ) {}
 
@@ -50,7 +49,7 @@ export class NotionIncidentLog implements IncidentLog {
     const { client } = this.options;
     const stage = incident.stage;
     const escalated = stage.phase === "escalated" ? stage : undefined;
-    const at = escalated?.escalatedAt ?? (stage.phase === "failed" ? stage.failedAt : this.now());
+    const at = escalated?.escalatedAt ?? (stage.phase === "failed" ? stage.failedAt : Date.now());
     const cause = rootCause === undefined ? "" : ` The agent's suspected cause was “${rootCause}”.`;
     if (reason === "agent_failed") {
       const failure = stage.phase === "failed" ? stage.reason : "no reason was given";
@@ -129,10 +128,6 @@ export class NotionIncidentLog implements IncidentLog {
       },
     });
     await client.appendChildren(pageId, postMortemBlocks(incident, details));
-  }
-
-  private now(): number {
-    return (this.options.now ?? Date.now)();
   }
 
   private async note(pageId: string, icon: string, color: string, parts: Inline[]): Promise<void> {

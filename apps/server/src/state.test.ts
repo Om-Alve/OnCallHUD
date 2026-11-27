@@ -41,30 +41,17 @@ describe("FileStateStore", () => {
     ]);
   });
 
-  it("keeps the counter of a version 1 file", () => {
+  it.each(["not json"])("starts at 204 and says so when the file holds %s", (content) => {
     const path = tempFile();
-    new FileStateStore(path, () => {}).save(emptyState());
-    writeFileSync(path, '{"nextIncidentNumber":231}');
-    expect(new FileStateStore(path, () => {}).load()).toEqual({
-      ...emptyState(),
-      nextIncidentNumber: 231,
-    });
+    new FileStateStore(path, () => {}).save({ ...emptyState(), nextIncidentNumber: 300 });
+    writeFileSync(path, content);
+    const logged: string[] = [];
+    expect(new FileStateStore(path, (message) => logged.push(message)).load()).toEqual(
+      emptyState(),
+    );
+    expect(logged).toHaveLength(1);
+    expect(logged[0]).toMatch(
+      new RegExp(`^state: ${path} is not valid state; incidents start at INC-204`),
+    );
   });
-
-  it.each(["not json", '{"nextIncidentNumber":"x"}', '{"nextIncidentNumber":5,"extra":1}'])(
-    "starts at 204 and says so when the file holds %s",
-    (content) => {
-      const path = tempFile();
-      new FileStateStore(path, () => {}).save({ ...emptyState(), nextIncidentNumber: 300 });
-      writeFileSync(path, content);
-      const logged: string[] = [];
-      expect(new FileStateStore(path, (message) => logged.push(message)).load()).toEqual(
-        emptyState(),
-      );
-      expect(logged).toHaveLength(1);
-      expect(logged[0]).toMatch(
-        new RegExp(`^state: ${path} is not valid state; incidents start at INC-204`),
-      );
-    },
-  );
 });

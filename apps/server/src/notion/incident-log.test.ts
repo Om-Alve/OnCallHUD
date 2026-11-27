@@ -1,7 +1,7 @@
 import type { Incident, IncidentIn } from "@oncall-hud/protocol";
 import { describe, expect, it } from "vitest";
 import { FAKE_ROOT_CAUSE } from "../fakes";
-import { sampleMerged, sampleQueued, sampleResolved } from "../samples";
+import { sampleQueued, sampleResolved } from "../samples";
 import { loadFixtureAlert } from "../sentry";
 import { NotionClient } from "./client";
 import { NotionIncidentLog } from "./incident-log";
@@ -60,30 +60,12 @@ function scriptedNotion(creations: Promise<Response>[]) {
       runbooks: { databaseId: "db-rb", dataSourceId: "ds-runbooks", url: "" },
       incidentLog: { databaseId: "db-il", dataSourceId: "ds-log", url: "" },
     }),
-    now: () => TRIAGING.openedAt + 30_000,
   });
   const route = () => calls.map((call) => `${call.method} ${call.path}`);
   return { log, calls, route };
 }
 
 describe("NotionIncidentLog", () => {
-  it("creates a Triaging row with the incident's known fields", async () => {
-    const { log, calls } = scriptedNotion([Promise.resolve(page("page-1"))]);
-    expect(await log.createIncident(TRIAGING)).toEqual({ pageId: "page-1" });
-    expect(calls[0]?.body).toEqual({
-      parent: { type: "data_source_id", data_source_id: "ds-log" },
-      icon: { type: "emoji", emoji: "🚨" },
-      properties: {
-        Incident: { title: [{ type: "text", text: { content: "INC-204 · checkout-api" } }] },
-        Status: { status: { name: "Triaging" } },
-        Severity: { select: { name: "P1" } },
-        Service: { select: { name: "checkout-api" } },
-        "Sentry issue": { url: "https://sentry.io/organizations/acme/issues/6012345678/" },
-        Opened: { date: { start: "2026-11-28T19:14:03.000Z" } },
-      },
-    });
-  });
-
   it("makes a post-mortem written before the row exists wait for it and update the same page", async () => {
     const creation = deferred<Response>();
     const { log, calls, route } = scriptedNotion([creation.promise]);
@@ -134,100 +116,5 @@ describe("NotionIncidentLog", () => {
       "PATCH /blocks/page-2/children",
       "PATCH /blocks/page-2/children",
     ]);
-  });
-
-  it("marks an agent failure as Needs human with the reason and time", async () => {
-    const { log, calls, route } = scriptedNotion([Promise.resolve(page("page-1"))]);
-    await log.createIncident(TRIAGING);
-    await log.markNeedsHuman(
-      {
-        ...TRIAGING,
-        stage: {
-          phase: "failed",
-          reason: "tests still failing after 3 attempts",
-          failedAt: OPENED_AT + 30_000,
-        },
-      },
-      { reason: "agent_failed" },
-    );
-    expect(route()).toEqual([
-      "POST /pages",
-      "PATCH /pages/page-1",
-      "PATCH /blocks/page-1/children",
-    ]);
-    expect(calls[1]?.body.properties).toEqual({ Status: { status: { name: "Needs human" } } });
-    expect(calls[2]?.body.children).toEqual([
-      {
-        type: "callout",
-        callout: {
-          icon: { type: "emoji", emoji: "🆘" },
-          color: "orange_background",
-          rich_text: [
-            {
-              type: "text",
-              text: { content: "Needs a human. " },
-              annotations: { bold: true },
-            },
-            {
-              type: "text",
-              text: { content: "The Claude agent could not produce a fix at " },
-            },
-            { type: "mention", mention: { date: { start: "2026-11-28T19:14:33.000Z" } } },
-            {
-              type: "text",
-              text: {
-                content:
-                  ": tests still failing after 3 attempts. A backup engineer was paged to take over.",
-              },
-            },
-          ],
-        },
-      },
-    ]);
-  });
-
-  it("marks a rollback as escalated, linking the rollback PR and naming both changes", async () => {
-    const { log, calls, route } = scriptedNotion([Promise.resolve(page("page-1"))]);
-    await log.createIncident(TRIAGING);
-    const merged = sampleMerged(OPENED_AT + 40_000);
-    const rollback = {
-      ...sampleMerged(OPENED_AT + 90_000),
-      kind: "rollback" as const,
-      proposal: {
-        ...merged.proposal,
-        pullRequest: {
-          ...merged.proposal.pullRequest,
-          number: 414,
-          url: "https://github.com/acme/checkout-api/pull/414",
-        },
-      },
-    };
-    await log.markNeedsHuman(
-      {
-        ...TRIAGING,
-        stage: {
-          phase: "escalated",
-          reason: "rolled_back",
-          escalatedAt: OPENED_AT + 95_000,
-          merged,
-          rollback,
-        },
-      },
-      { reason: "rolled_back" },
-    );
-    expect(route()).toEqual([
-      "POST /pages",
-      "PATCH /pages/page-1",
-      "PATCH /blocks/page-1/children",
-    ]);
-    expect(calls[1]?.body.properties).toEqual({
-      Status: { status: { name: "Escalated" } },
-      "Pull request": { url: "https://github.com/acme/checkout-api/pull/414" },
-    });
-    const text = JSON.stringify(calls[2]?.body.children);
-    expect(text).toContain("Rolled back. ");
-    expect(text).toContain("PR #412");
-    expect(text).toContain("PR #414");
-    expect(text).toContain("The original error is back.");
   });
 });

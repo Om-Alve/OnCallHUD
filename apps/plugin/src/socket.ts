@@ -1,19 +1,17 @@
 import { type ClientMessage, parseServerMessage } from "@oncall-hud/protocol";
 import type { SocketEvent } from "./state";
 
-export const BACKOFF_BASE_MS = 1000;
-export const BACKOFF_CAP_MS = 15000;
+const BACKOFF_BASE_MS = 1000;
+const BACKOFF_CAP_MS = 15000;
 const JITTER = 0.2;
 
-export class Backoff {
+class Backoff {
   private attempt = 0;
-
-  constructor(private readonly random: () => number = Math.random) {}
 
   next(): number {
     const base = Math.min(BACKOFF_CAP_MS, BACKOFF_BASE_MS * 2 ** this.attempt);
     this.attempt += 1;
-    const spread = 1 + JITTER * (2 * this.random() - 1);
+    const spread = 1 + JITTER * (2 * Math.random() - 1);
     return Math.min(BACKOFF_CAP_MS, Math.round(base * spread));
   }
 
@@ -22,7 +20,7 @@ export class Backoff {
   }
 }
 
-export interface SocketHandlers {
+interface SocketHandlers {
   open(): void;
   /** `code` is the WebSocket close code; a refused upgrade gives 1006, like a lost network. */
   close(code?: number): void;
@@ -56,32 +54,15 @@ export interface HudSocketOptions {
   /** Told of every close this client did not ask for, after the reconnect is scheduled; calling
    * close() from here stops it. */
   onClose?: (code: number | undefined) => void;
-  createSocket?: (url: string, handlers: SocketHandlers, protocols: string[]) => SocketLike;
-  schedule?: (fn: () => void, ms: number) => unknown;
-  cancel?: (handle: unknown) => void;
-  backoff?: Backoff;
 }
 
 export class HudSocket {
   private socket: SocketLike | null = null;
-  private timer: unknown = null;
+  private timer: ReturnType<typeof setTimeout> | null = null;
   private stopped = false;
-  private readonly backoff: Backoff;
-  private readonly createSocket: (
-    url: string,
-    handlers: SocketHandlers,
-    protocols: string[],
-  ) => SocketLike;
-  private readonly schedule: (fn: () => void, ms: number) => unknown;
-  private readonly cancel: (handle: unknown) => void;
+  private readonly backoff = new Backoff();
 
-  constructor(private readonly options: HudSocketOptions) {
-    this.backoff = options.backoff ?? new Backoff();
-    this.createSocket = options.createSocket ?? browserSocket;
-    this.schedule = options.schedule ?? ((fn, ms) => setTimeout(fn, ms));
-    this.cancel =
-      options.cancel ?? ((handle) => clearTimeout(handle as ReturnType<typeof setTimeout>));
-  }
+  constructor(private readonly options: HudSocketOptions) {}
 
   start(): void {
     this.connect();
@@ -95,7 +76,7 @@ export class HudSocket {
 
   close(): void {
     this.stopped = true;
-    if (this.timer !== null) this.cancel(this.timer);
+    if (this.timer !== null) clearTimeout(this.timer);
     this.timer = null;
     const socket = this.socket;
     this.socket = null;
@@ -104,7 +85,7 @@ export class HudSocket {
 
   private connect(): void {
     this.timer = null;
-    const socket: SocketLike = this.createSocket(
+    const socket: SocketLike = browserSocket(
       this.options.url,
       {
         open: () => {
@@ -117,7 +98,7 @@ export class HudSocket {
           if (this.socket !== socket) return;
           this.socket = null;
           this.options.onEvent({ type: "socket_closed" });
-          if (!this.stopped) this.timer = this.schedule(() => this.connect(), this.backoff.next());
+          if (!this.stopped) this.timer = setTimeout(() => this.connect(), this.backoff.next());
           this.options.onClose?.(code);
         },
       },

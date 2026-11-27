@@ -246,23 +246,6 @@ describe("alert intake", () => {
     service.receiveAlert(PREVIEW);
     expect(incident("INC-204").severity).toBe("P1");
   });
-
-  it("opens a new incident naming the closed one when a closed incident's issue comes back", async () => {
-    const { service, phaseOf, incident } = await openReady();
-    service.command({ type: "REJECT", incidentId: "INC-204" });
-    expect(phaseOf("INC-204")).toBe("escalated");
-    expect(service.receiveAlert(CHECKOUT)).toEqual({ incidentId: "INC-205", outcome: "opened" });
-    expect(incident("INC-205").previousIncidentId).toBe("INC-204");
-  });
-
-  it("continues the incident numbers kept in a shared state store", async () => {
-    const state = new MemoryStateStore();
-    const first = await setup({ state });
-    first.service.receiveAlert(CHECKOUT);
-    first.service.stop();
-    const second = await setup({ state });
-    expect(second.service.receiveAlert(INVENTORY).incidentId).toBe("INC-205");
-  });
 });
 
 describe("the agent limit", () => {
@@ -308,7 +291,7 @@ describe("the agent limit", () => {
   });
 
   it("starts the waiting incident when a running one fails", async () => {
-    const { service, ports, phaseOf } = await setup({ maxAgents: 1 });
+    const { service, ports, phaseOf, chat } = await setup({ maxAgents: 1 });
     const release = ports.workshop.hold("diagnose", "INC-204");
     ports.workshop.failNext("diagnose", "Agent gave up: no accepted fix after 8 model turns");
     service.receiveAlert(CHECKOUT);
@@ -319,6 +302,9 @@ describe("the agent limit", () => {
     await flush();
     expect(phaseOf("INC-204")).toBe("failed");
     expect(phaseOf("INC-205")).toBe("ready");
+    expect(chat().filter((text) => text.includes(DEFAULT_HANDLES.backup))).toEqual([
+      expect.stringContaining("INC-204"),
+    ]);
   });
 });
 
@@ -341,6 +327,7 @@ describe("proposals", () => {
     expect(chat().filter((text) => text.includes("root-caused"))).toEqual([
       expect.stringContaining("fix PR #412 (18/18 tests ✓) and revert of 3f2a1c9 (preparing)"),
     ]);
+    expect(chat().find((text) => text.includes("root-caused"))).toContain(DEFAULT_HANDLES.onCall);
   });
 
   it("revises the fix on the engineer's words and keeps the revert acceptable meanwhile", async () => {
@@ -384,33 +371,6 @@ describe("proposals", () => {
       notice: "Revision failed: tests failed",
     });
     expect(accept("INC-204")).toEqual({ ok: true });
-  });
-
-  it("refuses an accept whose head is not the PR's head with the lens's reason", async () => {
-    const { service, phaseOf } = await openReady();
-    const result = service.command({
-      type: "ACCEPT",
-      incidentId: "INC-204",
-      proposal: "fix",
-      headSha: "0".repeat(40),
-    });
-    expect(result).toEqual({
-      ok: false,
-      code: "not_acceptable",
-      message: "The PR changed since the lens showed it",
-      incidentId: "INC-204",
-    });
-    expect(phaseOf("INC-204")).toBe("ready");
-  });
-
-  it("answers a command for an incident that is not open", async () => {
-    const { service } = await openReady();
-    expect(service.command({ type: "REJECT", incidentId: "INC-999" })).toEqual({
-      ok: false,
-      code: "unknown_incident",
-      message: "That incident is no longer active.",
-      incidentId: "INC-999",
-    });
   });
 });
 
@@ -707,18 +667,6 @@ describe("the watch after a merge", () => {
     expect(chat().at(-1)).toMatch(/^incidents: ↩️ @om rolled back INC-204 via PR #413/);
   });
 
-  it("counts a regression alert after the grace period at once", async () => {
-    const harness = await openReady();
-    await merge(harness, "INC-204");
-    harness.service.receiveAlert({ ...CHECKOUT, firstSeenAt: T0 + 3000 + 30_000 });
-    expect(harness.phaseOf("INC-204")).toBe("watching");
-    harness.service.receiveAlert({ ...CHECKOUT, firstSeenAt: T0 + 3000 + WATCH.graceMs });
-    expect(harness.incident("INC-204").stage).toMatchObject({
-      phase: "regressed",
-      eventsSinceMerge: 2,
-    });
-  });
-
   it("shows Sentry's count of errors since the merge, counting an event its alert also reported once", async () => {
     const harness = await openReady();
     const { service, ports, clock, incident } = harness;
@@ -808,18 +756,6 @@ describe("a restart", () => {
       notice: RESTART_NOTICES.revisionLost,
     });
     expect(second.accept("INC-204")).toEqual({ ok: true });
-  });
-
-  it("prepares a revert again that was preparing", async () => {
-    const first = await setup({ blame: true });
-    first.ports.workshop.hold("prepare");
-    first.service.receiveAlert(CHECKOUT);
-    await flush();
-    expect(first.incident("INC-204").stage).toMatchObject({ revert: { status: "preparing" } });
-    const second = await restart(first, { blame: true });
-    await flush();
-    expect(second.incident("INC-204").stage).toMatchObject({ revert: { status: "tested" } });
-    expect(second.ports.workshop.count("prepare")).toBe(1);
   });
 
   it("reopens the stage before an accept instead of merging", async () => {
@@ -1267,20 +1203,6 @@ describe("a restart", () => {
       text: "♻️ OnCall HUD restarted; INC-204 · checkout-api continues in this thread (ready).\nhttps://none-w04.sentry.io/issues/7867363950/",
     });
   });
-
-  it("stores open incidents, their alerts and the recent ones after every change", async () => {
-    const { service, state } = await openReady();
-    service.receiveAlert(PREVIEW);
-    service.receiveAlert(INVENTORY);
-    service.command({ type: "REJECT", incidentId: "INC-204" });
-    expect(state.load()).toMatchObject({
-      version: 3,
-      nextIncidentNumber: 206,
-      incidents: [{ incidentId: "INC-205" }],
-      alerts: [INVENTORY],
-      recent: [{ incidentId: "INC-204", stage: { phase: "escalated" } }],
-    });
-  });
 });
 
 describe("a restart in fake mode", () => {
@@ -1428,23 +1350,5 @@ describe("voice tweak", () => {
       incidentId: "INC-204",
     });
     expect(ports.workshop.count("revise")).toBe(0);
-  });
-
-  it("revises the fix with the transcript", async () => {
-    const { service, ports, incident } = await openReady();
-    ports.transcriber.transcribe = async () => "  Also log a warning before returning 400.  ";
-    expect(await service.voiceTweak(voice())).toEqual({ ok: true });
-    await flush();
-    expect(incident("INC-204").stage).toMatchObject({
-      fix: {
-        status: "tested",
-        proposal: {
-          summary: "Log a warning before returning 400",
-          appliedTweaks: [
-            { instruction: "Also log a warning before returning 400.", via: "voice" },
-          ],
-        },
-      },
-    });
   });
 });

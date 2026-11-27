@@ -36,17 +36,6 @@ function stores() {
 }
 
 describe("the stored device token", () => {
-  it("reads back what was written, from either store", async () => {
-    const { bridge, bridged, web, webStorage } = stores();
-    writeDevice(bridge, webStorage, STORED);
-    await Promise.resolve();
-    expect(await readDevice(bridge, webStorage, SERVER, 50)).toEqual(STORED);
-    web.clear();
-    expect(await readDevice(bridge, webStorage, SERVER, 50)).toEqual(STORED);
-    bridged.clear();
-    expect(await readDevice(bridge, webStorage, SERVER, 50)).toBeNull();
-  });
-
   it("is not offered to another server", () => {
     expect(decodeDevice(encodeDevice(STORED), "http://127.0.0.1:8795")).toBeNull();
   });

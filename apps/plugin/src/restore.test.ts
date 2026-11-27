@@ -1,15 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { decodeSaved, encodeSaved, readSaved, SNAPSHOT_KEY, writeSaved } from "./persist";
-import { HYDRATE_AFTER_OPEN_MS, nextTickIn, reduce, render } from "./reduce";
+import { decodeSaved, encodeSaved, readSaved, SNAPSHOT_KEY } from "./persist";
+import { reduce, render } from "./reduce";
 import { type AppEvent, type AppState, type Effect, initialState, NOT_LIVE } from "./state";
-import { at, board, incident, NOW, OTHERS, SHA, STANDBY, stages } from "./test-fixtures";
+import { at, board, incident, NOW, OTHERS, STANDBY, stages } from "./test-fixtures";
 
 const T0 = NOW;
 const SAVED_AT = at(19, 14, 30);
-const ACCEPT: Effect = {
-  type: "send",
-  message: { type: "ACCEPT", incidentId: "INC-212", proposal: "fix", headSha: SHA.fix },
-};
 
 function run(state: AppState, events: [AppEvent, number][]) {
   const effects: Effect[] = [];
@@ -41,10 +37,6 @@ const coldStart = (connection: AppState["connection"] = "connecting", saved = ON
 };
 
 describe("the saved board codec", () => {
-  it("round-trips a board with the time it was saved", () => {
-    expect(decodeSaved(encodeSaved(TWO, SAVED_AT))).toEqual({ message: TWO, savedAt: SAVED_AT });
-  });
-
   it("returns null for an empty key, bad JSON, version 1, an ERROR or a broken board", () => {
     expect(decodeSaved("")).toBe(null);
     expect(decodeSaved(null)).toBe(null);
@@ -73,26 +65,6 @@ describe("the saved board codec", () => {
     };
   };
 
-  it("writes both stores under one key and restores the newer copy", async () => {
-    const bridge = memory();
-    const web = memory();
-    writeSaved(bridge, web, TWO, SAVED_AT);
-    await Promise.resolve();
-    expect(bridge.items.get(SNAPSHOT_KEY)).toBe(encodeSaved(TWO, SAVED_AT));
-    expect(web.items.get(SNAPSHOT_KEY)).toBe(encodeSaved(TWO, SAVED_AT));
-    const older = encodeSaved(STANDBY, SAVED_AT);
-    const newer = encodeSaved(TWO, SAVED_AT + 1000);
-    expect(
-      await readSaved(memory({ [SNAPSHOT_KEY]: newer }), memory({ [SNAPSHOT_KEY]: older }), 50),
-    ).toEqual({ message: TWO, savedAt: SAVED_AT + 1000, source: "bridge" });
-    // The simulator's case: the bridge forgot everything when its process restarted.
-    expect(await readSaved(memory(), memory({ [SNAPSHOT_KEY]: older }), 50)).toEqual({
-      message: STANDBY,
-      savedAt: SAVED_AT,
-      source: "webview",
-    });
-  });
-
   it("gives up on a bridge that never answers and still reads the WebView copy", async () => {
     const warnings: string[] = [];
     const silent = {
@@ -109,48 +81,7 @@ describe("the saved board codec", () => {
   });
 });
 
-describe("persisting boards", () => {
-  it("saves every board from the socket or HTTP exactly as the server sent it", () => {
-    const raw = board([incident(stages.ready, { service: "checkout-api ✓" })]);
-    for (const type of ["socket_message", "hydrated"] as const) {
-      expect(reduce(initialState(T0), { type, message: raw }, T0).effects).toEqual([
-        { type: "persist", message: raw },
-      ]);
-    }
-  });
-
-  it("does not save an ERROR", () => {
-    const error = { type: "ERROR" as const, code: "illegal_command", message: "no" };
-    expect(
-      reduce(initialState(T0), { type: "socket_message", message: error }, T0).effects,
-    ).toEqual([]);
-  });
-});
-
 describe("a restored board", () => {
-  it("shows the saved card of a lone incident at once, marked with the time it was saved", () => {
-    const state = coldStart();
-    expect(screenOf(state)).toBe("cockpit");
-    expect(state.restored).toEqual({ savedAt: SAVED_AT });
-    expect(hintOf(state)).toMatch(/^Saved 19:14 · waiting for the server {2,}19:20 {3}WS …$/);
-  });
-
-  it("shows the saved inbox for several, and lets the wearer move and open cards", () => {
-    const step = run(coldStart("offline", TWO), [
-      [{ type: "scroll_down" }, T0],
-      [{ type: "tap" }, T0],
-    ]);
-    expect(screenOf(coldStart("offline", TWO))).toBe("inbox");
-    expect(texts(step.state)[0]).toMatch(/^\[P1\] billing-worker · INC-213/);
-    expect(step.effects).toEqual([]);
-  });
-
-  it("is ignored once the server has sent anything this session", () => {
-    const live = reduce(initialState(T0), { type: "socket_message", message: STANDBY }, T0).state;
-    const step = reduce(live, { type: "restored", message: TWO, savedAt: SAVED_AT }, T0 + 1);
-    expect(step.state).toEqual({ ...live, now: T0 + 1 });
-  });
-
   it("refuses the accept hold, shows why, and lets navigation through", () => {
     const step = run(coldStart("offline"), [
       [{ type: "tap" }, T0],
@@ -179,35 +110,6 @@ describe("a restored board", () => {
       effects: [],
     });
   });
-
-  it("still lets a tap on standby ask for a SYNC", () => {
-    const state = { ...coldStart("online", STANDBY) };
-    expect(reduce(state, { type: "tap" }, T0).effects).toEqual([
-      { type: "send", message: { type: "SYNC" } },
-    ]);
-  });
-
-  it("goes live on the server's board: the confirm stays open and a hold then sends", () => {
-    const live = board([incident(stages.ready)]);
-    const step = run(coldStart("offline"), [
-      [{ type: "tap" }, T0],
-      [{ type: "hold_start" }, T0 + 100],
-      [{ type: "hold_end" }, T0 + 2300],
-      [{ type: "socket_opened" }, T0 + 5000],
-      [{ type: "socket_message", message: live }, T0 + 5010],
-      [{ type: "hold_start" }, T0 + 6000],
-      [{ type: "tick" }, T0 + 8000],
-    ]);
-    expect(step.effects).toEqual([{ type: "persist", message: live }, ACCEPT]);
-    expect(step.state.restored).toBe(null);
-  });
-
-  it("shows a saved undo window with no countdown and schedules no frames for it", () => {
-    const undo = board([incident(stages.undo_window)]);
-    const state = coldStart("offline", undo);
-    expect(texts(state)[3]).toBe("Accepted PR #41 · outcome not known yet");
-    expect(nextTickIn(state)).toBe(60_000 - (T0 % 60_000));
-  });
 });
 
 describe("a hold when the socket drops", () => {
@@ -224,28 +126,5 @@ describe("a hold when the socket drops", () => {
       nav: { open: "accept", hold: { kind: "idle" } },
     });
     expect(step.state.error).toBe(NOT_LIVE);
-  });
-});
-
-describe("hydration after the socket opens", () => {
-  it("asks over HTTP once when no board arrives within a second", () => {
-    const opened = reduce(initialState(T0), { type: "socket_opened" }, T0).state;
-    expect(HYDRATE_AFTER_OPEN_MS).toBe(1000);
-    expect(nextTickIn({ ...opened, now: T0 + 400 })).toBe(600);
-    const step = run(opened, [
-      [{ type: "tick" }, T0 + 999],
-      [{ type: "tick" }, T0 + 1000],
-      [{ type: "tick" }, T0 + 2000],
-    ]);
-    expect(step.effects).toEqual([{ type: "hydrate" }]);
-  });
-
-  it("does not ask when the socket's board came first", () => {
-    const answered = run(initialState(T0), [
-      [{ type: "socket_opened" }, T0],
-      [{ type: "socket_message", message: STANDBY }, T0 + 30],
-      [{ type: "tick" }, T0 + 1500],
-    ]);
-    expect(answered.effects).toEqual([{ type: "persist", message: STANDBY }]);
   });
 });

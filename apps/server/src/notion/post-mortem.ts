@@ -6,7 +6,7 @@ import {
   type MergedChange,
   type TestRun,
 } from "@oncall-hud/protocol";
-import type { PostMortemDetails as PortDetails } from "../ports";
+import type { PostMortemDetails } from "../ports";
 import {
   type Block,
   bold,
@@ -42,11 +42,6 @@ function testsLine(tests: TestRun): string {
   return tests.kind === "counted"
     ? `${tests.passed}/${tests.total} tests passing`
     : `${tests.command} passed, without a test count`;
-}
-
-export interface PostMortemDetails extends PortDetails {
-  /** IANA zone for the timeline's clock times; the server's own zone by default. */
-  timeZone?: string;
 }
 
 function clock(timeZone: string) {
@@ -89,9 +84,7 @@ function timeline(
 ): Block[] {
   const { service } = incident;
   const { merged } = incident.stage;
-  const { time, date, zone } = clock(
-    details.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone,
-  );
+  const { time, date, zone } = clock(Intl.DateTimeFormat().resolvedOptions().timeZone);
   const day = date(incident.openedAt);
   const stamp = (at: number) => (date(at) === day ? time(at) : `${date(at)} ${time(at)}`);
   const entry = (at: number, ...parts: Inline[]) => bullet(bold(stamp(at)), " — ", ...parts);

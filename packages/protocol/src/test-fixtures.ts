@@ -102,7 +102,7 @@ export const suspectCommit: CommitRef = { sha: SHA.suspect, subject: "Add first-
 export const revert = proposal("Revert 3f2a1c9 Add first-item promotion", 42, SHA.revertHead);
 export const rollback = proposal("Revert PR #41 Guard empty cart", 44, SHA.rollbackHead, SHA.merge);
 
-export const mergedFix: MergedChange = {
+const mergedFix: MergedChange = {
   kind: "fix",
   proposal: { ...fix, pullRequest: { ...fix.pullRequest, status: "MERGED" } },
   mergeSha: SHA.merge,
@@ -116,7 +116,7 @@ export const readyStage: ReadyStage = {
   revert: { status: "preparing", commit: suspectCommit },
 };
 
-export const regressedStage: RegressedStage = {
+const regressedStage: RegressedStage = {
   phase: "regressed",
   merged: mergedFix,
   rollback: { status: "tested", proposal: rollback },

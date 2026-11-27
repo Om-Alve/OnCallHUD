@@ -1,5 +1,3 @@
-import { SPARKLINE_HEIGHT, SPARKLINE_WIDTH } from "./glass";
-
 const LEVEL_STEP = 17;
 const PAD_LEFT = 3;
 const PAD_RIGHT = 8;
@@ -59,7 +57,7 @@ function lineYAt(points: Point[], x: number): number {
 
 export function renderSparkline(
   series: number[],
-  size: { width: number; height: number } = { width: SPARKLINE_WIDTH, height: SPARKLINE_HEIGHT },
+  size: { width: number; height: number },
 ): Uint8Array {
   const width = Math.max(0, Math.floor(size.width));
   const height = Math.max(0, Math.floor(size.height));

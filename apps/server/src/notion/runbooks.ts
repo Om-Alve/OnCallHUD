@@ -46,7 +46,7 @@ function signatureScore(signature: string[], query: Set<string>): number {
   return matched >= 2 ? matched : 0;
 }
 
-export function scoreRunbook(runbook: Runbook, query: string): number {
+function scoreRunbook(runbook: Runbook, query: string): number {
   const words = new Set(tokens(query));
   const signatures = runbook.signatures.reduce(
     (sum, signature) => sum + signatureScore(tokens(signature), words),
@@ -78,7 +78,6 @@ export class NotionRunbooks implements Runbooks {
     private readonly options: {
       client: NotionClient;
       databases: () => Promise<Databases>;
-      now?: () => number;
     },
   ) {}
 
@@ -92,7 +91,7 @@ export class NotionRunbooks implements Runbooks {
   }
 
   private load(): Promise<Runbook[]> {
-    const now = (this.options.now ?? Date.now)();
+    const now = Date.now();
     if (this.cache && now - this.cache.at < CACHE_MS) return this.cache.runbooks;
     const runbooks = this.fetchAll();
     const entry = { at: now, runbooks };

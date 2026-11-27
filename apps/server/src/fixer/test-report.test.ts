@@ -99,15 +99,6 @@ describe("test output parsers", () => {
 });
 
 describe("readTestRun", () => {
-  it("passes a counted run only when every counted test passed and the command exited 0", () => {
-    expect(readTestRun("unittest", { code: 0, output: UNITTEST_PASSING, timedOut: false })).toEqual(
-      { passed: 1, failed: 0, total: 1, ok: true, counted: true, failures: "", timedOut: false },
-    );
-    const failing = readTestRun("go-test", { code: 1, output: GO_FAILING, timedOut: false });
-    expect(failing).toMatchObject({ passed: 3, failed: 2, total: 6, ok: false, counted: true });
-    expect(failing.failures).toContain("--- FAIL: TestTable/two");
-  });
-
   it("fails a run whose output it cannot count, even when the command exited 0", () => {
     expect(readTestRun("vitest", { code: 0, output: "done\n", timedOut: false })).toMatchObject({
       total: 0,

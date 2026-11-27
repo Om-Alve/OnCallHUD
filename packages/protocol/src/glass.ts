@@ -3,8 +3,6 @@ export const FIX_MAX_CHARS = 42;
 export const TEXT_CONTAINER_MAX_BYTES = 999;
 export const GLASS_WIDTH = 576;
 export const GLASS_HEIGHT = 288;
-export const SPARKLINE_WIDTH = 288;
-export const SPARKLINE_HEIGHT = 144;
 
 const ELLIPSIS = "…";
 

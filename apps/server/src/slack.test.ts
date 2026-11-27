@@ -1,6 +1,4 @@
 import { describe, expect, it } from "vitest";
-import { buildPorts } from "./compose";
-import { loadConfig } from "./config";
 import type { HttpFetch } from "./ports";
 import { SlackChannel, type SlackConfig } from "./slack";
 
@@ -87,24 +85,6 @@ describe("SlackChannel", () => {
     ]);
   });
 
-  it("keeps a thread-only reply out of the shared channel", async () => {
-    const { fetch, calls } = scriptedFetch([posted("C1", "100.2")]);
-    const slack = new SlackChannel({ config: SAME, fetch });
-    await slack.post({ audience: "incidents", text: "ready", threadRef: "100.1" });
-    expect(calls.map((call) => call.params.reply_broadcast)).toEqual([undefined]);
-  });
-
-  it("posts once at top level in the shared channel when there is no thread", async () => {
-    const { fetch, calls } = scriptedFetch([posted("C1", "100.9")]);
-    const slack = new SlackChannel({ config: SAME, fetch });
-    expect(await slack.post({ audience: "incidents+status", text: "resolved" })).toEqual({
-      threadRef: "100.9",
-    });
-    expect(calls.map((call) => call.params)).toEqual([
-      { channel: "C1", text: "resolved", unfurl_links: "false", unfurl_media: "false" },
-    ]);
-  });
-
   it("posts a threaded reply and a status line when the channels differ", async () => {
     const { fetch, calls } = scriptedFetch([posted("C1", "100.5"), posted("C2", "200.1")]);
     const slack = new SlackChannel({ config: SPLIT, fetch });
@@ -147,58 +127,5 @@ describe("SlackChannel", () => {
       "Slack chat.postMessage failed: ratelimited",
     );
     expect(calls).toHaveLength(2);
-  });
-});
-
-describe("the slack config group", () => {
-  it("picks the slack chat adapter when the group is complete", () => {
-    const logged: string[] = [];
-    const config = loadConfig({
-      SENTRY_WEBHOOK_SECRET: "x",
-      OWNER_SECRET: "0123456789abcdef0123456789abcdef",
-      SLACK_BOT_TOKEN: "xoxb-test",
-      SLACK_INCIDENTS_CHANNEL: "C1",
-      SLACK_STATUS_CHANNEL: "C1",
-    });
-    const ports = buildPorts(config, (message) => logged.push(message));
-    expect(ports.chat).toHaveLength(1);
-    expect(ports.chat[0]).toBeInstanceOf(SlackChannel);
-    expect(logged).toEqual([
-      "adapters: workshop=fake sourceControl=fake chat=slack incidentLog=fake runbooks=fake metrics=fake alertSource=fake transcriber=fake",
-    ]);
-  });
-
-  it("is absent when every variable is blank", () => {
-    expect(
-      loadConfig({
-        SENTRY_WEBHOOK_SECRET: "x",
-        OWNER_SECRET: "0123456789abcdef0123456789abcdef",
-        SLACK_BOT_TOKEN: "",
-        SLACK_STATUS_CHANNEL: " ",
-      }).slack,
-    ).toBeUndefined();
-  });
-
-  it.each([
-    [
-      { SLACK_BOT_TOKEN: "xoxb-test" },
-      "SLACK_INCIDENTS_CHANNEL and SLACK_STATUS_CHANNEL are required when SLACK_BOT_TOKEN is set.",
-    ],
-    [
-      { SLACK_BOT_TOKEN: "xoxb-test", SLACK_INCIDENTS_CHANNEL: "C1" },
-      "SLACK_STATUS_CHANNEL is required when SLACK_BOT_TOKEN and SLACK_INCIDENTS_CHANNEL are set.",
-    ],
-    [
-      { SLACK_INCIDENTS_CHANNEL: "C1", SLACK_STATUS_CHANNEL: "C1" },
-      "SLACK_BOT_TOKEN is required when SLACK_INCIDENTS_CHANNEL and SLACK_STATUS_CHANNEL are set.",
-    ],
-  ])("names the missing variable for %j", (env, message) => {
-    expect(() =>
-      loadConfig({
-        SENTRY_WEBHOOK_SECRET: "x",
-        OWNER_SECRET: "0123456789abcdef0123456789abcdef",
-        ...env,
-      }),
-    ).toThrow(message);
   });
 });

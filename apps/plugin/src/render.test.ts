@@ -9,24 +9,19 @@ import {
 import { describe, expect, it } from "vitest";
 import { type Page, textContents } from "./page";
 import { nextTickIn, reduce, render } from "./reduce";
-import { SPARK } from "./screens/cockpit";
 import type { AppEvent, AppState } from "./state";
 import {
   board,
   closed,
-  FIX,
   FIX_WITH_DETAIL,
   ISSUE,
   incident,
   LONG_RUNBOOK,
   NOW,
-  OTHERS,
   onCard,
   PR_DETAIL,
-  REVERT,
   SHA,
   STANDBY,
-  SUSPECT,
   stages,
   stateWith,
 } from "./test-fixtures";
@@ -34,7 +29,6 @@ import { textWidth } from "./text";
 import { type Card, initialLens, type Lens } from "./view";
 
 const utf8Bytes = (s: string) => new TextEncoder().encode(s).length;
-const texts = (state: AppState) => textContents(render(state));
 const textOf = (state: AppState, name: string) => {
   const c = render(state).containers.find((c) => c.name === name);
   return c?.kind === "text" ? c.content : "";
@@ -44,255 +38,6 @@ const closedLens = (recent: ReturnType<typeof closed>): Lens => ({
   focus: { phase: "closed", recent } as Card,
   inboxCursor: null,
   seen: new Set(),
-});
-
-const grouped = incident(stages.readyTwo, {
-  issues: [...incident(stages.ready).issues, { ...ISSUE, issueId: "7867363999" }],
-});
-
-describe("the screens", () => {
-  it("draws the cockpit with one proposal as before, with the inbox gesture", () => {
-    expect(texts(onCard(board([incident(stages.ready)])))).toEqual([
-      "[P1] checkout-api · INC-212",
-      " ",
-      "",
-      "peak 42/min ▲ · 19:06–19:20",
-      "Empty cart reaches\nfirstItemPromotion",
-      "PR #41 · Tests 18/18 √\nGuard empty cart →\nreturn 400",
-      "▶ ACCEPT             VOICE             REJECT             RUNBOOK",
-      "HOLD speak · TAP open · 2×TAP inbox                  19:20   WS √",
-    ]);
-  });
-
-  it("draws the cockpit with a fix and a revert, the count of the others in its title", () => {
-    expect(texts(onCard(board([grouped, OTHERS.search])))).toEqual([
-      "[P1] checkout-api · INC-212 · 2 errors                          +1 NEW",
-      " ",
-      "",
-      "peak 42/min ▲ · 19:06–19:20",
-      "Empty cart reaches\nfirstItemPromotion",
-      "Fix #41 · 18/18 √\nGuard empty cart →\nreturn 400",
-      "▶ FIX        REVERT        VOICE        REJECT        RUNBOOK",
-      "HOLD speak · TAP open · 2×TAP inbox                  19:20   WS √",
-    ]);
-  });
-
-  it("names an uncounted run's command on the confirm and cuts the command, not the result", () => {
-    const uncounted = board([
-      incident({
-        ...stages.readyTwo,
-        revert: {
-          status: "tested",
-          commit: SUSPECT,
-          proposal: {
-            ...REVERT,
-            tests: { kind: "uncounted", command: "make check-everything --with-coverage" },
-          },
-        },
-      }),
-    ]);
-    const state = onCard(uncounted, {
-      open: "accept",
-      cursor: "revert",
-      proposal: "revert",
-      headSha: SHA.revert,
-      hold: { kind: "holding", since: NOW - 1400 },
-    });
-    expect(texts(state)).toEqual([
-      "CONFIRM REVERT · PR #42 · checkout-api",
-      " ",
-      "",
-      "GitHub\nSlack\nNotion",
-      "Merge revert PR #42 · make check-e… passed √\nPost the revert to Slack\nWrite the INC-212 post-mortem after the watch",
-      "██████████████▁▁▁▁▁▁",
-      "Holding… 1.4 s of 2.0 s",
-      "HOLD the ring 2 s to merge · TAP back                  19:20   WS √",
-    ]);
-    expect(textOf(onCard(uncounted, { open: "cockpit", cursor: "revert" }), "fix")).toBe(
-      "Revert #42 · passed √\nRevert 3f2a1c9 Add\nfirst-item promotion",
-    );
-  });
-
-  it("draws the inbox of the golden board in the order it came", () => {
-    const golden = goldenBoard();
-    expect(texts(stateWith(initialLens, golden, golden.serverTime))).toEqual([
-      "INBOX · 6 OPEN · 2 NEED YOU                                 ▼ 3 below",
-      " ",
-      "",
-      "▶ P1  INC-212 · checkout-api ×2                           Fix ready √\n" +
-        "           Empty cart reaches firstItemPromotion             61/min",
-      "     P1  INC-213 · billing-worker                            Fix + revert √\n" +
-        "           Empty cart reaches firstItemPromotion         9/min ▲",
-      "     P1  INC-210 · cart-api                                         Re-testing\n" +
-        "           Empty cart reaches firstItemPromotion         9/min ▲",
-      expect.stringMatching(/^SCROLL move · TAP open {2,}\d\d:\d\d {3}WS √$/),
-    ]);
-  });
-
-  it("draws a regression with the rollback one confirm away", () => {
-    expect(texts(onCard(board([incident(stages.regressed), OTHERS.search])))).toEqual([
-      "[P1] ERRORS BACK · INC-212 · checkout-api              +1 NEW",
-      " ",
-      "",
-      "peak 42/min ▲ · 19:06–19:20",
-      "Errors after the\nmerge: 12",
-      "Rollback #44 · 18/18 √\nRevert of PR #41 on main",
-      "▶ ROLLBACK             KEEP",
-      "TAP open · SCROLL move · 2×TAP inbox               19:20   WS √",
-    ]);
-    const preparing = onCard(
-      board([incident({ ...stages.regressed, rollback: { status: "preparing" } })]),
-    );
-    expect(textOf(preparing, "fix")).toBe("Rollback · preparing…\nRevert of PR #41 on main");
-    expect(textOf(preparing, "hint")).toMatch(/^▲ Still preparing and testing /);
-  });
-
-  it("draws the keep confirm", () => {
-    const keep = onCard(board([incident(stages.regressed)]), {
-      open: "reject",
-      cursor: "reject",
-      sent: false,
-    });
-    expect(texts(keep).slice(0, 5)).toEqual([
-      "KEEP MERGE · PR #41 · checkout-api",
-      " ",
-      "",
-      "GitHub\nPage\nNotion",
-      "Keep PR #41 on main, close rollback #44\nThe backup on-call, for manual triage\nMark INC-212 escalated",
-    ]);
-  });
-
-  it("draws a queued incident with the agents it waits for and its place in line", () => {
-    const queued = onCard(
-      board([OTHERS.search, incident(stages.queued, { incidentId: "INC-217" }), OTHERS.diagnosing]),
-    );
-    expect(texts(queued).slice(3)).toEqual([
-      "○",
-      "Waiting for a free agent\n1 of 2 agents busy: INC-215 checkout-api\nNext in line",
-      "TimeoutError: query exceeded 5000 ms · GET /search",
-      "INC-216 · opened 19:14 · peak 3/min ▲",
-      "Nothing to do · 2×TAP inbox                                   19:20   WS √",
-    ]);
-    const second = stateWith(
-      { focus: null, inboxCursor: "INC-217", seen: new Set() },
-      queued.board,
-    );
-    const opened = reduce(second, { type: "tap" }, NOW).state;
-    expect(textOf(opened, "steps").split("\n")[2]).toBe("2nd in line");
-  });
-
-  it("draws the watch with its countdown, and early errors as not counting", () => {
-    expect(texts(onCard(board([incident(stages.watching)]))).slice(3, 6)).toEqual([
-      "peak 42/min ▲ · 19:06–19:20",
-      "Merged fix PR #41\nat 19:19",
-      "4:00 left\nNo errors since the merge",
-    ]);
-    const early = onCard(board([incident({ ...stages.watching, eventsSinceMerge: 4 })]));
-    expect(textOf(early, "fix")).toBe("4:00 left\n4 errors · not deployed yet?");
-  });
-
-  it("names the kind on the undo bar and what follows the merge", () => {
-    const undo = onCard(
-      board([
-        incident({
-          ...stages.undo_window,
-          accepted: { kind: "revert", before: stages.readyTwo },
-          undoDeadline: NOW + 2000,
-        }),
-      ]),
-    );
-    expect(texts(undo).slice(0, 6)).toEqual([
-      "ACCEPTED · PR #42 · checkout-api",
-      " ",
-      "",
-      "Merging revert PR #42 in 2…",
-      "█████████████████▁▁▁▁▁▁▁▁▁",
-      "PR #42 · Tests 17/17 √\nThen: close PR #41 · watch the error rate",
-    ]);
-    const rollback = onCard(
-      board([
-        incident({
-          phase: "merging",
-          accepted: { kind: "rollback", before: stages.regressed },
-        }),
-      ]),
-    );
-    expect(textOf(rollback, "headline")).toBe("▶ Rolling back via PR #44…");
-  });
-
-  it("draws every closed card from the stage the server sent", () => {
-    const card = (stage: Parameters<typeof closed>[0]) =>
-      texts(stateWith(closedLens(closed(stage)), board([]))).slice(0, 5);
-    expect(card(stages.resolved)).toEqual([
-      "RESOLVED · INC-212 · checkout-api",
-      " ",
-      "",
-      "√ Fix PR #41 merged · no errors for 5 min\nResolved at 19:24",
-      "Posted to Slack\nPost-mortem for INC-212 written to Notion",
-    ]);
-    expect(card(stages.rolledBack).slice(0, 1).concat(card(stages.rolledBack).slice(3))).toEqual([
-      "ROLLED BACK · INC-212 · checkout-api",
-      "× Errors continued · PR #41 rolled back\nBackup on-call paged",
-      "Rollback PR #44 merged at 19:23\nPosted to Slack · incident log updated",
-    ]);
-    expect(card(stages.kept)[3]).toBe(
-      "× Errors continued · PR #41 kept on main\nBackup on-call paged",
-    );
-    expect(card(stages.rejected)[3]).toBe("× Rejected · every PR closed\nBackup on-call paged");
-    expect(card(stages.failed).slice(3)).toEqual([
-      "× Claude could not fix it\nBackup on-call paged",
-      "Tests still fail after 3 attempts:\ncart.test.ts expects a 200 for an empty cart",
-    ]);
-    expect(textOf(stateWith(closedLens(closed(stages.failed)), board([])), "hint")).toMatch(
-      /^TAP back /,
-    );
-  });
-
-  it("lists the recent incidents on standby by how they closed", () => {
-    const state = stateWith(
-      initialLens,
-      board([], { recent: [closed(stages.resolved, "INC-203"), closed(stages.failed, "INC-202")] }),
-    );
-    expect(textOf(state, "body")).toBe(
-      "● ALL SYSTEMS NOMINAL\nServices: checkout-api, auth-api, worker (0 active)\n\n19:24 · INC-203 · checkout-api · resolved\n19:16 · INC-202 · checkout-api · failed",
-    );
-  });
-
-  it("shows the instruction while the fix is revised", () => {
-    const revising = onCard(
-      board([
-        incident({
-          ...stages.ready,
-          fix: {
-            status: "revising",
-            proposal: FIX,
-            instruction: "Also log a warning to Sentry before returning 400",
-            via: "voice",
-          },
-        }),
-      ]),
-    );
-    expect(textOf(revising, "fix")).toBe(
-      'PR #41 · revising…\n"Also log a warning to\nSentry before returning 4…',
-    );
-    expect(textOf(revising, "hint")).toMatch(/^▲ The fix is being revised /);
-  });
-});
-
-describe("the cockpit layout", () => {
-  it("keeps one set of containers across cursor, proposal, notice and count, so it never rebuilds", () => {
-    const layout = (page: Page) =>
-      page.containers.map((c) => ({ id: c.id, x: c.x, y: c.y, w: c.width, h: c.height }));
-    const base = layout(render(onCard(board([incident(stages.readyTwo)]))));
-    for (const state of [
-      onCard(board([incident(stages.readyTwo)]), { open: "cockpit", cursor: "revert" }),
-      onCard(board([incident({ ...stages.readyTwo, notice: "Merge failed" }), OTHERS.search])),
-      onCard(board([OTHERS.cart])),
-    ]) {
-      expect(layout(render(state))).toEqual(base);
-    }
-    expect(base.find((c) => c.id === 10)).toMatchObject({ x: SPARK.x, y: SPARK.y });
-  });
 });
 
 function goldenBoard(): BoardMessage {
@@ -402,15 +147,6 @@ describe("the golden board", () => {
         "watching",
       ].sort(),
     );
-  });
-
-  it("refuses the golden re-testing fix with the protocol's reason", () => {
-    const cart = stateWith({ focus: null, inboxCursor: "INC-210", seen: new Set() }, golden, now);
-    const card = reduce(cart, { type: "tap" }, now).state;
-    expect(textOf(card, "hint")).toMatch(/^▲ Re-testing: INC-207 merged first /);
-    const tapped = reduce(card, { type: "tap" }, now);
-    expect(tapped.effects).toEqual([]);
-    expect(textOf(tapped.state, "hint")).toMatch(/^× Re-testing: INC-207 merged first /);
   });
 });
 

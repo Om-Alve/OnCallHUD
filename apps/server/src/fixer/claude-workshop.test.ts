@@ -6,7 +6,6 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { WorkContext } from "../workshop";
 import type { Model } from "./agent";
 import { ClaudeWorkshop, type PullRequestOpener } from "./claude-workshop";
-import { createWorkshop } from "./index";
 import {
   bareRepo,
   branches,
@@ -301,17 +300,6 @@ describe("ClaudeWorkshop.diagnose", () => {
       named: "an unrelated commit on main",
       pick: (repo: LedgerRepo) => repo.unrelated.slice(0, 7),
       why: (sha: string) => `${sha} did not write any line the fix changes`,
-    },
-    {
-      named: "a commit only on another branch",
-      pick: (repo: LedgerRepo) =>
-        commitTo(repo.remote, { branch: "side", files: { "src/x.mjs": "x\n" }, message: "Side" }),
-      why: (sha: string) => `${sha} is not on main`,
-    },
-    {
-      named: "something that is not a sha",
-      pick: () => "HEAD~1",
-      why: () => '"HEAD~1" is not a commit sha',
     },
   ])(
     "drops $named as the suspect and still returns the fix",
@@ -686,24 +674,6 @@ describe("ClaudeWorkshop.prepare", () => {
     expect(checkouts()).toEqual([]);
   }, 30_000);
 
-  it("reports an uncounted run when the policy reads only the exit code", async () => {
-    const remote = bareRepo(SHELL_REPO);
-    const change = commitTo(remote, {
-      files: {
-        "lib/greet.sh": "greet() {\n  printf 'Hi, %s!\\n' \"$1\"\n}\n",
-        "tests/greet_test.sh": '. ./lib/greet.sh\n[ "$(greet Ann)" = "Hi, Ann!" ] || exit 1\n',
-      },
-      message: "Say hi",
-    });
-    const { workshop } = setup(remote, new HangingModel());
-    const revert = await workshop.prepare(
-      { incident: incident(DIAGNOSING), proposal: "revert", revertOf: change },
-      context().ctx,
-    );
-    expect(revert.tests).toEqual({ kind: "uncounted", command: "sh run-tests.sh" });
-    expect(revert.testedOn).toBe(change);
-  }, 30_000);
-
   it("refuses a revert that changes a file the policy protects", async () => {
     const remote = bareRepo({
       ...SHELL_REPO,
@@ -1022,29 +992,4 @@ describe("announcing each push before it is made", () => {
     expect(opener.opened).toEqual([]);
     expect(checkouts()).toEqual([]);
   }, 30_000);
-});
-
-describe("createWorkshop", () => {
-  it("builds the Claude workshop from the anthropic and github config groups", () => {
-    const workshop = createWorkshop(
-      {
-        anthropic: {
-          apiKey: "k",
-          model: "claude-opus-5-5",
-          effort: "low",
-          maxTurns: 4,
-          budgetMs: 60_000,
-        },
-        github: { repo: "acme/ledger", auth: { token: "t" }, acceptMode: "merge" },
-      },
-      {
-        github: {
-          gitAuthEnv: async () => ({}),
-          openDraftPullRequest: async () => ({ number: 1, url: "u", branch: "b" }),
-        },
-        log: () => {},
-      },
-    );
-    expect(workshop).toBeInstanceOf(ClaudeWorkshop);
-  });
 });

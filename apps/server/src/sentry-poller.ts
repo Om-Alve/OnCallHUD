@@ -9,24 +9,15 @@ export interface AlertSource {
   start(open: (alert: AlertFacts) => unknown): () => void;
 }
 
-/** Hands over only the alerts a test emits. */
+/** Hands over no alerts; the webhook alone opens incidents. */
 export class FakeAlertSource implements AlertSource {
-  private open?: (alert: AlertFacts) => unknown;
-
-  start(open: (alert: AlertFacts) => unknown): () => void {
-    this.open = open;
-    return () => {
-      this.open = undefined;
-    };
-  }
-
-  emit(alert: AlertFacts): unknown {
-    return this.open?.(alert);
+  start(_open: (alert: AlertFacts) => unknown): () => void {
+    return () => {};
   }
 }
 
 export const DEFAULT_POLL_INTERVAL_MS = 1000;
-export const MAX_BACKOFF_MS = 30_000;
+const MAX_BACKOFF_MS = 30_000;
 // Sorted by last seen, so a new or regressed issue is on the first page.
 const PAGE_SIZE = 100;
 // What Sentry calls an unresolved issue that the alert's two triggers fire on: its first

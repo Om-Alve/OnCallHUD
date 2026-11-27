@@ -23,9 +23,11 @@ export const APP_PERMISSIONS = {
 } as const;
 
 export const DEFAULT_SETUP_PORT = 8797;
+// How long the setup waits for the owner to install the app before it stops with a rerun hint.
+const INSTALL_TIMEOUT_MS = 15 * 60_000;
 
 /** GitHub app names are unique across GitHub and at most 34 characters. */
-export function appName(owner: string): string {
+function appName(owner: string): string {
   return `oncall-hud-${owner}`.slice(0, 34);
 }
 
@@ -43,7 +45,7 @@ export function appManifest(repo: string, baseUrl: string) {
   };
 }
 
-export function registrationUrl(
+function registrationUrl(
   webUrl: string,
   owner: { login: string; type: "User" | "Organization" },
   state: string,
@@ -69,7 +71,7 @@ function page(title: string, body: string): string {
 </head><body><h1>${escapeHtml(title)}</h1>${body}</body></html>`;
 }
 
-export function registrationPage(action: string, manifest: unknown, repo: string): string {
+function registrationPage(action: string, manifest: unknown, repo: string): string {
   return page(
     "Create the OnCall HUD GitHub App",
     `<p>GitHub will ask you to confirm the app's name. It gets Contents and Pull requests write access, and only on the repositories you install it on. You will install it on <b>${escapeHtml(repo)}</b> next.</p>
@@ -93,7 +95,7 @@ const InstallationSchema = z.object({
   permissions: z.record(z.string(), z.string()),
 });
 
-export interface ExistingApp {
+interface ExistingApp {
   appId?: string;
   privateKeyFile?: string;
 }
@@ -111,7 +113,6 @@ export interface AppSetupOptions {
   print: (line: string) => void;
   fetch?: HttpFetch;
   pollMs?: number;
-  installTimeoutMs?: number;
   /** Called with the local page's address once it listens. */
   onListening?: (url: string) => void;
 }
@@ -340,7 +341,7 @@ export async function runAppSetup(options: AppSetupOptions): Promise<AppSetupRes
   }
 
   async function waitForInstallation(app: App, installUrl: string): Promise<string> {
-    const deadline = Date.now() + (options.installTimeoutMs ?? 15 * 60_000);
+    const deadline = Date.now() + INSTALL_TIMEOUT_MS;
     let warned = "";
     for (;;) {
       const reply = await call(

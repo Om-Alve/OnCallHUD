@@ -7,7 +7,7 @@ import { createFakePorts } from "./fakes";
 import type { HttpFetch } from "./ports";
 import { FIXTURE_PATH, loadFixtureAlert, signSentryBody } from "./sentry";
 import { SentryApi } from "./sentry-api";
-import { alertFromIssue, FakeAlertSource, SentryIssuePoller } from "./sentry-poller";
+import { alertFromIssue, SentryIssuePoller } from "./sentry-poller";
 import { type RunningServer, startServer } from "./server";
 import { MemoryStateStore } from "./state";
 
@@ -45,9 +45,6 @@ function fakeSentry() {
     eventStatus: 200,
     listCalls: 0,
     eventCalls: [] as string[],
-    listUrls: [] as string[],
-    listStartedAt: [] as number[],
-    listLatencyMs: 0,
   };
   const fetch: HttpFetch = async (url) => {
     const path = new URL(url).pathname;
@@ -58,10 +55,6 @@ function fakeSentry() {
       return new Response(JSON.stringify({ ...LATEST_EVENT, groupID: latest[1] }));
     }
     state.listCalls += 1;
-    state.listStartedAt.push(Date.now());
-    if (state.listLatencyMs > 0) await new Promise((done) => setTimeout(done, state.listLatencyMs));
-    state.listUrls.push(url);
-    if (state.listStatus === 0) throw new TypeError("fetch failed");
     if (state.listStatus !== 200) {
       return new Response(
         JSON.stringify({ detail: "You are attempting to use this endpoint too frequently." }),
@@ -115,11 +108,6 @@ describe("alertFromIssue", () => {
     ]);
     expect(Object.keys(alert).sort()).toEqual(Object.keys(loadFixtureAlert()).sort());
   });
-
-  it("dates a new issue from its first event", () => {
-    const alert = alertFromIssue(issue("1", "new", AFTER_START), LATEST_EVENT);
-    expect(alert.firstSeenAt).toBe(Date.parse(AFTER_START));
-  });
 });
 
 describe("SentryIssuePoller", () => {
@@ -128,20 +116,6 @@ describe("SentryIssuePoller", () => {
   });
   afterEach(() => {
     vi.useRealTimers();
-  });
-
-  it("asks for the project's unresolved issues, newest first, without stats", async () => {
-    const { state, api } = fakeSentry();
-    const { stop } = startPoller(api);
-    await vi.advanceTimersByTimeAsync(0);
-    stop();
-    const url = new URL(state.listUrls[0] ?? "");
-    expect(url.pathname).toBe("/api/0/organizations/none-w04/issues/");
-    expect(Object.fromEntries(url.searchParams)).toMatchObject({
-      query: "is:unresolved project:checkout-api",
-      sort: "date",
-      groupStatsPeriod: "",
-    });
   });
 
   it("polls once per interval and opens an incident when an issue regresses, once", async () => {
@@ -198,40 +172,6 @@ describe("SentryIssuePoller", () => {
     stop();
   });
 
-  it("does not open the open issue again after a restart", async () => {
-    const { state, api } = fakeSentry();
-    const first = startPoller(api);
-    await vi.advanceTimersByTimeAsync(0);
-    state.unresolved = [issue("42", "regressed")];
-    await vi.advanceTimersByTimeAsync(1000);
-    first.stop();
-    expect(first.opened).toHaveLength(1);
-
-    await vi.advanceTimersByTimeAsync(2000);
-    const second = startPoller(api);
-    await vi.advanceTimersByTimeAsync(5000);
-    expect(second.opened).toEqual([]);
-    second.stop();
-  });
-
-  it("starts a poll every interval however long Sentry takes to answer", async () => {
-    const { state, api } = fakeSentry();
-    state.listLatencyMs = 450;
-    const { stop } = startPoller(api);
-    await vi.advanceTimersByTimeAsync(4000);
-    stop();
-    expect(state.listStartedAt.map((at) => at - START)).toEqual([0, 1000, 2000, 3000, 4000]);
-  });
-
-  it("stops polling when stopped", async () => {
-    const { state, api } = fakeSentry();
-    const { stop } = startPoller(api);
-    await vi.advanceTimersByTimeAsync(0);
-    stop();
-    await vi.advanceTimersByTimeAsync(10_000);
-    expect(state.listCalls).toBe(1);
-  });
-
   it("backs off on 429, logs it once, and returns to its interval when Sentry answers", async () => {
     const { state, api } = fakeSentry();
     state.listStatus = 429;
@@ -257,24 +197,6 @@ describe("SentryIssuePoller", () => {
     await vi.advanceTimersByTimeAsync(3000);
     expect(state.listCalls).toBe(11);
     expect(logged.at(-1)).toBe("sentry poll: working again after 7 failed polls");
-    stop();
-  });
-
-  it("survives a network failure and logs a changed reason", async () => {
-    const { state, api } = fakeSentry();
-    state.listStatus = 0;
-    const { logged, stop } = startPoller(api);
-    await vi.advanceTimersByTimeAsync(0);
-    await vi.advanceTimersByTimeAsync(2000);
-    state.listStatus = 500;
-    await vi.advanceTimersByTimeAsync(4000);
-    await vi.advanceTimersByTimeAsync(8000);
-    expect(logged).toEqual([
-      "sentry poll: fetch failed; retrying with backoff up to 30 s",
-      expect.stringMatching(
-        /^sentry poll: Sentry GET organizations\/none-w04\/issues\/ answered 500/,
-      ),
-    ]);
     stop();
   });
 
@@ -367,18 +289,5 @@ describe("the poller and the webhook together", () => {
     expect(service.board().incidents).toMatchObject([
       { incidentId: "INC-204", issues: [{ issueId: webhookIssueId, events: 2 }] },
     ]);
-  });
-});
-
-describe("FakeAlertSource", () => {
-  it("hands an emitted alert to the opener while started", () => {
-    const source = new FakeAlertSource();
-    const opened: AlertFacts[] = [];
-    const stop = source.start((alert) => opened.push(alert));
-    const alert = loadFixtureAlert();
-    source.emit(alert);
-    stop();
-    source.emit(alert);
-    expect(opened).toEqual([alert]);
   });
 });

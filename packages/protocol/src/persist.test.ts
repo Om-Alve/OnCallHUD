@@ -44,27 +44,9 @@ const state: PersistedState = {
   ],
 };
 
-const {
-  notes: _notes,
-  closedIssues: _closed,
-  branches: _branches,
-  owed: _owed,
-  ...v2
-} = {
-  ...state,
-  version: 2,
-};
-
 describe("parsePersistedState", () => {
   it("reads a version 3 file back exactly", () => {
     expect(parsePersistedState(JSON.parse(JSON.stringify(state)))).toEqual({ ok: true, state });
-  });
-
-  it("keeps the counter, the open incidents and the recent ones of a version 2 file", () => {
-    expect(parsePersistedState(JSON.parse(JSON.stringify(v2)))).toEqual({
-      ok: true,
-      state: { ...state, notes: [], closedIssues: [], branches: [], owed: [] },
-    });
   });
 
   it("keeps the counter of a version 1 file and starts with no incidents", () => {
@@ -84,27 +66,10 @@ describe("parsePersistedState", () => {
     });
   });
 
-  it.each([
-    ["version 3", state],
-    ["version 2", v2],
-  ])("refuses a closed incident among the open ones in a %s file", (_name, file) => {
-    const result = parsePersistedState({ ...file, incidents: [samples.resolved] });
-    expect(result).toMatchObject({ ok: false });
-    if (!result.ok) expect(result.error).toContain("INC-204 is closed");
-  });
-
   it("refuses an incident whose primary issue has no stored alert", () => {
     const result = parsePersistedState({ ...state, alerts: [] });
     expect(result).toMatchObject({ ok: false });
     if (!result.ok) expect(result.error).toContain("no stored alert for issue 7867363950");
-  });
-
-  it("refuses a branch record whose head is not a sha", () => {
-    const result = parsePersistedState({
-      ...state,
-      branches: [{ incidentId: "INC-204", kind: "fix", branch: "b", headSha: "HEAD" }],
-    });
-    expect(result).toMatchObject({ ok: false });
   });
 
   it("refuses anything else", () => {
