@@ -48,7 +48,7 @@ describe("the notion config group", () => {
       expect(ports.incidentLog).toBeInstanceOf(NotionIncidentLog);
       expect(ports.runbooks).toBeInstanceOf(NotionRunbooks);
       expect(logged[0]).toBe(
-        "adapters: fixer=fake sourceControl=fake chat=fake incidentLog=notion runbooks=notion metrics=fake alertSource=fake transcriber=fake",
+        "adapters: sourceControl=fake chat=fake incidentLog=notion runbooks=notion metrics=fake alertSource=fake transcriber=fake workshop=fake",
       );
     } finally {
       globalThis.fetch = realFetch;

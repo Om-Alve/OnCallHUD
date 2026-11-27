@@ -1,26 +1,24 @@
-import type { Incident, IncidentIn } from "@oncall-hud/protocol";
+import type { Incident, IncidentIn } from "@oncall-hud/protocol/v2";
 import { describe, expect, it } from "vitest";
-import { FAKE_DIAGNOSIS } from "../fakes";
+import { FAKE_ROOT_CAUSE } from "../fakes";
+import { sampleMerged, sampleQueued, sampleResolved } from "../samples";
+import { loadFixtureAlert } from "../sentry";
 import { NotionClient } from "./client";
 import { NotionIncidentLog } from "./incident-log";
 
-const TRIAGING: Incident = {
-  incidentId: "INC-204",
-  service: "checkout-api",
-  severity: "P1",
-  sentryIssueUrl: "https://sentry.io/organizations/acme/issues/6012345678/",
-  errorRateSeries: [],
-  openedAt: Date.UTC(2026, 10, 28, 19, 14, 3),
-  phase: "triaging",
-  steps: [],
+const OPENED_AT = Date.UTC(2026, 10, 28, 19, 14, 3);
+const alert = {
+  ...loadFixtureAlert(),
+  issueUrl: "https://sentry.io/organizations/acme/issues/6012345678/",
 };
+const TRIAGING: Incident = sampleQueued(alert, OPENED_AT);
 
-const RESOLVED: IncidentIn<"resolved"> = {
-  ...TRIAGING,
-  phase: "resolved",
-  resolvedAt: TRIAGING.openedAt + 102_000,
-  diagnosis: FAKE_DIAGNOSIS,
-};
+const RESOLVED: IncidentIn<"resolved"> = sampleResolved(alert, {
+  openedAt: OPENED_AT,
+  mergedAt: OPENED_AT + 40_000,
+  resolvedAt: OPENED_AT + 102_000,
+});
+const DETAILS = { mttrMs: 102_000, watchMs: 60_000, rootCause: FAKE_ROOT_CAUSE };
 
 interface Call {
   method: string;
@@ -90,7 +88,7 @@ describe("NotionIncidentLog", () => {
     const creation = deferred<Response>();
     const { log, calls, route } = scriptedNotion([creation.promise]);
     const created = log.createIncident(TRIAGING);
-    const written = log.writePostMortem(RESOLVED, { mttrMs: 102_000 });
+    const written = log.writePostMortem(RESOLVED, DETAILS);
     await new Promise((resolve) => setTimeout(resolve, 10));
     expect(route()).toEqual(["POST /pages"]);
 
@@ -126,8 +124,8 @@ describe("NotionIncidentLog", () => {
       "Notion 400 validation_error: bad property",
     );
     await Promise.all([
-      log.writePostMortem(RESOLVED, { mttrMs: 102_000 }),
-      log.writePostMortem(RESOLVED, { mttrMs: 102_000 }),
+      log.writePostMortem(RESOLVED, DETAILS),
+      log.writePostMortem(RESOLVED, DETAILS),
     ]);
     expect(route().filter((call) => call === "POST /pages")).toHaveLength(2);
     expect(route().slice(2)).toEqual([
@@ -142,7 +140,14 @@ describe("NotionIncidentLog", () => {
     const { log, calls, route } = scriptedNotion([Promise.resolve(page("page-1"))]);
     await log.createIncident(TRIAGING);
     await log.markNeedsHuman(
-      { ...TRIAGING, phase: "failed", reason: "tests still failing after 3 attempts" },
+      {
+        ...TRIAGING,
+        stage: {
+          phase: "failed",
+          reason: "tests still failing after 3 attempts",
+          failedAt: OPENED_AT + 30_000,
+        },
+      },
       { reason: "agent_failed" },
     );
     expect(route()).toEqual([
@@ -179,5 +184,50 @@ describe("NotionIncidentLog", () => {
         },
       },
     ]);
+  });
+
+  it("marks a rollback as escalated, linking the rollback PR and naming both changes", async () => {
+    const { log, calls, route } = scriptedNotion([Promise.resolve(page("page-1"))]);
+    await log.createIncident(TRIAGING);
+    const merged = sampleMerged(OPENED_AT + 40_000);
+    const rollback = {
+      ...sampleMerged(OPENED_AT + 90_000),
+      kind: "rollback" as const,
+      proposal: {
+        ...merged.proposal,
+        pullRequest: {
+          ...merged.proposal.pullRequest,
+          number: 414,
+          url: "https://github.com/acme/checkout-api/pull/414",
+        },
+      },
+    };
+    await log.markNeedsHuman(
+      {
+        ...TRIAGING,
+        stage: {
+          phase: "escalated",
+          reason: "rolled_back",
+          escalatedAt: OPENED_AT + 95_000,
+          merged,
+          rollback,
+        },
+      },
+      { reason: "rolled_back" },
+    );
+    expect(route()).toEqual([
+      "POST /pages",
+      "PATCH /pages/page-1",
+      "PATCH /blocks/page-1/children",
+    ]);
+    expect(calls[1]?.body.properties).toEqual({
+      Status: { status: { name: "Escalated" } },
+      "Pull request": { url: "https://github.com/acme/checkout-api/pull/414" },
+    });
+    const text = JSON.stringify(calls[2]?.body.children);
+    expect(text).toContain("Rolled back. ");
+    expect(text).toContain("PR #412");
+    expect(text).toContain("PR #414");
+    expect(text).toContain("The original error is back.");
   });
 });

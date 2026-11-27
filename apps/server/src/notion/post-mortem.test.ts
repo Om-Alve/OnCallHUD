@@ -1,40 +1,44 @@
-import type { IncidentIn } from "@oncall-hud/protocol";
+import type { IncidentIn } from "@oncall-hud/protocol/v2";
 import { describe, expect, it } from "vitest";
+import { sampleFix, sampleQueued } from "../samples";
+import { loadFixtureAlert } from "../sentry";
 import { plainText as line } from "./blocks";
 import { formatDuration, postMortemBlocks } from "./post-mortem";
 
 const OPENED = Date.UTC(2026, 10, 28, 19, 14, 3);
+const MERGED = OPENED + 42_000;
 const RESOLVED = OPENED + 102_000;
+const WATCH_MS = 60_000;
+const ROOT_CAUSE = "Null cart.items in v2.14.3";
+
+const queued = sampleQueued(
+  { ...loadFixtureAlert(), issueUrl: "https://sentry.io/organizations/acme/issues/6012345678/" },
+  OPENED,
+);
+const fix = sampleFix();
 
 const INCIDENT: IncidentIn<"resolved"> = {
-  incidentId: "INC-204",
-  service: "checkout-api",
-  severity: "P1",
-  sentryIssueUrl: "https://sentry.io/organizations/acme/issues/6012345678/",
+  ...queued,
   errorRateSeries: [2, 42],
-  openedAt: OPENED,
-  phase: "resolved",
-  resolvedAt: RESOLVED,
-  diagnosis: {
-    rootCauseOneLiner: "Null cart.items in v2.14.3",
-    proposedFixOneLiner: "Guard empty cart -> return 400",
-    pullRequest: {
-      number: 412,
-      url: "https://github.com/acme/checkout-api/pull/412",
-      branch: "fix/inc-204-null-cart-guard",
-      testsPassed: 18,
-      testsTotal: 18,
-      status: "MERGED",
-      headSha: "4f6c2a1e9b0d3c5a7e8f9a0b1c2d3e4f5a6b7c8d",
+  runbook: {
+    title: "Null Cart Guard",
+    notionPageId: "42366104-aee5-8100-aaaa-000000000004",
+    steps: ["Confirm the release", "Check the cart payload", "Guard and return 400"],
+    checkedSteps: [0, 2],
+  },
+  stage: {
+    phase: "resolved",
+    merged: {
+      kind: "fix",
+      proposal: { ...fix, pullRequest: { ...fix.pullRequest, status: "MERGED" } },
+      mergeSha: "4f6c2a1e9b0d3c5a7e8f9a0b1c2d3e4f5a6b7c8d",
+      mergedAt: MERGED,
     },
-    matchedRunbook: {
-      title: "Null Cart Guard",
-      notionPageId: "42366104-aee5-8100-aaaa-000000000004",
-      steps: ["Confirm the release", "Check the cart payload", "Guard and return 400"],
-      checkedSteps: [0, 2],
-    },
+    resolvedAt: RESOLVED,
   },
 };
+
+const DETAILS = { mttrMs: RESOLVED - OPENED, watchMs: WATCH_MS, rootCause: ROOT_CAUSE };
 
 describe("formatDuration", () => {
   it.each([
@@ -50,21 +54,20 @@ describe("formatDuration", () => {
 
 describe("postMortemBlocks", () => {
   it("writes the summary, timeline, fix, runbook checklist and follow-ups", () => {
-    expect(
-      postMortemBlocks(INCIDENT, { mttrMs: RESOLVED - OPENED, timeZone: "UTC" }).map(line),
-    ).toEqual([
-      "callout: Resolved in 1 min 42 s. checkout-api raised a P1 Sentry alert. Claude traced it to “Null cart.items in v2.14.3” and proposed a fix in [PR #412](https://github.com/acme/checkout-api/pull/412) (18/18 tests passing), which the on-call engineer approved from Even G2 glasses.",
+    expect(postMortemBlocks(INCIDENT, { ...DETAILS, timeZone: "UTC" }).map(line)).toEqual([
+      "callout: Resolved in 1 min 42 s. checkout-api raised a P1 Sentry alert. Claude traced it to “Null cart.items in v2.14.3” and proposed a fix in [PR #412](https://github.com/acme/checkout-api/pull/412) (18/18 tests passing), which the on-call engineer approved from Even G2 glasses. No errors came back for 1 min after the merge.",
       "heading_2: Timeline",
       "paragraph: Times are UTC on 28 Nov 2026.",
       "bulleted_list_item: 19:14:03 — Sentry alert on checkout-api opened INC-204 ([issue](https://sentry.io/organizations/acme/issues/6012345678/)).",
-      "bulleted_list_item: 19:15:45 — fix approved from Even G2 glasses; PR #412 merged.",
+      "bulleted_list_item: 19:14:45 — fix approved from Even G2 glasses; PR #412 merged.",
+      "bulleted_list_item: 19:15:45 — no errors for 1 min after the merge; resolved.",
       "bulleted_list_item: Time to resolve: 1 min 42 s",
       "heading_2: Root cause",
       "paragraph: Null cart.items in v2.14.3",
       "heading_2: Fix",
       "paragraph: Guard empty cart -> return 400",
       "bulleted_list_item: Pull request: [PR #412](https://github.com/acme/checkout-api/pull/412) from branch fix/inc-204-null-cart-guard, merged.",
-      "bulleted_list_item: Tests: 18/18 passing on the fix branch.",
+      "bulleted_list_item: Tests: 18/18 tests passing on the branch.",
       "bulleted_list_item: Approved by the on-call engineer from Even G2 glasses.",
       "heading_2: Runbook",
       "paragraph: Matched @page(42366104-aee5-8100-aaaa-000000000004). Steps the on-call engineer checked off on the lens during the incident are ticked.",
@@ -80,27 +83,35 @@ describe("postMortemBlocks", () => {
   });
 
   it("lists each applied tweak in the timeline and the fix section", () => {
+    const merged = INCIDENT.stage.merged;
     const tweaked: IncidentIn<"resolved"> = {
       ...INCIDENT,
-      appliedTweaks: [
-        {
-          instruction: "Also log a warning to Sentry before returning 400",
-          via: "voice",
-          appliedAt: OPENED + 40_000,
+      stage: {
+        ...INCIDENT.stage,
+        merged: {
+          ...merged,
+          proposal: {
+            ...merged.proposal,
+            appliedTweaks: [
+              {
+                instruction: "Also log a warning to Sentry before returning 400",
+                via: "voice",
+                appliedAt: OPENED + 20_000,
+              },
+              { instruction: "Return 422 instead", via: "text", appliedAt: OPENED + 30_000 },
+            ],
+          },
         },
-        { instruction: "Return 422 instead", via: "text", appliedAt: OPENED + 70_000 },
-      ],
+      },
     };
-    const lines = postMortemBlocks(tweaked, { mttrMs: RESOLVED - OPENED, timeZone: "UTC" }).map(
-      line,
-    );
+    const lines = postMortemBlocks(tweaked, { ...DETAILS, timeZone: "UTC" }).map(line);
     expect(lines.slice(3, 7)).toEqual([
       "bulleted_list_item: 19:14:03 — Sentry alert on checkout-api opened INC-204 ([issue](https://sentry.io/organizations/acme/issues/6012345678/)).",
-      "bulleted_list_item: 19:14:43 — on-call engineer asked by voice from Even G2: “Also log a warning to Sentry before returning 400”; Claude updated PR #412.",
-      "bulleted_list_item: 19:15:13 — on-call engineer asked in text from Even G2: “Return 422 instead”; Claude updated PR #412.",
-      "bulleted_list_item: 19:15:45 — fix approved from Even G2 glasses; PR #412 merged.",
+      "bulleted_list_item: 19:14:23 — on-call engineer asked by voice from Even G2: “Also log a warning to Sentry before returning 400”; Claude updated PR #412.",
+      "bulleted_list_item: 19:14:33 — on-call engineer asked in text from Even G2: “Return 422 instead”; Claude updated PR #412.",
+      "bulleted_list_item: 19:14:45 — fix approved from Even G2 glasses; PR #412 merged.",
     ]);
-    expect(lines.slice(11, 14)).toEqual([
+    expect(lines.slice(12, 15)).toEqual([
       "paragraph: Guard empty cart -> return 400",
       "bulleted_list_item: Revised after the on-call engineer asked by voice from Even G2: “Also log a warning to Sentry before returning 400”.",
       "bulleted_list_item: Revised after the on-call engineer asked in text from Even G2: “Return 422 instead”.",
@@ -109,24 +120,25 @@ describe("postMortemBlocks", () => {
 
   it("adds the first-seen time to the summary and timeline when it precedes the alert", () => {
     const lines = postMortemBlocks(INCIDENT, {
-      mttrMs: RESOLVED - OPENED,
+      ...DETAILS,
       firstSeenAt: OPENED - 21_000,
       timeZone: "Asia/Kolkata",
     }).map(line);
-    expect(lines.slice(0, 7)).toEqual([
-      "callout: Resolved in 1 min 42 s from the alert, 2 min 3 s after Sentry first saw the error. checkout-api raised a P1 Sentry alert. Claude traced it to “Null cart.items in v2.14.3” and proposed a fix in [PR #412](https://github.com/acme/checkout-api/pull/412) (18/18 tests passing), which the on-call engineer approved from Even G2 glasses.",
+    expect(lines.slice(0, 8)).toEqual([
+      "callout: Resolved in 1 min 42 s from the alert, 2 min 3 s after Sentry first saw the error. checkout-api raised a P1 Sentry alert. Claude traced it to “Null cart.items in v2.14.3” and proposed a fix in [PR #412](https://github.com/acme/checkout-api/pull/412) (18/18 tests passing), which the on-call engineer approved from Even G2 glasses. No errors came back for 1 min after the merge.",
       "heading_2: Timeline",
       "paragraph: Times are GMT+5:30 on 29 Nov 2026.",
       "bulleted_list_item: 00:43:42 — Sentry first saw the error on checkout-api.",
       "bulleted_list_item: 00:44:03 — Sentry alert on checkout-api opened INC-204 ([issue](https://sentry.io/organizations/acme/issues/6012345678/)).",
-      "bulleted_list_item: 00:45:45 — fix approved from Even G2 glasses; PR #412 merged.",
+      "bulleted_list_item: 00:44:45 — fix approved from Even G2 glasses; PR #412 merged.",
+      "bulleted_list_item: 00:45:45 — no errors for 1 min after the merge; resolved.",
       "bulleted_list_item: Time to resolve: 1 min 42 s from the alert, 2 min 3 s from the first error",
     ]);
   });
 
   it("dates a timeline time that falls on another day than the opening", () => {
     const lines = postMortemBlocks(INCIDENT, {
-      mttrMs: RESOLVED - OPENED,
+      ...DETAILS,
       firstSeenAt: OPENED - 20 * 3_600_000,
       timeZone: "UTC",
     }).map(line);
@@ -137,27 +149,24 @@ describe("postMortemBlocks", () => {
 
   it("ignores a first-seen time that is not before the alert", () => {
     const lines = postMortemBlocks(INCIDENT, {
-      mttrMs: RESOLVED - OPENED,
+      ...DETAILS,
       firstSeenAt: OPENED + 1000,
       timeZone: "UTC",
     }).map(line);
-    expect(lines[5]).toBe("bulleted_list_item: Time to resolve: 1 min 42 s");
+    expect(lines[6]).toBe("bulleted_list_item: Time to resolve: 1 min 42 s");
   });
 
   it("names a fake runbook in bold and asks for a runbook when none matched", () => {
     const withFakeRunbook: IncidentIn<"resolved"> = {
       ...INCIDENT,
-      diagnosis: {
-        ...INCIDENT.diagnosis,
-        matchedRunbook: {
-          title: "Null Cart Guard",
-          notionPageId: "fake-runbook-4",
-          steps: ["Confirm the release"],
-          checkedSteps: [0],
-        },
+      runbook: {
+        title: "Null Cart Guard",
+        notionPageId: "fake-runbook-4",
+        steps: ["Confirm the release"],
+        checkedSteps: [0],
       },
     };
-    const lines = postMortemBlocks(withFakeRunbook, { mttrMs: 102_000 }).map(line);
+    const lines = postMortemBlocks(withFakeRunbook, DETAILS).map(line);
     expect(lines).toContain(
       "paragraph: Matched Null Cart Guard. Steps the on-call engineer checked off on the lens during the incident are ticked.",
     );
@@ -165,11 +174,8 @@ describe("postMortemBlocks", () => {
       "[ ] Add a Sentry alert rule on checkout-api for this error signature ([Sentry issue](https://sentry.io/organizations/acme/issues/6012345678/)).",
     );
 
-    const { matchedRunbook: _, ...withoutRunbook } = INCIDENT.diagnosis;
-    const noRunbook = postMortemBlocks(
-      { ...INCIDENT, diagnosis: withoutRunbook },
-      { mttrMs: 102_000 },
-    ).map(line);
+    const { runbook: _, ...withoutRunbook } = INCIDENT;
+    const noRunbook = postMortemBlocks(withoutRunbook, DETAILS).map(line);
     expect(noRunbook).toContain("paragraph: No runbook matched this failure.");
     expect(noRunbook.at(-1)).toBe("[ ] Write a runbook for this failure; none matched it.");
   });

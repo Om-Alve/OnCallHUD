@@ -1,4 +1,4 @@
-import type { Incident, IncidentIn } from "@oncall-hud/protocol";
+import type { IncidentIn } from "@oncall-hud/protocol/v2";
 import { describe, expect, it } from "vitest";
 import {
   DEFAULT_HANDLES,
@@ -6,72 +6,133 @@ import {
   failedText,
   type Handles,
   readyText,
+  regressedText,
   resolvedText,
   triageText,
+  watchingText,
 } from "./chat-text";
 import { loadConfig } from "./config";
-import { FAKE_DIAGNOSIS } from "./fakes";
-import type { Alert } from "./ports";
+import { FAKE_SUSPECT, fakeSha } from "./fakes";
+import { sampleFix, sampleMerged, sampleQueued, sampleReady, sampleResolved } from "./samples";
+import { loadFixtureAlert } from "./sentry";
 
-const alert: Alert = {
-  issueId: "6012345678",
-  service: "checkout-api",
-  title: "TypeError: Cannot read properties of undefined (reading 'price')",
-  culprit: "checkout(src/checkout.ts)",
-  issueUrl: "https://acme.sentry.io/issues/6012345678/",
-  level: "error",
+const alert = loadFixtureAlert();
+const queued = sampleQueued(alert, 0);
+const ready = sampleReady(alert, 0);
+const failed: IncidentIn<"failed"> = {
+  ...queued,
+  stage: { phase: "failed", reason: "No test reproduced", failedAt: 1 },
 };
-
-const incident: Incident = {
-  incidentId: "INC-204",
-  service: "checkout-api",
-  severity: "P1",
-  sentryIssueUrl: "https://acme.sentry.io/issues/6012345678/",
-  errorRateSeries: [],
-  openedAt: 0,
-  phase: "triaging",
-  steps: [],
+const merged = sampleMerged(1000);
+const watching: IncidentIn<"watching"> = {
+  ...queued,
+  stage: { phase: "watching", merged, watchUntil: 301_000, eventsSinceMerge: 0 },
 };
-
-const failed: IncidentIn<"failed"> = { ...incident, phase: "failed", reason: "No test reproduced" };
+const rollback = {
+  ...sampleMerged(2000, sampleFix({ summary: "Revert 4f6c2a1" })),
+  kind: "rollback" as const,
+};
+rollback.proposal.pullRequest = {
+  ...rollback.proposal.pullRequest,
+  number: 414,
+  url: "https://github.com/acme/checkout-api/pull/414",
+  headSha: fakeSha("rollback head"),
+};
 
 const SLACK_MENTION: Handles = { onCall: "<@U0ONCALL>", backup: "<@U0BACKUP>" };
+const ISSUE = "https://none-w04.sentry.io/issues/7867363950/";
+const PR = "https://github.com/acme/checkout-api/pull/412";
 
 describe("chat texts", () => {
-  it("names the Sentry issue on its own line in the triage post", () => {
-    expect(triageText(incident, alert)).toBe(
-      "🚨 P1 Detected — Claude agent triaging... INC-204 · checkout-api: TypeError: Cannot read properties of undefined (reading 'price')\nhttps://acme.sentry.io/issues/6012345678/",
+  it("names the Sentry issue on its own line in the triage post, and says when it waits", () => {
+    expect(triageText(queued, alert, false)).toBe(
+      `🚨 P1 Detected — Claude agent triaging... INC-204 · checkout-api: ${alert.title}\n${ISSUE}`,
+    );
+    expect(triageText(queued, alert, true)).toBe(
+      `🚨 P1 Detected — waiting for a free Claude agent INC-204 · checkout-api: ${alert.title}\n${ISSUE}`,
     );
   });
 
-  it("uses the default handles", () => {
-    expect(DEFAULT_HANDLES).toEqual({ onCall: "@om", backup: "@maya" });
-    expect(readyText(incident, FAKE_DIAGNOSIS, DEFAULT_HANDLES)).toBe(
-      "🚨 P1 checkout-api: Claude root-caused + PR #412 ready (18/18 tests ✓) -> Open OnCall HUD\nOn call: @om\nhttps://github.com/acme/checkout-api/pull/412",
+  it("names both proposals in the ready ping when the revert comes beside the fix", () => {
+    expect(readyText(ready, DEFAULT_HANDLES)).toBe(
+      `🚨 P1 checkout-api: Claude root-caused INC-204 + fix PR #412 (18/18 tests ✓) ready -> Open OnCall HUD\nOn call: @om\n${PR}`,
     );
-    expect(resolvedText(FAKE_DIAGNOSIS, DEFAULT_HANDLES)).toBe(
-      "✅ @om approved Claude fix (PR #412) via Even G2 — deploying.\nhttps://github.com/acme/checkout-api/pull/412",
+    const both: IncidentIn<"ready"> = {
+      ...ready,
+      stage: { ...ready.stage, revert: { status: "preparing", commit: FAKE_SUSPECT } },
+    };
+    expect(readyText(both, SLACK_MENTION)).toBe(
+      `🚨 P1 checkout-api: Claude root-caused INC-204 + fix PR #412 (18/18 tests ✓) and revert of 3f2a1c9 (preparing) ready -> Open OnCall HUD\nOn call: <@U0ONCALL>\n${PR}`,
     );
-    expect(escalatedText(FAKE_DIAGNOSIS, DEFAULT_HANDLES)).toBe(
-      "❌ @om rejected AI fix (PR #412) — paging @maya for manual triage.\nhttps://github.com/acme/checkout-api/pull/412",
+  });
+
+  it("says a run without a count passed with its command", () => {
+    const uncounted: IncidentIn<"ready"> = {
+      ...ready,
+      stage: {
+        ...ready.stage,
+        fix: {
+          status: "tested",
+          proposal: sampleFix({ tests: { kind: "uncounted", command: "make check" } }),
+        },
+      },
+    };
+    expect(readyText(uncounted, DEFAULT_HANDLES)).toContain("fix PR #412 (make check passed ✓)");
+  });
+
+  it("follows the merge through the watch to its end", () => {
+    expect(watchingText(watching, 300_000, DEFAULT_HANDLES)).toBe(
+      `✅ @om approved the fix for INC-204 (PR #412) via Even G2 — merged, watching errors for 5 min.\n${PR}`,
+    );
+    expect(
+      resolvedText(
+        sampleResolved(alert, { openedAt: 0, mergedAt: 1000, resolvedAt: 301_000 }),
+        300_000,
+        SLACK_MENTION,
+      ),
+    ).toBe(
+      `✅ INC-204 resolved: no errors for 5 min after <@U0ONCALL> merged the fix (PR #412) via Even G2.\n${PR}`,
+    );
+    const regressed: IncidentIn<"regressed"> = {
+      ...queued,
+      stage: { phase: "regressed", merged, rollback: { status: "preparing" }, eventsSinceMerge: 4 },
+    };
+    expect(regressedText(regressed, DEFAULT_HANDLES)).toBe(
+      `⚠️ @om errors continued on checkout-api after PR #412 merged for INC-204 (4 since the merge) — preparing a rollback; keep or roll back on OnCall HUD.\n${PR}`,
+    );
+  });
+
+  it("pages the backup on every escalation and on a failure", () => {
+    const escalated = (stage: IncidentIn<"escalated">["stage"]): IncidentIn<"escalated"> => ({
+      ...queued,
+      stage,
+    });
+    expect(
+      escalatedText(
+        escalated({ phase: "escalated", reason: "rejected", escalatedAt: 1 }),
+        SLACK_MENTION,
+      ),
+    ).toBe(
+      "❌ <@U0ONCALL> rejected the AI proposals for INC-204 — paging <@U0BACKUP> for manual triage.",
+    );
+    expect(
+      escalatedText(
+        escalated({ phase: "escalated", reason: "kept_after_regression", escalatedAt: 1, merged }),
+        DEFAULT_HANDLES,
+      ),
+    ).toBe(
+      `❌ @om kept PR #412 for INC-204 although errors continued — paging @maya for manual triage.\n${PR}`,
+    );
+    expect(
+      escalatedText(
+        escalated({ phase: "escalated", reason: "rolled_back", escalatedAt: 1, merged, rollback }),
+        DEFAULT_HANDLES,
+      ),
+    ).toBe(
+      "↩️ @om rolled back INC-204 via PR #414; the original error is back — paging @maya for manual triage.\nhttps://github.com/acme/checkout-api/pull/414",
     );
     expect(failedText(failed, DEFAULT_HANDLES)).toBe(
-      "❌ Claude agent could not produce a fix for INC-204 (No test reproduced) — paging @maya for manual triage.\nhttps://acme.sentry.io/issues/6012345678/",
-    );
-  });
-
-  it("passes a Slack mention through unescaped", () => {
-    expect(readyText(incident, FAKE_DIAGNOSIS, SLACK_MENTION)).toBe(
-      "🚨 P1 checkout-api: Claude root-caused + PR #412 ready (18/18 tests ✓) -> Open OnCall HUD\nOn call: <@U0ONCALL>\nhttps://github.com/acme/checkout-api/pull/412",
-    );
-    expect(resolvedText(FAKE_DIAGNOSIS, SLACK_MENTION)).toBe(
-      "✅ <@U0ONCALL> approved Claude fix (PR #412) via Even G2 — deploying.\nhttps://github.com/acme/checkout-api/pull/412",
-    );
-    expect(escalatedText(FAKE_DIAGNOSIS, SLACK_MENTION)).toBe(
-      "❌ <@U0ONCALL> rejected AI fix (PR #412) — paging <@U0BACKUP> for manual triage.\nhttps://github.com/acme/checkout-api/pull/412",
-    );
-    expect(failedText(failed, SLACK_MENTION)).toBe(
-      "❌ Claude agent could not produce a fix for INC-204 (No test reproduced) — paging <@U0BACKUP> for manual triage.\nhttps://acme.sentry.io/issues/6012345678/",
+      `❌ Claude agent could not produce a fix for INC-204 (No test reproduced) — paging @maya for manual triage.\n${ISSUE}`,
     );
   });
 
@@ -79,10 +140,8 @@ describe("chat texts", () => {
     expect(
       loadConfig({ SENTRY_WEBHOOK_SECRET: "x", HUD_TOKEN: "0123456789abcdef0123456789abcdef" })
         .handles,
-    ).toEqual({
-      onCall: "@om",
-      backup: "@maya",
-    });
+    ).toEqual(DEFAULT_HANDLES);
+    expect(DEFAULT_HANDLES).toEqual({ onCall: "@om", backup: "@maya" });
     expect(
       loadConfig({
         SENTRY_WEBHOOK_SECRET: "x",
