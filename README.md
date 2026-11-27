@@ -55,6 +55,7 @@ The live numbers come from runs against real Sentry, Claude, GitHub, Slack, Noti
 
 - **Final series**: `pnpm sim:live` run from `main` on 2026-11-26, three accept runs and one `--reject` run, driven on the simulator lens. The voice audio in these runs was speech synthesized on the Mac with `say`, not a person at a microphone. Read from the console; not in this repository.
 - **run1.log**: one run on 2026-11-25 whose log is kept outside version control (`artifacts/live/run1.log`, git-ignored).
+- **Poll series**: six runs of `pnpm demo:up` and the crash trigger on 2026-11-27, three with `SENTRY_POLL` on and three with it off, `pnpm demo:reset` and a fresh stack before each. The clock starts when the trigger request is sent and stops when `/api/incidents/active` first shows the incident. Each run posted to Slack and opened a Draft PR.
 - **Earlier console runs**: live runs on 2026-11-25 and 2026-11-26 before the final series, read from the console and not kept.
 
 | What | Measured | Runs |
@@ -63,6 +64,8 @@ The live numbers come from runs against real Sentry, Claude, GitHub, Slack, Noti
 | Crash to resolved on the lens, accept runs, each with a voice tweak | 52.9, 52.9 and 58.0 s; each PR merged with two commits, the fix and the tweak | Final series |
 | Crash to cockpit, then to escalated, reject run | 27.5 s, then 30.1 s (PR #43, closed) | Final series |
 | Time to resolve from the alert, as Notion recorded it | 38, 37 and 38 s | Final series |
+| Crash to incident opened, polling on (the poller opened each one) | 7.7, 7.6 and 6.4 s; the webhook arrived at 20.5, 22.2 and 16.8 s and was ignored as a duplicate | Poll series |
+| Crash to incident opened, polling off (the webhook) | 16.7, 25.6 and 22.9 s | Poll series |
 | Crash to Sentry alert at the webhook | 24.2 s | run1.log |
 | Alert to Draft PR on the lens (agent run) | 11.7 s | run1.log |
 | Crash to cockpit card | 35.9 s | run1.log |
@@ -77,9 +80,9 @@ The live numbers come from runs against real Sentry, Claude, GitHub, Slack, Noti
 | Deepgram transcription of one spoken sentence | about 1.5 s | `stt:smoke` |
 | Accept hold, press to `ACCEPT_FIX` at the hub | 2005 to 2009 ms | Simulator, `sim:restore` (`docs/even-hub-notes.md`) |
 
-The spec hoped for about 15 s from crash to cockpit; most of the gap is Sentry's alert. Polling Sentry's issue list once a second saw the crash 4.4 to 4.9 s after it happened in three samples, 8.5 to 16.4 s before the alert webhook arrived; the project does not poll today.
+The spec hoped for about 15 s from crash to cockpit; most of the gap is Sentry's alert. The server now polls Sentry's issue list once a second, which opens the incident 6.4 to 7.7 s after the crash instead of 16.7 to 25.6 s; crash to cockpit on the lens has not been measured again with polling on. Sentry's rate limit, read from the `X-Sentry-Rate-Limit-*` headers of real calls on 2026-11-27, is per endpoint in a window of 1 second (the reset header moves on each second): 20 requests on the organization issue list the poller uses, 15 on an issue's latest event, 5 on the project issue list, with at most 25 concurrent; one list call takes about 0.5 s. One poll a second uses a twentieth of the list's limit, and the poller backs off, doubling up to 30 s, on 429 and on any other failure.
 
-Not yet measured: Sentry's API rate limit for one request a second, any of these on G2 hardware, Bluetooth latency between phone and glasses, and how long the phone keeps the plugin alive while locked.
+Not yet measured: any of these on G2 hardware, Bluetooth latency between phone and glasses, and how long the phone keeps the plugin alive while locked.
 
 ## How it differs from spec.md
 
