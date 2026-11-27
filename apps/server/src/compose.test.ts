@@ -4,14 +4,16 @@ import { loadConfig } from "./config";
 import { DeepgramTranscriber } from "./deepgram";
 import {
   FakeChatChannel,
-  FakeFixer,
   FakeIncidentLog,
   FakeMetrics,
   FakeRunbooks,
   FakeSourceControl,
   FakeTranscriber,
+  FakeWorkshop,
   tweakedFixLine,
 } from "./fakes";
+import { ClaudeWorkshop } from "./fixer/claude-workshop";
+import { GitHubSourceControl } from "./github";
 import { SentryMetrics } from "./sentry-api";
 import { FakeAlertSource, SentryIssuePoller } from "./sentry-poller";
 
@@ -22,7 +24,7 @@ describe("buildPorts", () => {
       loadConfig({ SENTRY_WEBHOOK_SECRET: "x", HUD_TOKEN: "0123456789abcdef0123456789abcdef" }),
       (message) => logged.push(message),
     );
-    expect(ports.fixer).toBeInstanceOf(FakeFixer);
+    expect(ports.workshop).toBeInstanceOf(FakeWorkshop);
     expect(ports.sourceControl).toBeInstanceOf(FakeSourceControl);
     expect(ports.chat).toHaveLength(1);
     expect(ports.chat[0]).toBeInstanceOf(FakeChatChannel);
@@ -30,7 +32,7 @@ describe("buildPorts", () => {
     expect(ports.runbooks).toBeInstanceOf(FakeRunbooks);
     expect(ports.metrics).toBeInstanceOf(FakeMetrics);
     expect(logged).toEqual([
-      "adapters: fixer=fake sourceControl=fake chat=fake incidentLog=fake runbooks=fake metrics=fake alertSource=fake transcriber=fake",
+      "adapters: workshop=fake sourceControl=fake chat=fake incidentLog=fake runbooks=fake metrics=fake alertSource=fake transcriber=fake",
     ]);
   });
 });
@@ -211,7 +213,61 @@ describe("the voice group", () => {
   });
 });
 
-describe("FakeFixer tweaks", () => {
+describe("the workshop", () => {
+  const github = { GITHUB_REPO: "acme/demo", GITHUB_TOKEN: "t" };
+  const anthropic = { ANTHROPIC_API_KEY: "k", ANTHROPIC_MODEL: "claude-opus-5-5" };
+  const base = { SENTRY_WEBHOOK_SECRET: "x", HUD_TOKEN: "0123456789abcdef0123456789abcdef" };
+
+  it("is Claude's when the anthropic and github groups are set", () => {
+    const logged: string[] = [];
+    const ports = buildPorts(loadConfig({ ...base, ...github, ...anthropic }), (message) =>
+      logged.push(message),
+    );
+    expect(ports.workshop).toBeInstanceOf(ClaudeWorkshop);
+    expect(ports.sourceControl).toBeInstanceOf(GitHubSourceControl);
+    expect(logged[0]).toContain("workshop=claude sourceControl=github");
+  });
+
+  it("stays fake without GitHub, since the agent needs somewhere to open the PR", () => {
+    const ports = buildPorts(loadConfig({ ...base, ...anthropic }), () => {});
+    expect(ports.workshop).toBeInstanceOf(FakeWorkshop);
+  });
+
+  it("refuses to start with half the anthropic group, naming the missing variable", () => {
+    expect(() => loadConfig({ ...base, ANTHROPIC_MODEL: "claude-opus-5-5" })).toThrow(
+      "ANTHROPIC_API_KEY is required when ANTHROPIC_MODEL is set.",
+    );
+  });
+});
+
+describe("the board's limits", () => {
+  const base = { SENTRY_WEBHOOK_SECRET: "x", HUD_TOKEN: "0123456789abcdef0123456789abcdef" };
+
+  it("defaults to two agents and a five-minute watch whose first minute does not count", () => {
+    expect(loadConfig(base)).toMatchObject({
+      maxAgents: 2,
+      watch: { ms: 300_000, graceMs: 60_000 },
+    });
+    expect(
+      loadConfig({ ...base, MAX_AGENTS: "3", WATCH_MS: "120000", WATCH_GRACE_MS: "0" }),
+    ).toMatchObject({ maxAgents: 3, watch: { ms: 120_000, graceMs: 0 } });
+  });
+
+  it.each([
+    [{ MAX_AGENTS: "0" }, "MAX_AGENTS must be at least 1."],
+    [{ MAX_AGENTS: "1.5" }, "MAX_AGENTS must be a whole number."],
+    [{ WATCH_MS: "0" }, "WATCH_MS must be more than 0."],
+    [{ WATCH_GRACE_MS: "-1" }, "WATCH_GRACE_MS must not be negative."],
+    [
+      { WATCH_MS: "60000", WATCH_GRACE_MS: "60000" },
+      "WATCH_GRACE_MS (60000) must be less than WATCH_MS (60000).",
+    ],
+  ])("refuses %o", (env, message) => {
+    expect(() => loadConfig({ ...base, ...env })).toThrow(message);
+  });
+});
+
+describe("FakeWorkshop revisions", () => {
   it("derive the fix line from the instruction within 42 characters", () => {
     expect(tweakedFixLine("Also log a warning before returning 400.")).toBe(
       "Log a warning before returning 400",

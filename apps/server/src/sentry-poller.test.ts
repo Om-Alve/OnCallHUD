@@ -1,9 +1,9 @@
 import { readFileSync } from "node:fs";
+import type { AlertFacts } from "@oncall-hud/protocol/v2";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { loadConfig } from "./config";
 import { createFakePorts } from "./fakes";
 import type { HttpFetch } from "./github";
-import type { Alert } from "./ports";
 import { FIXTURE_PATH, loadFixtureAlert, signSentryBody } from "./sentry";
 import { SentryApi } from "./sentry-api";
 import { alertFromIssue, FakeAlertSource, SentryIssuePoller } from "./sentry-poller";
@@ -81,7 +81,7 @@ function fakeSentry() {
 }
 
 function startPoller(api: SentryApi, intervalMs = 1000) {
-  const opened: Alert[] = [];
+  const opened: AlertFacts[] = [];
   const logged: string[] = [];
   const poller = new SentryIssuePoller({ api, intervalMs, log: (message) => logged.push(message) });
   const stop = poller.start((alert) => opened.push(alert));
@@ -98,6 +98,8 @@ describe("alertFromIssue", () => {
       culprit: "POST /checkout",
       issueUrl: "https://none-w04.sentry.io/issues/7867467117/",
       level: "error",
+      environment: "production",
+      release: "checkout-api@2.14.3",
       firstSeenAt: Date.parse("2026-11-26T07:12:54.122Z"),
       stack: expect.any(Array),
     });
@@ -318,7 +320,7 @@ describe("the poller and the webhook together", () => {
     running = undefined;
   });
 
-  it("open one incident for one issue, whichever comes first", async () => {
+  it("go through one intake, so the webhook for the issue the poller opened only counts it", async () => {
     const config = loadConfig({
       SENTRY_WEBHOOK_SECRET: "test-secret",
       HUD_TOKEN: "0123456789abcdef0123456789abcdef",
@@ -340,10 +342,10 @@ describe("the poller and the webhook together", () => {
     const webhookIssueId = loadFixtureAlert().issueId;
     const { state, api } = fakeSentry();
     const poller = new SentryIssuePoller({ api, intervalMs: 5, log: () => {} });
-    const stop = poller.start((alert) => service.openFromAlert(alert));
+    const stop = poller.start((alert) => service.receiveAlert(alert));
     await vi.waitFor(() => expect(state.listCalls).toBeGreaterThan(0));
     state.unresolved = [issue(webhookIssueId, "regressed")];
-    await vi.waitFor(() => expect(service.snapshot()).toMatchObject({ type: "INCIDENT_UPDATE" }));
+    await vi.waitFor(() => expect(service.board().incidents).toHaveLength(1));
 
     const body = readFileSync(FIXTURE_PATH, "utf8");
     const response = await fetch(`${running.url}/webhooks/sentry`, {
@@ -355,19 +357,21 @@ describe("the poller and the webhook together", () => {
       },
       body,
     });
-    expect(await response.json()).toEqual({ duplicate: true });
+    expect(await response.json()).toEqual({ incidentId: "INC-204", outcome: "seen" });
     const calls = state.listCalls;
     await vi.waitFor(() => expect(state.listCalls).toBeGreaterThan(calls + 2));
     stop();
     expect(state.eventCalls).toEqual([webhookIssueId]);
-    expect(service.snapshot()).toMatchObject({ incident: { incidentId: "INC-204" } });
+    expect(service.board().incidents).toMatchObject([
+      { incidentId: "INC-204", issues: [{ issueId: webhookIssueId, events: 2 }] },
+    ]);
   });
 });
 
 describe("FakeAlertSource", () => {
   it("hands an emitted alert to the opener while started", () => {
     const source = new FakeAlertSource();
-    const opened: Alert[] = [];
+    const opened: AlertFacts[] = [];
     const stop = source.start((alert) => opened.push(alert));
     const alert = loadFixtureAlert();
     source.emit(alert);

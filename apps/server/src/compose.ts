@@ -127,6 +127,7 @@ export function buildPorts(config: Config, log: Logger): BuiltPorts {
   // The fake workshop and the fake source control share one fake main branch.
   const repository = new FakeRepository(config.repository);
   const chosen = {
+    workshop: workshop(config, log, github, repository),
     sourceControl: sourceControl(config, github, repository),
     chat: chat(config, log),
     incidentLog: incidentLog(config, log),
@@ -134,7 +135,6 @@ export function buildPorts(config: Config, log: Logger): BuiltPorts {
     metrics: metrics(config, log, sentry),
     alertSource: alertSource(config, log, sentry),
     transcriber: transcriber(config, log),
-    workshop: workshop(config, log, github, repository),
   };
   const summary = Object.entries(chosen)
     .map(([name, { adapter }]) => `${name}=${adapter}`)
