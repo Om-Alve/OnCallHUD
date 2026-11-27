@@ -1,26 +1,26 @@
+import type { AlertFacts, StackFrame } from "@oncall-hud/protocol/v2";
 import { z } from "zod";
 import type { Logger } from "./incident-service";
-import type { Alert, StackFrame } from "./ports";
 import type { SentryApi } from "./sentry-api";
 
-/** Opens incidents by itself, beside the Sentry webhook. */
+/** Hands alerts to the incident service by itself, beside the Sentry webhook. */
 export interface AlertSource {
-  /** Starts handing alerts to `open`; returns a function that stops it. */
-  start(open: (alert: Alert) => unknown): () => void;
+  /** Starts handing alerts to `open`, the same intake the webhook uses; returns a stop function. */
+  start(open: (alert: AlertFacts) => unknown): () => void;
 }
 
 /** Hands over only the alerts a test emits. */
 export class FakeAlertSource implements AlertSource {
-  private open?: (alert: Alert) => unknown;
+  private open?: (alert: AlertFacts) => unknown;
 
-  start(open: (alert: Alert) => unknown): () => void {
+  start(open: (alert: AlertFacts) => unknown): () => void {
     this.open = open;
     return () => {
       this.open = undefined;
     };
   }
 
-  emit(alert: Alert): unknown {
+  emit(alert: AlertFacts): unknown {
     return this.open?.(alert);
   }
 }
@@ -62,7 +62,16 @@ const EventSchema = z.object({
   culprit: z.string().nullish(),
   dateCreated: z.iso.datetime({ offset: true }).nullish().catch(undefined),
   entries: z.array(z.object({ type: z.string(), data: z.unknown() })),
+  // The webhook's event.environment and event.release; the API has them only as tags.
+  tags: z
+    .array(z.object({ key: z.string(), value: z.string().nullish() }))
+    .nullish()
+    .catch(undefined),
 });
+
+function tag(event: z.infer<typeof EventSchema>, key: string): string | undefined {
+  return event.tags?.find((entry) => entry.key === key)?.value || undefined;
+}
 
 // The API names frames in camelCase where the webhook uses snake_case; the result is the same.
 function toStack(entries: z.infer<typeof EventSchema>["entries"]): StackFrame[] {
@@ -87,9 +96,11 @@ function toStack(entries: z.infer<typeof EventSchema>["entries"]): StackFrame[] 
 }
 
 /** The Alert the webhook would have produced for this issue and its latest event. */
-export function alertFromIssue(issue: Issue, latestEvent: unknown): Alert {
+export function alertFromIssue(issue: Issue, latestEvent: unknown): AlertFacts {
   const event = EventSchema.parse(latestEvent);
   const stack = toStack(event.entries);
+  const environment = tag(event, "environment");
+  const release = tag(event, "release");
   // A new issue began with its first event; a regression with an event the list does not name,
   // and the latest one is at most a poll interval and Sentry's ingestion later.
   const firstSeenAt =
@@ -105,6 +116,8 @@ export function alertFromIssue(issue: Issue, latestEvent: unknown): Alert {
     culprit: event.culprit ?? "",
     issueUrl: issue.permalink,
     level: issue.level,
+    ...(environment === undefined ? {} : { environment }),
+    ...(release === undefined ? {} : { release }),
     ...(firstSeenAt === undefined ? {} : { firstSeenAt }),
     ...(stack.length > 0 ? { stack } : {}),
   };
@@ -118,8 +131,8 @@ export interface SentryIssuePollerOptions {
 }
 
 /**
- * Lists the project's unresolved issues every interval and opens an incident for each issue that
- * became new or regressed since the last poll.
+ * Lists the project's unresolved issues every interval and hands each issue that became new or
+ * regressed since the last poll to the incident service's intake, as the webhook does.
  *
  * The first poll after start opens only issues first seen after the start: an issue already
  * unresolved before it may have had its incident in the previous process, and the webhook
@@ -136,7 +149,7 @@ export class SentryIssuePoller implements AlertSource {
     this.now = options.now ?? Date.now;
   }
 
-  start(open: (alert: Alert) => unknown): () => void {
+  start(open: (alert: AlertFacts) => unknown): () => void {
     const startedAt = this.now();
     let stopped = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -173,7 +186,7 @@ export class SentryIssuePoller implements AlertSource {
   }
 
   /** One poll; never throws. Returns the delay before the next one. */
-  private async poll(open: (alert: Alert) => unknown, startedAt: number): Promise<number> {
+  private async poll(open: (alert: AlertFacts) => unknown, startedAt: number): Promise<number> {
     let issues: Issue[];
     try {
       issues = z.array(IssueSchema).parse(await this.options.api.get(this.listPath()));
@@ -189,7 +202,7 @@ export class SentryIssuePoller implements AlertSource {
       next.add(issue.id);
       if (known.has(issue.id) || !FRESH.has(issue.substatus ?? "")) continue;
       if (baseline && Date.parse(issue.firstSeen) < startedAt) continue;
-      let alert: Alert;
+      let alert: AlertFacts;
       try {
         alert = alertFromIssue(issue, await this.latestEvent(issue.id));
       } catch (error) {

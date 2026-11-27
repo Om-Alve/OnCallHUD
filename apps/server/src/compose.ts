@@ -5,20 +5,20 @@ import type { Config } from "./config";
 import { DeepgramTranscriber } from "./deepgram";
 import {
   FakeChatChannel,
-  FakeFixer,
   FakeIncidentLog,
   FakeMetrics,
+  FakeRepository,
   FakeRunbooks,
   FakeSourceControl,
   FakeTranscriber,
+  FakeWorkshop,
 } from "./fakes";
-import { createClaudeFixer } from "./fixer";
+import { createWorkshop } from "./fixer";
 import { GitHubSourceControl } from "./github";
 import type { Logger } from "./incident-service";
 import { notionAdapters } from "./notion";
 import type {
   ChatChannel,
-  Fixer,
   IncidentLog,
   Metrics,
   Ports,
@@ -29,6 +29,7 @@ import type {
 import { SentryApi, SentryMetrics } from "./sentry-api";
 import { type AlertSource, FakeAlertSource, SentryIssuePoller } from "./sentry-poller";
 import { SlackChannel } from "./slack";
+import type { Workshop } from "./workshop";
 
 interface Chosen<T> {
   adapter: string;
@@ -44,19 +45,32 @@ export interface BuiltPorts extends Ports {
   ready(): Promise<void>;
 }
 
-function fixer(config: Config, log: Logger, runbooks: Runbooks): Chosen<Fixer> {
-  if (!config.anthropic || !config.github) {
-    return { adapter: "fake", port: new FakeFixer({ stepMs: config.fakeAgentStepMs }) };
+function workshop(
+  config: Config,
+  log: Logger,
+  github: GitHubSourceControl | undefined,
+  repository: FakeRepository,
+): Chosen<Workshop> {
+  if (!config.anthropic || !config.github || !github) {
+    return {
+      adapter: "fake",
+      port: new FakeWorkshop({ repository, stepMs: config.fakeAgentStepMs }),
+    };
   }
   return {
     adapter: "claude",
-    port: createClaudeFixer(config.anthropic, config.github, runbooks, log),
+    port: createWorkshop({ anthropic: config.anthropic, github: config.github }, { github, log }),
   };
 }
 
-function sourceControl(config: Config, _log: Logger): Chosen<SourceControl> {
-  if (!config.github) return { adapter: "fake", port: new FakeSourceControl() };
-  const github = new GitHubSourceControl(config.github);
+function sourceControl(
+  config: Config,
+  github: GitHubSourceControl | undefined,
+  repository: FakeRepository,
+): Chosen<SourceControl> {
+  if (!config.github || !github) {
+    return { adapter: "fake", port: new FakeSourceControl(repository) };
+  }
   if ("token" in config.github.auth) return { adapter: "github", port: github };
   // Minting the first installation token proves the app id, key and installation before start.
   return { adapter: "github-app", port: github, ready: async () => void (await github.token()) };
@@ -83,7 +97,7 @@ function runbooks(config: Config, log: Logger): Chosen<Runbooks> {
   return { adapter: "notion", port: notionAdapters(config.notion, log).runbooks };
 }
 
-function metrics(config: Config, _log: Logger, sentry?: SentryApi): Chosen<Metrics> {
+function metrics(_config: Config, _log: Logger, sentry?: SentryApi): Chosen<Metrics> {
   if (!sentry) return { adapter: "fake", port: new FakeMetrics() };
   return { adapter: "sentry", port: new SentryMetrics(sentry) };
 }
@@ -108,15 +122,19 @@ export function buildPorts(config: Config, log: Logger): BuiltPorts {
   const chosenRunbooks = runbooks(config, log);
   // One client, because each token it mints for the installation revokes the one before.
   const sentry = config.sentry && new SentryApi(config.sentry);
+  // One GitHub client for merges and the workshop's pushes, so they share installation tokens.
+  const github = config.github && new GitHubSourceControl(config.github);
+  // The fake workshop and the fake source control share one fake main branch.
+  const repository = new FakeRepository(config.repository);
   const chosen = {
-    fixer: fixer(config, log, chosenRunbooks.port),
-    sourceControl: sourceControl(config, log),
+    sourceControl: sourceControl(config, github, repository),
     chat: chat(config, log),
     incidentLog: incidentLog(config, log),
     runbooks: chosenRunbooks,
     metrics: metrics(config, log, sentry),
     alertSource: alertSource(config, log, sentry),
     transcriber: transcriber(config, log),
+    workshop: workshop(config, log, github, repository),
   };
   const summary = Object.entries(chosen)
     .map(([name, { adapter }]) => `${name}=${adapter}`)
@@ -127,7 +145,7 @@ export function buildPorts(config: Config, log: Logger): BuiltPorts {
     ready: async () => {
       await Promise.all(checks.map((check) => check()));
     },
-    fixer: chosen.fixer.port,
+    workshop: chosen.workshop.port,
     sourceControl: chosen.sourceControl.port,
     chat: chosen.chat.port,
     incidentLog: chosen.incidentLog.port,

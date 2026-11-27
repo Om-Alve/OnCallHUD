@@ -29,7 +29,7 @@ const server = await startServer(config, {
   log,
 });
 console.log(`OnCall HUD server listening on ${server.url}`);
-const stopAlertSource = ports.alertSource.start((alert) => server.service.openFromAlert(alert));
+const stopAlertSource = ports.alertSource.start((alert) => server.service.receiveAlert(alert));
 
 let stopping = false;
 async function shutdown(signal: NodeJS.Signals): Promise<void> {
@@ -38,7 +38,9 @@ async function shutdown(signal: NodeJS.Signals): Promise<void> {
   log(`${signal}: stopping`);
   stopAlertSource();
   await server.close();
-  await ports.fixer.releaseAll().catch((error) => log("Removing fixer workspaces failed", error));
+  await ports.workshop
+    .releaseAll()
+    .catch((error) => log("Removing workshop checkouts failed", error));
   process.exit(0);
 }
 for (const signal of ["SIGINT", "SIGTERM"] as const) {

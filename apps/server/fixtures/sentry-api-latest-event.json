@@ -126,5 +126,19 @@
         "url": "http://localhost:8781/checkout"
       }
     }
+  ],
+  "tags": [
+    {
+      "key": "environment",
+      "value": "production"
+    },
+    {
+      "key": "level",
+      "value": "error"
+    },
+    {
+      "key": "release",
+      "value": "checkout-api@2.14.3"
+    }
   ]
 }

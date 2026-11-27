@@ -2,7 +2,7 @@ import { generateKeyPairSync, verify } from "node:crypto";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { PullRequest } from "@oncall-hud/protocol";
+import type { PullRequest } from "@oncall-hud/protocol/v2";
 import { describe, expect, it } from "vitest";
 import { buildPorts } from "./compose";
 import { loadConfig } from "./config";
@@ -13,8 +13,6 @@ const PR: PullRequest = {
   number: 7,
   url: "https://github.com/acme/demo/pull/7",
   branch: "oncall/fix-1-abc",
-  testsPassed: 17,
-  testsTotal: 17,
   status: "DRAFT",
   headSha: "4f6c2a1e9b0d3c5a7e8f9a0b1c2d3e4f5a6b7c8d",
 };
@@ -72,9 +70,15 @@ describe("GitHubSourceControl.mergePullRequest", () => {
     const { client, calls, bodies } = github({
       [GET_PR]: { status: 200, body: pull() },
       "POST /graphql": { status: 200, body: { data: {} } },
-      "PUT /repos/acme/demo/pulls/7/merge": { status: 200, body: { merged: true } },
+      "PUT /repos/acme/demo/pulls/7/merge": {
+        status: 200,
+        body: { sha: "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e", merged: true },
+      },
     });
-    expect(await client.mergePullRequest(PR)).toBe("MERGED");
+    expect(await client.mergePullRequest(PR)).toEqual({
+      status: "MERGED",
+      mergeSha: "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e",
+    });
     expect(calls).toEqual([GET_PR, "POST /graphql", "PUT /repos/acme/demo/pulls/7/merge"]);
     expect(bodies[1]).toMatchObject({ variables: { id: "PR_node7" } });
     expect(bodies[2]).toEqual({
@@ -111,12 +115,25 @@ describe("GitHubSourceControl.mergePullRequest", () => {
     expect(calls).toEqual([GET_PR, "POST /graphql", "PUT /repos/acme/demo/pulls/7/merge"]);
   });
 
-  it("changes nothing on a PR that is already merged", async () => {
-    const { client, calls } = github({
-      [GET_PR]: { status: 200, body: pull({ state: "closed", merged: true, draft: false }) },
+  it("changes nothing on a PR that is already merged and answers with its merge commit", async () => {
+    const merged = pull({
+      state: "closed",
+      merged: true,
+      draft: false,
+      merge_commit_sha: "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e",
     });
-    expect(await client.mergePullRequest(PR)).toBe("MERGED");
-    expect(calls).toEqual([GET_PR]);
+    const { client, calls } = github({ [GET_PR]: { status: 200, body: merged } });
+    expect(await client.mergePullRequest(PR)).toEqual({
+      status: "MERGED",
+      mergeSha: "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e",
+    });
+    expect(await client.mergedSha(PR)).toBe("5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e");
+    expect(calls).toEqual([GET_PR, GET_PR]);
+  });
+
+  it("says an open PR is not merged yet", async () => {
+    const { client } = github({ [GET_PR]: { status: 200, body: pull() } });
+    expect(await client.mergedSha(PR)).toBeUndefined();
   });
 
   it("does not mark a moved PR ready when ACCEPT_MODE is ready", async () => {
@@ -137,7 +154,7 @@ describe("GitHubSourceControl.mergePullRequest", () => {
       },
       "ready",
     );
-    expect(await client.mergePullRequest(PR)).toBe("APPROVED");
+    expect(await client.mergePullRequest(PR)).toEqual({ status: "APPROVED" });
     expect(calls).toEqual([GET_PR, "POST /graphql"]);
   });
 
@@ -174,6 +191,19 @@ describe("GitHubSourceControl.mergePullRequest", () => {
     await expect(client.mergePullRequest(PR)).rejects.toThrow(
       "GitHub rejected the token (401) trying to read PR #7; check GITHUB_TOKEN",
     );
+  });
+});
+
+describe("GitHubSourceControl.mainHead", () => {
+  it("reads the commit main points at", async () => {
+    const { client, calls } = github({
+      "GET /repos/acme/demo/branches/main": {
+        status: 200,
+        body: { name: "main", commit: { sha: "2222222222222222222222222222222222222222" } },
+      },
+    });
+    expect(await client.mainHead()).toBe("2222222222222222222222222222222222222222");
+    expect(calls).toEqual(["GET /repos/acme/demo/branches/main"]);
   });
 });
 
@@ -341,7 +371,7 @@ describe("GitHubSourceControl with a GitHub App", () => {
     const { client, calls, bodies, bearers } = app({
       [GET_PR]: { status: 200, body: pull({ merged: true }) },
     });
-    expect(await client.mergePullRequest(PR)).toBe("MERGED");
+    expect(await client.mergePullRequest(PR)).toEqual({ status: "MERGED" });
     expect(calls).toEqual([MINT, GET_PR]);
     expect(bodies[0]).toEqual({ repositories: ["demo"] });
     const jwt = decodeJwt(String(bearers[0]));

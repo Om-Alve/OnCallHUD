@@ -1,7 +1,7 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { z } from "zod";
+import { type PersistedState, parsePersistedState } from "@oncall-hud/protocol/v2";
 
 export const FIRST_INCIDENT_NUMBER = 204;
 
@@ -10,41 +10,37 @@ export const DEFAULT_STATE_FILE = fileURLToPath(
   new URL("../../../.data/state.json", import.meta.url),
 );
 
-const ServerStateSchema = z.strictObject({
-  nextIncidentNumber: z.number().int().positive(),
-});
-export type ServerState = z.infer<typeof ServerStateSchema>;
-
-function parseState(text: string): ServerState | undefined {
-  try {
-    const result = ServerStateSchema.safeParse(JSON.parse(text));
-    return result.success ? result.data : undefined;
-  } catch {
-    return undefined;
-  }
+export function emptyState(): PersistedState {
+  return {
+    version: 2,
+    nextIncidentNumber: FIRST_INCIDENT_NUMBER,
+    incidents: [],
+    alerts: [],
+    recent: [],
+  };
 }
 
-/** What the server keeps across restarts. */
+/** What the server keeps across restarts: the counter, the open incidents and their alerts. */
 export interface StateStore {
-  load(): ServerState;
-  save(state: ServerState): void;
+  load(): PersistedState;
+  save(state: PersistedState): void;
 }
 
 export class MemoryStateStore implements StateStore {
-  constructor(private state: ServerState = { nextIncidentNumber: FIRST_INCIDENT_NUMBER }) {}
+  constructor(private state: PersistedState = emptyState()) {}
 
-  load(): ServerState {
+  load(): PersistedState {
     return this.state;
   }
 
-  save(state: ServerState): void {
+  save(state: PersistedState): void {
     this.state = state;
   }
 }
 
 /** A JSON file read once at startup and replaced atomically (write, then rename) on every save. */
 export class FileStateStore implements StateStore {
-  private state: ServerState;
+  private state: PersistedState;
 
   constructor(
     private readonly path: string,
@@ -53,11 +49,11 @@ export class FileStateStore implements StateStore {
     this.state = this.read();
   }
 
-  load(): ServerState {
+  load(): PersistedState {
     return this.state;
   }
 
-  save(state: ServerState): void {
+  save(state: PersistedState): void {
     this.state = state;
     const temporary = `${this.path}.${process.pid}.tmp`;
     try {
@@ -65,13 +61,12 @@ export class FileStateStore implements StateStore {
       writeFileSync(temporary, `${JSON.stringify(state)}\n`);
       renameSync(temporary, this.path);
     } catch (error) {
-      // Losing the counter only risks a repeated number, which must not stop an incident.
+      // A lost write risks a repeated number or a forgotten incident, which must not stop one.
       this.log(`state: could not write ${this.path}`, error);
     }
   }
 
-  private read(): ServerState {
-    const fresh = { nextIncidentNumber: FIRST_INCIDENT_NUMBER };
+  private read(): PersistedState {
     let text: string;
     try {
       text = readFileSync(this.path, "utf8");
@@ -79,16 +74,25 @@ export class FileStateStore implements StateStore {
       this.log(
         `state: no state file at ${this.path}; incidents start at INC-${FIRST_INCIDENT_NUMBER}`,
       );
-      return fresh;
+      return emptyState();
     }
-    const state = parseState(text);
-    if (!state) {
+    let json: unknown;
+    try {
+      json = JSON.parse(text);
+    } catch {
+      json = undefined;
+    }
+    const parsed = parsePersistedState(json);
+    if (!parsed.ok) {
       this.log(
-        `state: ${this.path} is not valid state; incidents start at INC-${FIRST_INCIDENT_NUMBER}`,
+        `state: ${this.path} is not valid state; incidents start at INC-${FIRST_INCIDENT_NUMBER}\n${parsed.error}`,
       );
-      return fresh;
+      return emptyState();
     }
-    this.log(`state: next incident is INC-${state.nextIncidentNumber} (${this.path})`);
-    return state;
+    const { nextIncidentNumber, incidents } = parsed.state;
+    this.log(
+      `state: next incident is INC-${nextIncidentNumber}, ${incidents.length} open (${this.path})`,
+    );
+    return parsed.state;
   }
 }

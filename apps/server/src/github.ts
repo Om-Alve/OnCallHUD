@@ -1,7 +1,7 @@
 import { type KeyObject, sign } from "node:crypto";
-import type { PullRequest, PullRequestStatus } from "@oncall-hud/protocol";
+import type { PullRequest } from "@oncall-hud/protocol/v2";
 import { z } from "zod";
-import { HeadMovedError, type SourceControl } from "./ports";
+import { HeadMovedError, type MergeResult, type SourceControl } from "./ports";
 
 export type HttpFetch = (url: string, init: RequestInit) => Promise<Response>;
 export type AcceptMode = "merge" | "ready";
@@ -37,9 +37,13 @@ const PullSchema = z.object({
   state: z.enum(["open", "closed"]),
   draft: z.boolean().default(false),
   merged: z.boolean().default(false),
+  merge_commit_sha: z.string().nullish(),
   head: z.object({ ref: z.string(), sha: z.string() }),
 });
 type Pull = z.infer<typeof PullSchema>;
+
+const MergeAnswerSchema = z.object({ sha: z.string() });
+const BranchSchema = z.object({ commit: z.object({ sha: z.string() }) });
 
 const PullListSchema = z.array(
   z.object({ number: z.number().int().positive(), head: z.object({ ref: z.string() }) }),
@@ -175,9 +179,26 @@ export class GitHubSourceControl implements SourceControl {
     return { token: body.token, expiresAtMs: Date.parse(body.expires_at) };
   }
 
-  async mergePullRequest(pullRequest: PullRequest): Promise<PullRequestStatus> {
+  async mainHead(): Promise<string> {
+    const branch = BranchSchema.parse(
+      await this.request("GET", `/repos/${this.repo}/branches/main`, undefined, "read main"),
+    );
+    return branch.commit.sha;
+  }
+
+  async mergedSha(pullRequest: Pick<PullRequest, "number">): Promise<string | undefined> {
     const pull = await this.getPull(pullRequest.number);
-    if (pull.merged) return "MERGED";
+    return pull.merged ? (pull.merge_commit_sha ?? undefined) : undefined;
+  }
+
+  async mergePullRequest(pullRequest: PullRequest): Promise<MergeResult> {
+    const pull = await this.getPull(pullRequest.number);
+    if (pull.merged) {
+      return {
+        status: "MERGED",
+        ...(pull.merge_commit_sha ? { mergeSha: pull.merge_commit_sha } : {}),
+      };
+    }
     if (pull.state === "closed") {
       throw new GitHubError(`PR #${pull.number} is closed; reopen it on GitHub to merge`, 409);
     }
@@ -188,9 +209,10 @@ export class GitHubSourceControl implements SourceControl {
       throw new HeadMovedError(pullRequest.headSha, pull.head.sha);
     }
     if (pull.draft) await this.markReady(pull);
-    if (this.options.acceptMode === "ready") return "APPROVED";
+    if (this.options.acceptMode === "ready") return { status: "APPROVED" };
+    let answer: unknown;
     try {
-      await this.request(
+      answer = await this.request(
         "PUT",
         `/repos/${this.repo}/pulls/${pull.number}/merge`,
         { merge_method: "squash", sha: pullRequest.headSha },
@@ -203,7 +225,7 @@ export class GitHubSourceControl implements SourceControl {
       }
       throw error;
     }
-    return "MERGED";
+    return { status: "MERGED", mergeSha: MergeAnswerSchema.parse(answer).sha };
   }
 
   async closePullRequest(pullRequest: Pick<PullRequest, "number">, note: string): Promise<void> {

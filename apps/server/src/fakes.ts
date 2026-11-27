@@ -1,26 +1,29 @@
+import { createHash } from "node:crypto";
 import {
-  type Diagnosis,
   FIX_MAX_CHARS,
   fitToGlass,
-  type Incident,
   PR_DETAIL_LINE_MAX_CHARS,
   type ProgressStep,
-  type PullRequest,
   type PullRequestDetail,
-  type PullRequestStatus,
 } from "@oncall-hud/protocol";
+import type {
+  AlertFacts,
+  CommitRef,
+  Incident,
+  IncidentIn,
+  Proposal,
+  PullRequest,
+} from "@oncall-hud/protocol/v2";
 import { type Block, plainText } from "./notion/blocks";
 import { postMortemBlocks } from "./notion/post-mortem";
 import {
-  type Alert,
   type ChatChannel,
   type ChatPost,
-  type Fixer,
   HeadMovedError,
   type IncidentLog,
+  type MergeResult,
   type Metrics,
   type NeedsHumanReason,
-  type OnProgress,
   type Ports,
   type PostMortemDetails,
   type RunbookMatch,
@@ -28,6 +31,7 @@ import {
   type SourceControl,
   type Transcriber,
 } from "./ports";
+import type { Diagnosed, WorkContext, Workshop } from "./workshop";
 
 const FAKE_RUNBOOK: RunbookMatch = {
   title: "Null Cart Guard",
@@ -39,46 +43,38 @@ const FAKE_RUNBOOK: RunbookMatch = {
   ],
 };
 
-export const FAKE_DIAGNOSIS: Diagnosis = {
-  rootCauseOneLiner: "Null cart.items in v2.14.3",
-  proposedFixOneLiner: "Guard empty cart -> return 400",
-  pullRequest: {
-    number: 412,
-    url: "https://github.com/acme/checkout-api/pull/412",
-    branch: "fix/inc-204-null-cart-guard",
-    testsPassed: 18,
-    testsTotal: 18,
-    status: "DRAFT",
-    headSha: "4f6c2a1e9b0d3c5a7e8f9a0b1c2d3e4f5a6b7c8d",
-    detail: {
-      title: "Guard the empty cart and return 400",
-      files: [
-        { path: "src/checkout.ts", additions: 3, deletions: 1 },
-        { path: "test/checkout.test.ts", additions: 4, deletions: 0 },
-      ],
-      lines: [
-        "src/checkout.ts +3 -1",
-        "@@ line 82",
-        "   const total = priceCart(cart);",
-        "-  const first = cart.items[0].price;",
-        "+  if (cart.items.length === 0) {",
-        '+    throw new HttpError(400, "Cart is empty");',
-        "+  }",
-        "test/checkout.test.ts +4 -0",
-        "@@ line 40",
-        '+it("rejects an empty cart with 400", () => {',
-        '+  const cart = { id: "c", items: [] };',
-        "+  assert.throws(() => checkout(cart), /Cart is empty/);",
-        "+});",
-      ],
-      omittedLines: 0,
-    },
-  },
-  matchedRunbook: { ...FAKE_RUNBOOK, checkedSteps: [] },
+export const FAKE_ROOT_CAUSE = "Null cart.items in v2.14.3";
+export const FAKE_FIX_SUMMARY = "Guard empty cart -> return 400";
+/** The commit the fake agent blames: the release that added the promotion. */
+export const FAKE_SUSPECT: CommitRef = {
+  sha: "3f2a1c9b8e7d6c5b4a39281706f5e4d3c2b1a090",
+  subject: "Add first-item promotion",
 };
+export const FAKE_MAIN_SHA = "1111111111111111111111111111111111111111";
 
-/** The fake PR's head after a revision. */
-export const FAKE_TWEAKED_HEAD = "9d0e1f2a3b4c5d6e7f8091a2b3c4d5e6f7a8b9c0";
+export const FAKE_FIX_DETAIL: PullRequestDetail = {
+  title: "Guard the empty cart and return 400",
+  files: [
+    { path: "src/checkout.ts", additions: 3, deletions: 1 },
+    { path: "test/checkout.test.ts", additions: 4, deletions: 0 },
+  ],
+  lines: [
+    "src/checkout.ts +3 -1",
+    "@@ line 82",
+    "   const total = priceCart(cart);",
+    "-  const first = cart.items[0].price;",
+    "+  if (cart.items.length === 0) {",
+    '+    throw new HttpError(400, "Cart is empty");',
+    "+  }",
+    "test/checkout.test.ts +4 -0",
+    "@@ line 40",
+    '+it("rejects an empty cart with 400", () => {',
+    '+  const cart = { id: "c", items: [] };',
+    "+  assert.throws(() => checkout(cart), /Cart is empty/);",
+    "+});",
+  ],
+  omittedLines: 0,
+};
 
 const FAKE_STEPS: Omit<ProgressStep, "status">[] = [
   { id: "trace", label: "Pulled stack trace (checkout.ts:84)" },
@@ -88,62 +84,71 @@ const FAKE_STEPS: Omit<ProgressStep, "status">[] = [
 
 const FAKE_ERROR_SERIES = [2, 1, 2, 3, 2, 1, 2, 2, 3, 2, 4, 9, 18, 31, 42];
 
-function delay(ms: number): Promise<void> {
-  return ms > 0 ? new Promise((resolve) => setTimeout(resolve, ms)) : Promise.resolve();
+function delay(ms: number, signal?: AbortSignal): Promise<void> {
+  if (ms <= 0) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(resolve, ms);
+    signal?.addEventListener("abort", () => {
+      clearTimeout(timer);
+      reject(new Error("aborted"));
+    });
+  });
 }
 
-export class FakeFixer implements Fixer {
-  readonly diagnoseCalls: Alert[] = [];
-  readonly tweakCalls: { incidentId: string; instruction: string }[] = [];
-  readonly released: string[] = [];
+/** A 40-hex sha that is the same for the same seed, so runs are reproducible. */
+export function fakeSha(seed: string): string {
+  return createHash("sha1").update(seed).digest("hex");
+}
 
-  constructor(private readonly options: { stepMs: number; failWith?: Error }) {}
+/**
+ * The fake repository behind the fake workshop and source control: one main branch, PR numbers
+ * from 412 up, and commits named by a counter.
+ */
+export class FakeRepository {
+  main = FAKE_MAIN_SHA;
+  private commits = 0;
+  private pulls = 411;
 
-  async diagnose(alert: Alert, onProgress: OnProgress): Promise<Diagnosis> {
-    this.diagnoseCalls.push(alert);
-    for (const step of FAKE_STEPS) {
-      onProgress({ ...step, status: "running" });
-      await delay(this.options.stepMs);
-      if (this.options.failWith) throw this.options.failWith;
-      onProgress({ ...step, status: "done" });
-    }
-    return FAKE_DIAGNOSIS;
+  constructor(readonly name = "acme/checkout-api") {}
+
+  commit(): string {
+    this.commits += 1;
+    return fakeSha(`${this.name} commit ${this.commits}`);
   }
 
-  async tweak(incident: Incident, instruction: string): Promise<Diagnosis> {
-    this.tweakCalls.push({ incidentId: incident.incidentId, instruction });
-    await delay(this.options.stepMs);
-    if (this.options.failWith) throw this.options.failWith;
+  openPullRequest(branch: string, detail?: PullRequestDetail): PullRequest {
+    this.pulls += 1;
     return {
-      ...FAKE_DIAGNOSIS,
-      proposedFixOneLiner: tweakedFixLine(instruction),
-      pullRequest: {
-        ...FAKE_DIAGNOSIS.pullRequest,
-        testsPassed: 19,
-        testsTotal: 19,
-        headSha: FAKE_TWEAKED_HEAD,
-        detail: tweakedDetail(instruction),
-      },
+      number: this.pulls,
+      url: `https://github.com/${this.name}/pull/${this.pulls}`,
+      branch,
+      status: "DRAFT",
+      headSha: this.commit(),
+      ...(detail ? { detail } : {}),
     };
   }
 
-  async release(incident: Incident): Promise<void> {
-    this.released.push(incident.incidentId);
+  /** Someone pushed to main outside OnCall HUD. */
+  pushToMain(): string {
+    this.main = this.commit();
+    return this.main;
   }
-
-  async releaseAll(): Promise<void> {}
 }
 
-/** The fake PR's diff after a revision: one more added line that quotes the instruction. */
+type WorkKind = "diagnose" | "revise" | "prepare" | "retest";
+
+/** The diff after a revision: one more added line that quotes the instruction. */
 export function tweakedDetail(instruction: string): PullRequestDetail {
-  const detail = FAKE_DIAGNOSIS.pullRequest.detail as PullRequestDetail;
   const added = `+    console.warn(${JSON.stringify(instruction)});`;
-  const lines = [...detail.lines];
+  const lines = [...FAKE_FIX_DETAIL.lines];
   lines.splice(lines.indexOf("+  if (cart.items.length === 0) {") + 1, 0, added);
   lines[0] = "src/checkout.ts +4 -1";
   return {
-    ...detail,
-    files: [{ path: "src/checkout.ts", additions: 4, deletions: 1 }, ...detail.files.slice(1)],
+    ...FAKE_FIX_DETAIL,
+    files: [
+      { path: "src/checkout.ts", additions: 4, deletions: 1 },
+      ...FAKE_FIX_DETAIL.files.slice(1),
+    ],
     lines: lines.map((line) => fitToGlass(line, PR_DETAIL_LINE_MAX_CHARS)),
   };
 }
@@ -155,7 +160,166 @@ export function tweakedFixLine(instruction: string): string {
     .replace(/[.!]+$/, "")
     .replace(/^(?:also|please|and|then)\s+/i, "");
   const line = words.charAt(0).toUpperCase() + words.slice(1);
-  return fitToGlass(line || "Guard empty cart -> return 400", FIX_MAX_CHARS);
+  return fitToGlass(line || FAKE_FIX_SUMMARY, FIX_MAX_CHARS);
+}
+
+export interface FakeWorkshopOptions {
+  repository: FakeRepository;
+  /** Delay per progress step and per mechanical job. */
+  stepMs: number;
+  /** Whether the agent names the commit it blames, which adds a revert beside the fix. */
+  blame?: boolean;
+  /** Whether the agent manages a fix; without one, only the revert is offered (if blamed). */
+  fix?: boolean;
+}
+
+/**
+ * A scripted workshop: the agent always finds the null cart, and mechanical jobs succeed on the
+ * fake repository's main. Tests can hold a kind of job until they release it, or make the next
+ * one fail.
+ */
+export class FakeWorkshop implements Workshop {
+  readonly calls: { kind: WorkKind; incidentId: string; detail?: string }[] = [];
+  readonly released: string[] = [];
+  private readonly holds = new Map<WorkKind, { wait: Promise<void>; release: () => void }>();
+  private readonly failures = new Map<WorkKind, string[]>();
+
+  constructor(private readonly options: FakeWorkshopOptions) {}
+
+  /** Jobs of this kind wait, from now on, until the returned function is called. */
+  hold(kind: WorkKind): () => void {
+    let release!: () => void;
+    const wait = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    this.holds.set(kind, { wait, release });
+    return () => {
+      if (this.holds.get(kind)?.wait === wait) this.holds.delete(kind);
+      release();
+    };
+  }
+
+  /** The next job of this kind fails with this one-line reason. */
+  failNext(kind: WorkKind, reason: string): void {
+    this.failures.set(kind, [...(this.failures.get(kind) ?? []), reason]);
+  }
+
+  /** How many jobs of this kind have started. */
+  count(kind: WorkKind): number {
+    return this.calls.filter((call) => call.kind === kind).length;
+  }
+
+  private async start(kind: WorkKind, signal: AbortSignal): Promise<void> {
+    const held = this.holds.get(kind);
+    if (held) await held.wait;
+    await delay(this.options.stepMs, signal);
+    if (signal.aborted) throw new Error("aborted");
+    const reason = this.failures.get(kind)?.shift();
+    if (reason !== undefined) throw new Error(reason);
+  }
+
+  async diagnose(
+    { incident, alert }: { incident: Incident; alert: AlertFacts },
+    { signal, onStep }: WorkContext,
+  ): Promise<Diagnosed> {
+    this.calls.push({ kind: "diagnose", incidentId: incident.incidentId, detail: alert.issueId });
+    const held = this.holds.get("diagnose");
+    for (const step of FAKE_STEPS) {
+      onStep({ ...step, status: "running" });
+      if (held && step.id === "fix") await held.wait;
+      await delay(this.options.stepMs, signal);
+      if (step.id === "fix") {
+        const reason = this.failures.get("diagnose")?.shift();
+        if (reason !== undefined) throw new Error(reason);
+      }
+      onStep({ ...step, status: "done" });
+    }
+    const repository = this.options.repository;
+    const fix: Proposal | undefined =
+      this.options.fix === false
+        ? undefined
+        : {
+            summary: FAKE_FIX_SUMMARY,
+            pullRequest: repository.openPullRequest(
+              `fix/${incident.incidentId.toLowerCase()}-null-cart-guard`,
+              FAKE_FIX_DETAIL,
+            ),
+            tests: { kind: "counted", command: "npm test", passed: 18, total: 18 },
+            testedOn: repository.main,
+          };
+    return {
+      rootCause: FAKE_ROOT_CAUSE,
+      ...(fix ? { fix } : {}),
+      ...(this.options.blame === false ? {} : { suspectCommit: FAKE_SUSPECT }),
+    };
+  }
+
+  async revise(
+    { incident, instruction }: { incident: Incident; instruction: string },
+    { signal }: WorkContext,
+  ): Promise<Proposal> {
+    this.calls.push({ kind: "revise", incidentId: incident.incidentId, detail: instruction });
+    await this.start("revise", signal);
+    const previous = slotProposal(incident, "fix");
+    return {
+      summary: tweakedFixLine(instruction),
+      pullRequest: {
+        ...previous.pullRequest,
+        headSha: this.options.repository.commit(),
+        detail: tweakedDetail(instruction),
+      },
+      tests: { kind: "counted", command: "npm test", passed: 19, total: 19 },
+      testedOn: this.options.repository.main,
+    };
+  }
+
+  async prepare(
+    input: { incident: Incident; proposal: "revert" | "rollback"; revertOf: string },
+    { signal }: WorkContext,
+  ): Promise<Proposal> {
+    const { incident, proposal, revertOf } = input;
+    this.calls.push({ kind: "prepare", incidentId: incident.incidentId, detail: proposal });
+    await this.start("prepare", signal);
+    const short = revertOf.slice(0, 7);
+    const subject = proposal === "revert" ? ` ${FAKE_SUSPECT.subject}` : "";
+    return {
+      summary: fitToGlass(`Revert ${short}${subject}`, FIX_MAX_CHARS),
+      pullRequest: this.options.repository.openPullRequest(
+        `${proposal}/${incident.incidentId.toLowerCase()}-${short}`,
+      ),
+      tests: { kind: "counted", command: "npm test", passed: 17, total: 17 },
+      testedOn: this.options.repository.main,
+    };
+  }
+
+  async retest(
+    { incident, proposal }: { incident: Incident; proposal: Proposal },
+    { signal }: WorkContext,
+  ): Promise<Proposal> {
+    this.calls.push({ kind: "retest", incidentId: incident.incidentId, detail: proposal.summary });
+    await this.start("retest", signal);
+    return {
+      ...proposal,
+      pullRequest: { ...proposal.pullRequest, headSha: this.options.repository.commit() },
+      testedOn: this.options.repository.main,
+    };
+  }
+
+  async release(incidentId: string): Promise<void> {
+    this.released.push(incidentId);
+  }
+
+  async releaseAll(): Promise<void> {}
+}
+
+/** The proposal in a ready incident's slot, which revise and the fake need to start from. */
+function slotProposal(incident: Incident, kind: "fix" | "revert"): Proposal {
+  const stage = incident.stage;
+  const slot = stage.phase === "ready" ? stage[kind] : undefined;
+  if (!slot || !("proposal" in slot) || !slot.proposal) {
+    throw new Error(`${incident.incidentId} has no ${kind} to revise`);
+  }
+  return slot.proposal;
 }
 
 export const DEFAULT_FAKE_TRANSCRIPT = "Also log a warning before returning 400";
@@ -176,23 +340,45 @@ export class FakeTranscriber implements Transcriber {
 export class FakeSourceControl implements SourceControl {
   readonly mergeCalls: PullRequest[] = [];
   readonly closeCalls: { pullRequest: Pick<PullRequest, "number">; note: string }[] = [];
-  /** Set by pushOutsideAgent: the branch head the agent did not push. */
+  readonly mainReads: string[] = [];
+  private readonly merged = new Map<number, string>();
+  /** Set by pushOutsideAgent: the branch head nobody tested. */
   private movedHead: string | undefined;
+  private failure: Error | undefined;
 
-  constructor(private readonly options: { mergeFailsWith?: Error } = {}) {}
+  constructor(readonly repository: FakeRepository = new FakeRepository()) {}
 
-  /** Simulates someone pushing a commit to the PR branch after the agent's tests ran. */
+  /** Simulates someone pushing a commit to a PR branch after its tests ran. */
   pushOutsideAgent(sha: string): void {
     this.movedHead = sha;
   }
 
-  async mergePullRequest(pullRequest: PullRequest): Promise<PullRequestStatus> {
+  /** The next merges fail with this error until it is cleared with undefined. */
+  failMerges(error: Error | undefined): void {
+    this.failure = error;
+  }
+
+  async mainHead(): Promise<string> {
+    this.mainReads.push(this.repository.main);
+    return this.repository.main;
+  }
+
+  async mergedSha(pullRequest: Pick<PullRequest, "number">): Promise<string | undefined> {
+    return this.merged.get(pullRequest.number);
+  }
+
+  async mergePullRequest(pullRequest: PullRequest): Promise<MergeResult> {
     this.mergeCalls.push(pullRequest);
-    if (this.options.mergeFailsWith) throw this.options.mergeFailsWith;
+    const already = this.merged.get(pullRequest.number);
+    if (already) return { status: "MERGED", mergeSha: already };
+    if (this.failure) throw this.failure;
     if (this.movedHead !== undefined && this.movedHead !== pullRequest.headSha) {
       throw new HeadMovedError(pullRequest.headSha, this.movedHead);
     }
-    return "MERGED";
+    const mergeSha = this.repository.commit();
+    this.repository.main = mergeSha;
+    this.merged.set(pullRequest.number, mergeSha);
+    return { status: "MERGED", mergeSha };
   }
 
   async closePullRequest(pullRequest: Pick<PullRequest, "number">, note: string): Promise<void> {
@@ -215,7 +401,7 @@ export class FakeChatChannel implements ChatChannel {
 export class FakeIncidentLog implements IncidentLog {
   readonly created: Incident[] = [];
   readonly needsHuman: { incident: Incident; reason: NeedsHumanReason }[] = [];
-  readonly postMortems: { incident: Incident; mttrMs: number; blocks: Block[] }[] = [];
+  readonly postMortems: { incident: Incident; details: PostMortemDetails; blocks: Block[] }[] = [];
 
   /** With a log, each post-mortem is also printed as the blocks Notion would receive. */
   constructor(private readonly options: { log?: (message: string) => void } = {}) {}
@@ -232,9 +418,12 @@ export class FakeIncidentLog implements IncidentLog {
     this.needsHuman.push({ incident, reason });
   }
 
-  async writePostMortem(incident: Incident, details: PostMortemDetails): Promise<void> {
-    const blocks = incident.phase === "resolved" ? postMortemBlocks(incident, details) : [];
-    this.postMortems.push({ incident, mttrMs: details.mttrMs, blocks });
+  async writePostMortem(
+    incident: IncidentIn<"resolved">,
+    details: PostMortemDetails,
+  ): Promise<void> {
+    const blocks = postMortemBlocks(incident, details);
+    this.postMortems.push({ incident, details, blocks });
     this.options.log?.(
       `fake incident log: post-mortem for ${incident.incidentId}\n${blocks.map(plainText).join("\n")}`,
     );
@@ -250,17 +439,32 @@ export class FakeRunbooks implements Runbooks {
   }
 }
 
+/**
+ * The error series is fixed; the events after a merge are what the test records, each with the
+ * time it happened.
+ */
 export class FakeMetrics implements Metrics {
-  readonly calls: Alert[] = [];
+  readonly seriesCalls: string[][] = [];
+  private readonly events: { issueId: string; at: number }[] = [];
 
-  async errorRateSeries(alert: Alert): Promise<number[]> {
-    this.calls.push(alert);
+  record(issueId: string, at: number, count = 1): void {
+    for (let i = 0; i < count; i++) this.events.push({ issueId, at });
+  }
+
+  async errorRateSeries(issueIds: string[]): Promise<number[]> {
+    this.seriesCalls.push(issueIds);
     return FAKE_ERROR_SERIES;
+  }
+
+  async eventsSince(issueIds: string[], sinceMs: number): Promise<number> {
+    return this.events.filter((event) => issueIds.includes(event.issueId) && event.at >= sinceMs)
+      .length;
   }
 }
 
 export interface FakePorts extends Ports {
-  fixer: FakeFixer;
+  repository: FakeRepository;
+  workshop: FakeWorkshop;
   sourceControl: FakeSourceControl;
   chat: FakeChatChannel[];
   incidentLog: FakeIncidentLog;
@@ -271,14 +475,22 @@ export interface FakePorts extends Ports {
 
 export function createFakePorts(options: {
   stepMs: number;
-  fixerFailsWith?: Error;
-  mergeFailsWith?: Error;
+  blame?: boolean;
+  fix?: boolean;
   chatFailsWith?: Error;
   transcript?: string;
+  repository?: FakeRepository;
 }): FakePorts {
+  const repository = options.repository ?? new FakeRepository();
   return {
-    fixer: new FakeFixer({ stepMs: options.stepMs, failWith: options.fixerFailsWith }),
-    sourceControl: new FakeSourceControl({ mergeFailsWith: options.mergeFailsWith }),
+    repository,
+    workshop: new FakeWorkshop({
+      repository,
+      stepMs: options.stepMs,
+      ...(options.blame === undefined ? {} : { blame: options.blame }),
+      ...(options.fix === undefined ? {} : { fix: options.fix }),
+    }),
+    sourceControl: new FakeSourceControl(repository),
     chat: [new FakeChatChannel({ name: "fake-chat", failWith: options.chatFailsWith })],
     incidentLog: new FakeIncidentLog(),
     runbooks: new FakeRunbooks(),

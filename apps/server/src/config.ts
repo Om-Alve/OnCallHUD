@@ -1,6 +1,11 @@
 import { createPrivateKey, type KeyObject } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { HUD_TOKEN_PATTERN } from "@oncall-hud/protocol";
+import {
+  DEFAULT_MAX_AGENTS,
+  DEFAULT_WATCH_GRACE_MS,
+  DEFAULT_WATCH_MS,
+} from "@oncall-hud/protocol/v2";
 import { z } from "zod";
 import { DEFAULT_HANDLES, type Handles } from "./chat-text";
 import type { DeepgramConfig } from "./deepgram";
@@ -113,7 +118,34 @@ const EnvSchema = z.object({
       .min(500, "SENTRY_POLL_INTERVAL_MS must be at least 500.")
       .default(DEFAULT_POLL_INTERVAL_MS),
   ),
+  MAX_AGENTS: z.preprocess(
+    unsetIfBlank,
+    z.coerce
+      .number()
+      .int("MAX_AGENTS must be a whole number.")
+      .min(1, "MAX_AGENTS must be at least 1.")
+      .default(DEFAULT_MAX_AGENTS),
+  ),
+  WATCH_MS: z.preprocess(
+    unsetIfBlank,
+    z.coerce
+      .number()
+      .int("WATCH_MS must be a whole number of milliseconds.")
+      .positive("WATCH_MS must be more than 0.")
+      .default(DEFAULT_WATCH_MS),
+  ),
+  WATCH_GRACE_MS: z.preprocess(
+    unsetIfBlank,
+    z.coerce
+      .number()
+      .int("WATCH_GRACE_MS must be a whole number of milliseconds.")
+      .nonnegative("WATCH_GRACE_MS must not be negative.")
+      .default(DEFAULT_WATCH_GRACE_MS),
+  ),
 });
+
+/** The repository the incidents name when no GitHub group is set: the fake PRs' repository. */
+export const FAKE_REPOSITORY = "acme/checkout-api";
 
 export interface Config {
   port: number;
@@ -122,8 +154,14 @@ export interface Config {
   hudToken: string;
   fakeAgentStepMs: number;
   services: string[];
-  /** JSON file holding the next incident number across restarts. */
+  /** JSON file holding the open incidents and the next incident number across restarts. */
   stateFile: string;
+  /** owner/name of the repository the fixes go to: GITHUB_REPO, or the fake one. */
+  repository: string;
+  /** At most this many agents diagnose at once. */
+  maxAgents: number;
+  /** How long the error rate is watched after a merge, and how much of its start is not counted. */
+  watch: { ms: number; graceMs: number };
   handles: Handles;
   notion?: NotionConfig;
   anthropic?: {
@@ -169,6 +207,11 @@ export function loadConfig(env: Env): Config {
     throw new Error(`Invalid server config:\n${z.prettifyError(result.error)}`);
   }
   const data = result.data;
+  if (data.WATCH_GRACE_MS >= data.WATCH_MS) {
+    throw new Error(
+      `Invalid server config:\nWATCH_GRACE_MS (${data.WATCH_GRACE_MS}) must be less than WATCH_MS (${data.WATCH_MS}).`,
+    );
+  }
   const anthropic = credentialGroup(env, ["ANTHROPIC_API_KEY", "ANTHROPIC_MODEL"] as const);
   const github = loadGitHubConfig(env);
   const sentry = loadSentryConfig(env);
@@ -179,6 +222,9 @@ export function loadConfig(env: Env): Config {
     fakeAgentStepMs: result.data.FAKE_AGENT_STEP_MS,
     services: result.data.SERVICES,
     stateFile: data.STATE_FILE,
+    repository: github?.repo ?? FAKE_REPOSITORY,
+    maxAgents: data.MAX_AGENTS,
+    watch: { ms: data.WATCH_MS, graceMs: data.WATCH_GRACE_MS },
     handles: loadHandles(env),
     notion: loadNotionConfig(env),
     ...(anthropic && {

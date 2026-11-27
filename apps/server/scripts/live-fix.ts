@@ -1,7 +1,8 @@
-// Runs the real Claude fixer once on the fixture alert against GITHUB_REPO and prints timings.
+// Runs the real workshop's diagnosis once on the fixture alert against GITHUB_REPO and prints timings.
 import { loadConfig } from "../src/config";
-import { FakeRunbooks } from "../src/fakes";
-import { createClaudeFixer } from "../src/fixer";
+import { createWorkshop } from "../src/fixer";
+import { GitHubSourceControl } from "../src/github";
+import { sampleQueued } from "../src/samples";
 import { loadFixtureAlert } from "../src/sentry";
 
 const config = loadConfig({
@@ -15,18 +16,33 @@ if (!config.anthropic || !config.github) {
 }
 const started = Date.now();
 const elapsed = () => `${String(Date.now() - started).padStart(6)} ms`;
-const fixer = createClaudeFixer(config.anthropic, config.github, new FakeRunbooks(), (message) =>
-  console.log(`${elapsed()}  log  ${message}`),
+const github = new GitHubSourceControl(config.github);
+const workshop = createWorkshop(
+  { anthropic: config.anthropic, github: config.github },
+  { github, log: (message) => console.log(`${elapsed()}  log  ${message}`) },
 );
+const alert = loadFixtureAlert();
 try {
-  const diagnosis = await fixer.diagnose(loadFixtureAlert(), (step) =>
-    console.log(`${elapsed()}  ${step.id.padEnd(7)} ${step.status.padEnd(7)} ${step.label}`),
+  const queued = sampleQueued(alert, started, "INC-LIVE");
+  const incident = {
+    ...queued,
+    repository: config.github.repo,
+    main: { sha: await github.mainHead() },
+    stage: { phase: "diagnosing" as const, startedAt: started, steps: [] },
+  };
+  const diagnosed = await workshop.diagnose(
+    { incident, alert },
+    {
+      signal: new AbortController().signal,
+      onStep: (step) =>
+        console.log(`${elapsed()}  ${step.id.padEnd(7)} ${step.status.padEnd(7)} ${step.label}`),
+    },
   );
-  console.log(JSON.stringify(diagnosis, null, 2));
+  console.log(JSON.stringify(diagnosed, null, 2));
   console.log(`total ${((Date.now() - started) / 1000).toFixed(1)} s`);
 } catch (error) {
   console.error(`${elapsed()}  FAILED: ${error instanceof Error ? error.message : String(error)}`);
   process.exitCode = 1;
 } finally {
-  await fixer.releaseAll();
+  await workshop.releaseAll();
 }
