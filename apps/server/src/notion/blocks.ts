@@ -14,8 +14,7 @@ type TextBlockType =
   | "heading_2"
   | "heading_3"
   | "bulleted_list_item"
-  | "numbered_list_item"
-  | "quote";
+  | "numbered_list_item";
 
 export type Block =
   | { type: TextBlockType; [key: string]: unknown }
@@ -23,8 +22,7 @@ export type Block =
   | {
       type: "callout";
       callout: { rich_text: RichText[]; icon: { type: "emoji"; emoji: string }; color: string };
-    }
-  | { type: "divider"; divider: Record<string, never> };
+    };
 
 export type Inline = string | RichText;
 
@@ -34,20 +32,16 @@ export function text(content: string): RichText {
   return { type: "text", text: { content: content.slice(0, MAX_TEXT) } };
 }
 
+function annotated(content: string, annotations: { bold?: boolean; code?: boolean }): RichText {
+  return { type: "text", text: { content: content.slice(0, MAX_TEXT) }, annotations };
+}
+
 export function bold(content: string): RichText {
-  return {
-    type: "text",
-    text: { content: content.slice(0, MAX_TEXT) },
-    annotations: { bold: true },
-  };
+  return annotated(content, { bold: true });
 }
 
 export function code(content: string): RichText {
-  return {
-    type: "text",
-    text: { content: content.slice(0, MAX_TEXT) },
-    annotations: { code: true },
-  };
+  return annotated(content, { code: true });
 }
 
 export function link(content: string, url: string): RichText {
@@ -75,7 +69,6 @@ export const heading2 = (...parts: Inline[]): Block => textBlock("heading_2", pa
 export const heading3 = (...parts: Inline[]): Block => textBlock("heading_3", parts);
 export const bullet = (...parts: Inline[]): Block => textBlock("bulleted_list_item", parts);
 export const numbered = (...parts: Inline[]): Block => textBlock("numbered_list_item", parts);
-export const quote = (...parts: Inline[]): Block => textBlock("quote", parts);
 
 export function todo(checked: boolean, ...parts: Inline[]): Block {
   return { type: "to_do", to_do: { rich_text: rich(parts), checked } };
@@ -86,10 +79,6 @@ export function callout(emoji: string, color: string, ...parts: Inline[]): Block
     type: "callout",
     callout: { rich_text: rich(parts), icon: { type: "emoji", emoji }, color },
   };
-}
-
-export function divider(): Block {
-  return { type: "divider", divider: {} };
 }
 
 function plainInline(part: RichText): string {

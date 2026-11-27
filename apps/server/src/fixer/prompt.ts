@@ -40,7 +40,7 @@ export interface RepoContext {
   gitLog: string;
   latestCrashCommitDiff: string | undefined;
   /** Who last changed the lines around the crash, one line per source line. */
-  crashBlame?: string;
+  crashBlame: string | undefined;
   /** Repo-relative path and content of each file to show in full. */
   shownFiles: { path: string; content: string }[];
   testFiles: string[];
@@ -130,12 +130,12 @@ export function tweakMessage(input: {
   testFiles: string[];
   rules: string;
   /** Files where merging main into the fix branch left conflict markers. */
-  conflicts?: string[];
+  conflicts: string[];
 }): string {
   return [
     `Revision requested by the on-call engineer: "${input.instruction}"`,
     `Current one-liners: cause "${input.rootCause}", fix "${input.fix}".`,
-    ...(input.conflicts?.length
+    ...(input.conflicts.length
       ? [
           `Main was merged into the fix branch first and conflicted in ${input.conflicts.join(", ")}. Those files hold git conflict markers: resolve them, keeping main's changes and the fix, as part of this revision.`,
         ]

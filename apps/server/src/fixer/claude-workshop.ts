@@ -10,9 +10,10 @@ import {
   type Proposal,
   type TestRun as ProposalTests,
   type PullRequest,
+  type PullRequestDetail,
   TEST_COMMAND_MAX_CHARS,
 } from "@oncall-hud/protocol";
-import type { OpenedPullRequest } from "../github";
+import type { GitHubSourceControl, OpenedPullRequest } from "../github";
 import type { Diagnosed, WorkContext, Workshop } from "../workshop";
 import { AgentFailed, abortError, type Model, type ModelReply, runAgent } from "./agent";
 import { pullRequestDetail } from "./pr-detail";
@@ -33,27 +34,19 @@ export const PROGRESS_LABEL_MAX = 54;
 /** Commits of history each checkout fetches: what blame, a revert and a merge can reach. */
 export const HISTORY_DEPTH = 50;
 
-export interface PullRequestOpener {
-  openDraftPullRequest(input: {
-    branch: string;
-    title: string;
-    body: string;
-    base?: string;
-  }): Promise<OpenedPullRequest>;
-}
+export type PullRequestOpener = Pick<GitHubSourceControl, "openDraftPullRequest">;
 
 export interface ClaudeWorkshopOptions {
   model: Model;
   pullRequests: PullRequestOpener;
   remoteUrl: string;
   workspace: WorkspaceOptions;
-  baseBranch?: string;
   maxTurns: number;
   /** Wall-clock limit of one agent run (diagnose, revise), installs and test runs included. */
   budgetMs: number;
   /** Suffix that keeps branch names unique; random by default. */
   branchSuffix?: () => string;
-  log?: (message: string) => void;
+  log: (message: string) => void;
 }
 
 const BOT = { name: "OnCall HUD Agent", email: "oncall-hud-agent@users.noreply.github.com" };
@@ -62,15 +55,26 @@ function step(id: string, label: string, status: ProgressStep["status"]): Progre
   return { id, label: fitToGlass(label, PROGRESS_LABEL_MAX), status };
 }
 
-function testCommand(policy: RepoPolicy): string {
-  return fitToGlass(policy.test.command.join(" "), TEST_COMMAND_MAX_CHARS);
-}
-
 function proposalTests(run: TestRun, policy: RepoPolicy): ProposalTests {
-  const command = testCommand(policy);
+  const command = fitToGlass(policy.test.command.join(" "), TEST_COMMAND_MAX_CHARS);
   return run.counted
     ? { kind: "counted", command, passed: run.passed, total: run.total }
     : { kind: "uncounted", command };
+}
+
+function draftPullRequest(
+  opened: OpenedPullRequest,
+  headSha: string,
+  detail: PullRequestDetail,
+): PullRequest {
+  return {
+    number: opened.number,
+    url: opened.url,
+    branch: opened.branch,
+    status: "DRAFT",
+    headSha,
+    detail,
+  };
 }
 
 function testsLabel(tests: ProposalTests): string {
@@ -132,11 +136,9 @@ export class ClaudeWorkshop implements Workshop {
   /** Incidents that closed: a call still finishing for one keeps nothing. */
   private readonly released = new Set<string>();
 
-  constructor(private readonly options: ClaudeWorkshopOptions) {}
+  private readonly base = "main";
 
-  private get base(): string {
-    return this.options.baseBranch ?? "main";
-  }
+  constructor(private readonly options: ClaudeWorkshopOptions) {}
 
   async diagnose(
     input: { incident: Incident; alert: AlertFacts },
@@ -153,7 +155,7 @@ export class ClaudeWorkshop implements Workshop {
       const preparing = (async () => {
         await ws.install(op.signal);
         const baseline = await ws.runTests(op.signal);
-        this.options.log?.(`baseline suite: ${baseline.passed}/${baseline.total}`);
+        this.options.log(`baseline suite: ${baseline.passed}/${baseline.total}`);
         return baseline.total;
       })();
       const ready = preparing.then(() => undefined);
@@ -240,19 +242,12 @@ export class ClaudeWorkshop implements Workshop {
       });
       op.keep(ws, opened.branch);
       context.onStep(step("fix", `Draft PR #${opened.number} · ${testsLabel(tests)}`, "done"));
-      this.options.log?.(`agent finished in ${result.turns} turns; PR ${opened.url}`);
+      this.options.log(`agent finished in ${result.turns} turns; PR ${opened.url}`);
       return {
         rootCause: submission.rootCauseOneLiner,
         fix: {
           summary: submission.proposedFixOneLiner,
-          pullRequest: {
-            number: opened.number,
-            url: opened.url,
-            branch: opened.branch,
-            status: "DRAFT",
-            headSha,
-            detail,
-          },
+          pullRequest: draftPullRequest(opened, headSha, detail),
           tests,
           testedOn,
         },
@@ -266,9 +261,9 @@ export class ClaudeWorkshop implements Workshop {
     context: WorkContext,
   ): Promise<Proposal> {
     const { incident, instruction } = input;
-    const fix = incident.stage.phase === "ready" ? incident.stage.fix : undefined;
-    if (!fix) throw new Error(`${incident.incidentId} has no fix to revise`);
-    const previous = fix.proposal;
+    const stage = incident.stage.phase === "ready" ? incident.stage : undefined;
+    if (!stage?.fix) throw new Error(`${incident.incidentId} has no fix to revise`);
+    const previous = stage.fix.proposal;
     const pr = previous.pullRequest;
     return this.operate(incident.incidentId, context, this.options.budgetMs, async (op) => {
       context.onStep(step("fix", "Claude revising the fix...", "running"));
@@ -303,7 +298,7 @@ export class ClaudeWorkshop implements Workshop {
           system: TWEAK_SYSTEM_PROMPT,
           firstMessage: tweakMessage({
             instruction,
-            rootCause: incident.stage.phase === "ready" ? incident.stage.rootCause : "",
+            rootCause: stage.rootCause,
             fix: previous.summary,
             diff: await ws.diff(testedOn),
             shownFiles,
@@ -362,7 +357,7 @@ export class ClaudeWorkshop implements Workshop {
       if (!(await ws.isAncestor(revertOf, testedOn))) {
         throw new Error(`Commit ${short} is not in the last ${HISTORY_DEPTH} commits of main`);
       }
-      const subject = (await ws.git(["log", "-1", "--format=%s", revertOf])).trim();
+      const subject = await ws.subject(revertOf);
       await ws.revert(revertOf, BOT, op.signal);
       const problems = await ws.changeProblems(testedOn);
       if (problems[0]) throw new Error(`Revert refused: ${problems[0]}`);
@@ -370,7 +365,7 @@ export class ClaudeWorkshop implements Workshop {
       const run = await ws.runTests(op.signal);
       if (!run.ok) throw new Error(testFailure(run, ws.policy, "with the revert"));
       const tests = proposalTests(run, ws.policy);
-      const title = (await ws.git(["log", "-1", "--format=%s"])).trim();
+      const title = await ws.subject();
       const headSha = await ws.revParse("HEAD");
       const detail = pullRequestDetail(title, await this.committedDiff(ws, testedOn));
       const merged = incident.stage.phase === "regressed" ? incident.stage.merged : undefined;
@@ -393,7 +388,7 @@ export class ClaudeWorkshop implements Workshop {
         ].join("\n"),
       });
       op.keep(ws, opened.branch);
-      this.options.log?.(`${kind} of ${short} ready; PR ${opened.url}`);
+      this.options.log(`${kind} of ${short} ready; PR ${opened.url}`);
       return {
         summary: fitToGlass(
           kind === "rollback" && merged
@@ -401,14 +396,7 @@ export class ClaudeWorkshop implements Workshop {
             : `Revert ${short} ${subject}`,
           FIX_MAX_CHARS,
         ),
-        pullRequest: {
-          number: opened.number,
-          url: opened.url,
-          branch: opened.branch,
-          status: "DRAFT",
-          headSha,
-          detail,
-        },
+        pullRequest: draftPullRequest(opened, headSha, detail),
         tests,
         testedOn,
       };
@@ -453,7 +441,7 @@ export class ClaudeWorkshop implements Workshop {
         await ws.push(pr.branch, { replacing: pr.headSha, signal: op.signal });
       }
       op.keep(ws, pr.branch);
-      this.options.log?.(`re-tested PR #${pr.number} on main ${testedOn.slice(0, 7)}`);
+      this.options.log(`re-tested PR #${pr.number} on main ${testedOn.slice(0, 7)}`);
       return retested;
     });
   }
@@ -598,7 +586,7 @@ export class ClaudeWorkshop implements Workshop {
     const head = await ws.revParse("HEAD");
     op.beforePush({ branch: input.branch, headSha: head });
     await ws.push(input.branch, { signal: op.signal });
-    this.options.log?.(`pushed ${input.branch}`);
+    this.options.log(`pushed ${input.branch}`);
     try {
       return await within(
         op.signal,
@@ -618,7 +606,7 @@ export class ClaudeWorkshop implements Workshop {
     if (!named) return undefined;
     const checked = await checkSuspect(ws, base, named);
     if ("dropped" in checked) {
-      this.options.log?.(`suspect commit dropped: ${checked.dropped}`);
+      this.options.log(`suspect commit dropped: ${checked.dropped}`);
       return undefined;
     }
     return checked;
@@ -644,12 +632,12 @@ export class ClaudeWorkshop implements Workshop {
     const usage = reply.usage
       ? ` tokens in=${reply.usage.input} cached=${reply.usage.cacheRead} out=${reply.usage.output}`
       : "";
-    this.options.log?.(`${kind} turn ${turn}: ${reply.stop_reason} [${tools.join(", ")}]${usage}`);
+    this.options.log(`${kind} turn ${turn}: ${reply.stop_reason} [${tools.join(", ")}]${usage}`);
   }
 
   private logTool(name: string, result: { ok: boolean; text: string }): void {
     const line = result.text.split("\n")[0] ?? "";
-    this.options.log?.(`  ${name} ${result.ok ? "ok" : "error"}: ${line.slice(0, 160)}`);
+    this.options.log(`  ${name} ${result.ok ? "ok" : "error"}: ${line.slice(0, 160)}`);
   }
 
   private suffix(): string {

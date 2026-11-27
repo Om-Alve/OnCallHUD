@@ -70,10 +70,10 @@ export async function repoContext(
             sha.trim() ? ws.git(["show", "--format=commit %h %s%n%n%b", sha.trim()]) : undefined,
           )
           .catch(() => undefined)
-      : Promise.resolve(undefined),
+      : undefined,
     crashPath && frame
       ? blameAround(ws, ref, crashPath, frame.line).catch(() => undefined)
-      : Promise.resolve(undefined),
+      : undefined,
     Promise.all(testFiles.map(async (path) => [path, await ws.readFile(path)] as const)).then(
       (entries) => new Map(entries),
     ),
@@ -87,7 +87,7 @@ export async function repoContext(
     files,
     gitLog,
     latestCrashCommitDiff,
-    ...(crashBlame ? { crashBlame } : {}),
+    crashBlame,
     shownFiles,
     testFiles,
     crashPath,

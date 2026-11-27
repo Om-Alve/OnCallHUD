@@ -6,7 +6,8 @@ import type { PullRequest } from "@oncall-hud/protocol";
 import { describe, expect, it } from "vitest";
 import { buildPorts } from "./compose";
 import { loadConfig } from "./config";
-import { type AcceptMode, appJwt, GitHubSourceControl, type HttpFetch } from "./github";
+import { type AcceptMode, appJwt, GitHubSourceControl } from "./github";
+import type { HttpFetch } from "./ports";
 import { HeadMovedError } from "./ports";
 
 const PR: PullRequest = {

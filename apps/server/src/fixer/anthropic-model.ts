@@ -7,8 +7,7 @@ export interface AnthropicModelOptions {
   apiKey: string;
   model: string;
   baseUrl?: string;
-  effort?: Effort;
-  maxTokens?: number;
+  effort: Effort;
 }
 
 export class AnthropicModel implements Model {
@@ -27,11 +26,11 @@ export class AnthropicModel implements Model {
     const response = await this.client.messages.create(
       {
         model: this.options.model,
-        max_tokens: this.options.maxTokens ?? 16_000,
+        max_tokens: 16_000,
         system: input.system,
         tools: input.tools,
         messages: input.messages,
-        output_config: { effort: this.options.effort ?? "low" },
+        output_config: { effort: this.options.effort },
         cache_control: { type: "ephemeral" },
       },
       { signal: input.signal },

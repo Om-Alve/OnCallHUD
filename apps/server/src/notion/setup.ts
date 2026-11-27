@@ -21,7 +21,7 @@ interface DatabaseSpec {
   title: string;
   emoji: string;
   description: string;
-  properties: Record<string, unknown>;
+  properties: Record<string, object>;
 }
 
 const DATABASES: DatabaseSpec[] = [
@@ -118,7 +118,7 @@ async function addMissingProperties(
     ([name, config]) =>
       !(name in dataSource.properties) &&
       // The title property always exists, possibly under Notion's default name.
-      !("title" in (config as object)),
+      !("title" in config),
   );
   if (missing.length === 0) return [];
   await client.updateDataSource(database.dataSourceId, {

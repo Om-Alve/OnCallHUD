@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { ChatChannel, ChatPost } from "./ports";
+import type { ChatChannel, ChatPost, HttpFetch } from "./ports";
 
 const BASE_URL = "https://slack.com/api";
 
@@ -8,8 +8,6 @@ export interface SlackConfig {
   incidentsChannel: string;
   statusChannel: string;
 }
-
-export type Fetch = (input: string, init: RequestInit) => Promise<Response>;
 
 export class SlackError extends Error {
   constructor(
@@ -26,12 +24,12 @@ const PermalinkSchema = z.object({ permalink: z.string() });
 
 export interface SlackClientOptions {
   token: string;
-  fetch?: Fetch;
+  fetch?: HttpFetch;
   sleep?: (ms: number) => Promise<void>;
 }
 
 export class SlackClient {
-  private readonly fetch: Fetch;
+  private readonly fetch: HttpFetch;
   private readonly sleep: (ms: number) => Promise<void>;
 
   constructor(private readonly options: SlackClientOptions) {
@@ -85,7 +83,7 @@ export interface PostedMessage {
 
 export interface SlackChannelOptions {
   config: SlackConfig;
-  fetch?: Fetch;
+  fetch?: HttpFetch;
   sleep?: (ms: number) => Promise<void>;
   onPosted?: (message: PostedMessage) => void;
 }

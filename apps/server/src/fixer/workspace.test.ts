@@ -6,9 +6,9 @@ import { afterEach, describe, expect, it } from "vitest";
 import { DEFAULT_POLICY } from "./repo-policy";
 import {
   bareRepo,
+  commitTo,
   PYTHON_REPO,
   policyFile,
-  pushBranch,
   removeTestRepos,
   SHELL_REPO,
   TINY_REPO,
@@ -43,7 +43,11 @@ describe("the repository policy file", () => {
   it("is read from main as the remote has it, not from the branch the agent works on", async () => {
     const remote = bareRepo(PYTHON_REPO);
     const weakened = policyFile({ test: { command: ["true"], report: "exit-code" } });
-    pushBranch(remote, "oncall/fix-1", { ".oncall-hud.json": weakened });
+    commitTo(remote, {
+      branch: "oncall/fix-1",
+      files: { ".oncall-hud.json": weakened },
+      message: "edit",
+    });
     const ws = await clone(remote, "oncall/fix-1");
     expect(readFileSync(join(ws.root, ".oncall-hud.json"), "utf8")).toBe(weakened);
     expect(ws.policy.source).toBe(".oncall-hud.json on main");

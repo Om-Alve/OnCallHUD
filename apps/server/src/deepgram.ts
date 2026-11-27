@@ -1,4 +1,4 @@
-import type { Transcriber } from "./ports";
+import type { HttpFetch, Transcriber } from "./ports";
 
 export interface DeepgramConfig {
   apiKey: string;
@@ -8,8 +8,6 @@ export interface DeepgramConfig {
 export const DEEPGRAM_LISTEN_URL = "https://api.deepgram.com/v1/listen";
 const TIMEOUT_MS = 10_000;
 
-type Fetch = (url: string, init: RequestInit) => Promise<Response>;
-
 interface ListenResponse {
   results?: { channels?: { alternatives?: { transcript?: string }[] }[] };
 }
@@ -18,7 +16,7 @@ interface ListenResponse {
 export class DeepgramTranscriber implements Transcriber {
   constructor(
     private readonly config: DeepgramConfig,
-    private readonly fetchImpl: Fetch = fetch,
+    private readonly fetchImpl: HttpFetch = fetch,
   ) {}
 
   async transcribe(pcm: Uint8Array, sampleRate: number): Promise<string> {

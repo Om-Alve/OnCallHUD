@@ -1,8 +1,13 @@
-import type { Incident, IncidentIn, MergedChange } from "@oncall-hud/protocol";
+import {
+  formatDuration,
+  type Incident,
+  type IncidentIn,
+  type MergedChange,
+} from "@oncall-hud/protocol";
 import type { IncidentLog, NeedsHumanReason, PostMortemDetails } from "../ports";
 import { bold, callout, dateMention, type Inline, link, rich } from "./blocks";
 import type { NotionClient } from "./client";
-import { formatDuration, fromGlasses, postMortemBlocks } from "./post-mortem";
+import { fromGlasses, postMortemBlocks } from "./post-mortem";
 import { type Databases, INCIDENT, type IncidentStatus } from "./workspace";
 
 const property = {
@@ -30,8 +35,6 @@ export class NotionIncidentLog implements IncidentLog {
       client: NotionClient;
       databases: () => Promise<Databases>;
       now?: () => number;
-      /** Zone of the post-mortem's clock times; the server's own by default. */
-      timeZone?: string;
     },
   ) {}
 
@@ -46,12 +49,8 @@ export class NotionIncidentLog implements IncidentLog {
     const pageId = await this.page(incident);
     const { client } = this.options;
     const stage = incident.stage;
-    const at =
-      stage.phase === "escalated"
-        ? stage.escalatedAt
-        : stage.phase === "failed"
-          ? stage.failedAt
-          : this.now();
+    const escalated = stage.phase === "escalated" ? stage : undefined;
+    const at = escalated?.escalatedAt ?? (stage.phase === "failed" ? stage.failedAt : this.now());
     const cause = rootCause === undefined ? "" : ` The agent's suspected cause was “${rootCause}”.`;
     if (reason === "agent_failed") {
       const failure = stage.phase === "failed" ? stage.reason : "no reason was given";
@@ -67,10 +66,10 @@ export class NotionIncidentLog implements IncidentLog {
       ]);
       return;
     }
-    const merged = stage.phase === "escalated" ? stage.merged : undefined;
-    const rollback = stage.phase === "escalated" ? stage.rollback : undefined;
+    const merged = escalated?.merged;
+    const rollback = escalated?.rollback;
     const shown = rollback ?? merged;
-    const by = stage.phase === "escalated" ? stage.by : undefined;
+    const by = escalated?.by;
     await client.updatePage(pageId, {
       icon: emoji("⛔"),
       properties: {
@@ -129,10 +128,7 @@ export class NotionIncidentLog implements IncidentLog {
           : { [INCIDENT.rootCause]: property.text(details.rootCause) }),
       },
     });
-    await client.appendChildren(
-      pageId,
-      postMortemBlocks(incident, { ...details, timeZone: this.options.timeZone }),
-    );
+    await client.appendChildren(pageId, postMortemBlocks(incident, details));
   }
 
   private now(): number {

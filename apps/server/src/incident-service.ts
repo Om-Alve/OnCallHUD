@@ -54,21 +54,15 @@ import {
   unchosenNote,
   watchingText,
 } from "./chat-text";
-import {
-  type ChatAudience,
-  HeadMovedError,
-  type NeedsHumanReason,
-  type Ports,
-  RECOVERED_NOTICE,
-} from "./ports";
+import { HeadMovedError, type NeedsHumanReason, type Ports, RECOVERED_NOTICE } from "./ports";
 import { NOT_ACTIVE, refusal } from "./refusals";
 import type { StateStore } from "./state";
-import type { WorkContext } from "./workshop";
+import type { Diagnosed, WorkContext } from "./workshop";
 
 export type VoiceTweak = Extract<ClientMessage, { type: "VOICE_TWEAK" }>;
 export type CommandResult =
   | { ok: true }
-  | { ok: false; code: string; message: string; incidentId?: string };
+  | { ok: false; code: string; message: string; incidentId: string };
 /** What an alert did: opened an incident, counted again on one, or joined one by its group. */
 export type IntakeResult = { incidentId: string; outcome: "opened" | "seen" | "joined" };
 export type Logger = (message: string, error?: unknown) => void;
@@ -162,16 +156,9 @@ function decisionStage(stage: Stage): Stage {
 /** The proposal in a slot, wherever the slot sits (the stage, or the one under an accept). */
 function slotProposal(incident: Incident, kind: ProposalKind): Proposal | undefined {
   const stage = decisionStage(incident.stage);
-  const slot =
-    stage.phase === "ready"
-      ? kind === "fix"
-        ? stage.fix
-        : kind === "revert"
-          ? stage.revert
-          : undefined
-      : stage.phase === "regressed" && kind === "rollback"
-        ? stage.rollback
-        : undefined;
+  let slot: Slot | undefined;
+  if (stage.phase === "ready" && kind !== "rollback") slot = stage[kind];
+  else if (stage.phase === "regressed" && kind === "rollback") slot = stage.rollback;
   return slot && "proposal" in slot ? slot.proposal : undefined;
 }
 
@@ -184,6 +171,7 @@ function forWork(incident: Incident): Incident {
 }
 
 type Held = { kind: ProposalKind; proposal: Proposal };
+type JobContext = WorkContext & { current: () => boolean };
 
 /** Every proposal a stage holds, with its kind: on offer, accepted or merged. */
 function heldProposals(stage: Stage): Held[] {
@@ -210,6 +198,9 @@ function heldProposals(stage: Stage): Held[] {
 }
 
 type BranchTarget = Omit<BranchRecord, "incidentId" | "proposal">;
+
+const isBranch = (incidentId: string, branch: string) => (record: BranchRecord) =>
+  record.incidentId === incidentId && record.branch === branch;
 
 function branchOf({ kind, proposal }: Held): BranchTarget {
   return { kind, branch: proposal.pullRequest.branch, headSha: proposal.pullRequest.headSha };
@@ -286,7 +277,7 @@ export class IncidentService {
       const id = entry.incident.incidentId;
       entry.incident = this.restore(entry.incident, recovered.get(id) ?? []);
       if (entry.threadRefs?.some((ref) => ref !== undefined)) {
-        this.postToChat(entry, "incidents", resumedText(entry.incident));
+        this.postToChat(entry, resumedText(entry.incident));
       } else {
         entry.threads = this.postFirst(entry, restartedText(entry.incident));
       }
@@ -305,7 +296,7 @@ export class IncidentService {
     });
     // A search the server did not outlive left no runbook. A diagnosis just started waits for it.
     for (const entry of this.open.values()) {
-      const alert = this.alerts.get(entry.incident.issues[0]?.issueId ?? "");
+      const alert = this.primaryAlert(entry.incident);
       if (alert && !entry.incident.runbook) {
         entry.runbookSearched = this.searchRunbook(entry.incident.incidentId, alert);
       }
@@ -479,6 +470,7 @@ export class IncidentService {
 
   receiveAlert(alert: AlertFacts): IntakeResult {
     const now = this.options.now();
+    const seenAt = alert.firstSeenAt ?? now;
     const entries = [...this.open.values()];
     const owner = entries.find((entry) =>
       entry.incident.issues.some((issue) => issue.issueId === alert.issueId),
@@ -491,9 +483,9 @@ export class IncidentService {
           type: "issue_seen",
           issueId: alert.issueId,
           events: (issue?.events ?? 0) + 1,
-          lastSeenAt: alert.firstSeenAt ?? now,
+          lastSeenAt: seenAt,
         });
-        this.errorsAfterMerge(id, alert.firstSeenAt ?? now, now);
+        this.errorsAfterMerge(id, seenAt, now);
       });
       return { incidentId: id, outcome: "seen" };
     }
@@ -504,7 +496,7 @@ export class IncidentService {
       this.alerts.set(alert.issueId, alert);
       this.batch(() => {
         this.dispatch(id, { type: "issue_joined", issue: issueFrom(alert, now) });
-        this.errorsAfterMerge(id, alert.firstSeenAt ?? now, now);
+        this.errorsAfterMerge(id, seenAt, now);
       });
       return { incidentId: id, outcome: "joined" };
     }
@@ -581,7 +573,7 @@ export class IncidentService {
   private opened(entry: Entry, alert: AlertFacts): void {
     const { incident } = entry;
     const id = incident.incidentId;
-    const waiting = entry.incident.stage.phase === "queued";
+    const waiting = incident.stage.phase === "queued";
     entry.threads = this.postFirst(entry, triageText(incident, alert, waiting));
     this.options.ports.incidentLog.createIncident(incident).then(
       ({ pageId }) => this.dispatchLater(id, { type: "annotated", notionIncidentPageId: pageId }),
@@ -589,6 +581,10 @@ export class IncidentService {
     );
     entry.runbookSearched = this.searchRunbook(id, alert);
     this.refreshSeries(entry);
+  }
+
+  private primaryAlert(incident: Incident): AlertFacts | undefined {
+    return this.alerts.get(incident.issues[0]?.issueId ?? "");
   }
 
   private searchRunbook(id: string, alert: AlertFacts): Promise<void> {
@@ -607,41 +603,34 @@ export class IncidentService {
   // --- Commands --------------------------------------------------------------------------
 
   command(command: IncidentCommand): CommandResult {
-    const entry = this.open.get(command.incidentId);
-    if (!entry) {
-      return {
-        ok: false,
-        code: "unknown_incident",
-        message: NOT_ACTIVE,
-        incidentId: command.incidentId,
-      };
-    }
-    const before = entry.incident;
+    if (!this.open.has(command.incidentId)) return this.refused(command);
     const result = this.batch(() =>
       this.dispatch(command.incidentId, commandEvent(command, this.options.now())),
     );
     if (result.ok) return { ok: true };
-    const code = result.error.code === "not_acceptable" ? "not_acceptable" : "illegal_command";
-    const message =
-      result.error.code === "not_acceptable" ? result.error.reason : refusal(command, before);
-    return { ok: false, code, message, incidentId: command.incidentId };
+    if (result.error.code !== "not_acceptable") return this.refused(command);
+    const { reason } = result.error;
+    return { ok: false, code: "not_acceptable", message: reason, incidentId: command.incidentId };
+  }
+
+  /** A failed dispatch leaves the incident as it was, so the refusal reads its current stage. */
+  private refused(command: IncidentCommand | VoiceTweak): CommandResult {
+    const { incidentId } = command;
+    const entry = this.open.get(incidentId);
+    return entry
+      ? {
+          ok: false,
+          code: "illegal_command",
+          message: refusal(command, entry.incident),
+          incidentId,
+        }
+      : { ok: false, code: "unknown_incident", message: NOT_ACTIVE, incidentId };
   }
 
   /** Transcribes a spoken tweak and starts it if the fix can still be revised when the words arrive. */
   async voiceTweak(command: VoiceTweak): Promise<CommandResult> {
     const incidentId = command.incidentId;
-    const refused = (): CommandResult => {
-      const entry = this.open.get(incidentId);
-      return entry
-        ? {
-            ok: false,
-            code: "illegal_command",
-            message: refusal(command, entry.incident),
-            incidentId,
-          }
-        : { ok: false, code: "unknown_incident", message: NOT_ACTIVE, incidentId };
-    };
-    if (!this.revisable(incidentId)) return refused();
+    if (!this.revisable(incidentId)) return this.refused(command);
     const pcm = Buffer.from(command.pcmBase64, "base64");
     let transcript: string;
     try {
@@ -656,7 +645,7 @@ export class IncidentService {
       this.options.log(`Voice tweak for ${incidentId} heard ${JSON.stringify(transcript)}`);
       return { ok: false, code: "not_understood", message: NOT_UNDERSTOOD, incidentId };
     }
-    if (!this.revisable(incidentId)) return refused();
+    if (!this.revisable(incidentId)) return this.refused(command);
     this.batch(() =>
       this.dispatch(incidentId, {
         type: "revise_requested",
@@ -762,13 +751,10 @@ export class IncidentService {
     if (testedOn === this.main) return Promise.resolve();
     return this.withMain(repository, async () => {
       const head = await this.readMain();
-      if (head !== undefined && head !== this.main) this.dispatchMain(head);
+      if (head !== undefined && head !== this.main && !this.stopped) {
+        this.batch(() => this.mainMoved(head));
+      }
     });
-  }
-
-  private dispatchMain(sha: string): void {
-    if (this.stopped) return;
-    this.batch(() => this.mainMoved(sha));
   }
 
   // --- Work (4.3) ------------------------------------------------------------------------
@@ -813,7 +799,30 @@ export class IncidentService {
               ],
             }),
           },
-          (context) => this.revise(entry, key, work, context),
+          (context) =>
+            this.mechanical(
+              entry,
+              key,
+              "fix",
+              context.current,
+              () =>
+                this.options.ports.workshop.revise(
+                  { incident: forWork(entry.incident), instruction: work.instruction },
+                  context,
+                ),
+              (result, proposal) => {
+                if (result.ok) {
+                  this.postToChat(
+                    entry,
+                    tweakedText(work.instruction, proposal, this.options.handles),
+                  );
+                } else {
+                  this.options.log(
+                    `The revision of ${entry.incident.incidentId} arrived when the fix could not take it`,
+                  );
+                }
+              },
+            ),
         );
       case "prepare":
         return this.job(entry, key, { kind: work.proposal }, (context) =>
@@ -864,20 +873,20 @@ export class IncidentService {
     entry: Entry,
     key: string,
     pushes: { kind: ProposalKind; finalize?: (proposal: Proposal) => Proposal },
-    body: (context: WorkContext & { current: () => boolean }) => Promise<void>,
+    body: (context: JobContext) => Promise<void>,
   ): () => void {
     const controller = new AbortController();
     const current = () => !controller.signal.aborted && !this.stopped;
     const id = entry.incident.incidentId;
-    const context = {
+    const context: JobContext = {
       signal: controller.signal,
       current,
-      onStep: (step: Parameters<WorkContext["onStep"]>[0]) => {
+      onStep: (step) => {
         if (current() && entry.incident.stage.phase === "diagnosing") {
           this.dispatchLater(id, { type: "progress", step });
         }
       },
-      beforePush: ({ branch, headSha, proposal }: Parameters<WorkContext["beforePush"]>[0]) => {
+      beforePush: ({ branch, headSha, proposal }) => {
         if (!current() || this.open.get(id) !== entry) {
           throw new Error(`${id} no longer wants this work; nothing was pushed`);
         }
@@ -889,10 +898,7 @@ export class IncidentService {
           headSha,
           ...(proposal === undefined ? {} : { proposal: finalize(proposal) }),
         };
-        this.branches = [
-          ...this.branches.filter((known) => !(known.incidentId === id && known.branch === branch)),
-          record,
-        ];
+        this.branches = [...this.branches.filter((known) => !isBranch(id, branch)(known)), record];
         this.persist();
       },
     };
@@ -915,16 +921,12 @@ export class IncidentService {
     return this.dispatchLater(entry.incident.incidentId, event);
   }
 
-  private async diagnose(
-    entry: Entry,
-    key: string,
-    context: WorkContext & { current: () => boolean },
-  ): Promise<void> {
+  private async diagnose(entry: Entry, key: string, context: JobContext): Promise<void> {
     // The workshop shows the agent the runbook the incident carries, so the search goes first.
     await entry.runbookSearched;
     if (!context.current()) return;
     const { incident } = entry;
-    const alert = this.alerts.get(incident.issues[0]?.issueId ?? "");
+    const alert = this.primaryAlert(incident);
     const failed = (reason: string): IncidentEvent => ({
       type: "agent_failed",
       reason,
@@ -934,7 +936,7 @@ export class IncidentService {
       this.finish(entry, key, context.current, failed("The alert behind the incident was lost"));
       return;
     }
-    let diagnosed: Awaited<ReturnType<Ports["workshop"]["diagnose"]>>;
+    let diagnosed: Diagnosed;
     try {
       diagnosed = await this.options.ports.workshop.diagnose(
         { incident: forWork(incident), alert },
@@ -961,54 +963,14 @@ export class IncidentService {
     }
   }
 
-  private async revise(
-    entry: Entry,
-    key: string,
-    work: Extract<Work, { kind: "revise" }>,
-    context: WorkContext & { current: () => boolean },
-  ): Promise<void> {
-    const id = entry.incident.incidentId;
-    let proposal: Proposal;
-    try {
-      proposal = await this.options.ports.workshop.revise(
-        { incident: forWork(entry.incident), instruction: work.instruction },
-        context,
-      );
-    } catch (error) {
-      this.finish(entry, key, context.current, {
-        type: "proposal_failed",
-        proposal: "fix",
-        reason: oneLine(error),
-        at: this.options.now(),
-      });
-      return;
-    }
-    if (!context.current()) return;
-    await this.catchUpMain(entry.incident.repository, proposal.testedOn);
-    const result = this.finish(entry, key, context.current, {
-      type: "proposal_ready",
-      proposal: "fix",
-      value: proposal,
-      at: this.options.now(),
-    });
-    if (result?.ok) {
-      this.postToChat(
-        entry,
-        "incidents",
-        tweakedText(work.instruction, proposal, this.options.handles),
-      );
-    } else if (result) {
-      this.options.log(`The revision of ${id} arrived when the fix could not take it`);
-    }
-  }
-
-  /** A revert, rollback or re-test: the workshop's result becomes the slot's next state. */
+  /** A revision, revert, rollback or re-test: the workshop's result becomes the slot's next state. */
   private async mechanical(
     entry: Entry,
     key: string,
     kind: ProposalKind,
     current: () => boolean,
     call: () => Promise<Proposal>,
+    onResult?: (result: TransitionResult, proposal: Proposal) => void,
   ): Promise<void> {
     let proposal: Proposal;
     try {
@@ -1030,7 +992,9 @@ export class IncidentService {
       value: proposal,
       at: this.options.now(),
     });
-    if (result && !result.ok) {
+    if (!result) return;
+    if (onResult) onResult(result, proposal);
+    else if (!result.ok) {
       this.options.log(
         `The ${kind} of ${entry.incident.incidentId} arrived when it could not land`,
       );
@@ -1048,6 +1012,9 @@ export class IncidentService {
     // ACCEPT_MODE=ready: the PR is marked ready and a person merges it on GitHub. The incident
     // stays merging until GitHub says it merged, outside the lock so other merges go on.
     const waitForGitHub = (pullRequest: PullRequest) => {
+      const poll = () => {
+        cancelTimer = this.options.setTimer(() => void tick(), MERGE_POLL_MS);
+      };
       const tick = async () => {
         if (!current()) return;
         const { sourceControl } = this.options.ports;
@@ -1074,10 +1041,10 @@ export class IncidentService {
             reason: `PR #${pullRequest.number} was closed on GitHub without a merge`,
           });
         } else {
-          cancelTimer = this.options.setTimer(() => void tick(), MERGE_POLL_MS);
+          poll();
         }
       };
-      cancelTimer = this.options.setTimer(() => void tick(), MERGE_POLL_MS);
+      poll();
     };
     this.withMain(repository, async () => {
       if (!current()) return;
@@ -1112,7 +1079,6 @@ export class IncidentService {
           if (!current()) return;
           entry.work.delete(key);
           this.options.log(`Main moved to ${head} before ${id} merged; re-testing`);
-          if (this.stopped) return;
           this.batch(() => {
             this.dispatch(id, { type: "main_moved", main: { sha: head } });
             this.mainMoved(head);
@@ -1127,7 +1093,7 @@ export class IncidentService {
           );
           if (current()) {
             const merging = entry.incident as IncidentIn<"merging">;
-            this.postToChat(entry, "incidents", awaitingMergeText(merging, this.options.handles));
+            this.postToChat(entry, awaitingMergeText(merging, this.options.handles));
           }
           return pullRequest;
         }
@@ -1151,7 +1117,6 @@ export class IncidentService {
       });
       if (!current()) return;
       entry.work.delete(key);
-      if (this.stopped) return;
       this.batch(() => {
         this.dispatch(id, { type: "merge_failed", reason: error.message });
         if (recovered) this.dispatch(id, recovered);
@@ -1190,10 +1155,10 @@ export class IncidentService {
   // --- The watch (6.7) -------------------------------------------------------------------
 
   private watch(entry: Entry, key: string, until: number): () => void {
-    let stopped = false;
+    let cancelled = false;
     let cancelTimer: (() => void) | undefined;
     const id = entry.incident.incidentId;
-    const current = () => !stopped && !this.stopped && entry.work.has(key);
+    const current = () => !cancelled && !this.stopped && entry.work.has(key);
     const tick = async () => {
       const stage = entry.incident.stage;
       if (!current() || stage.phase !== "watching") return;
@@ -1237,7 +1202,7 @@ export class IncidentService {
     };
     queueMicrotask(() => void tick());
     return () => {
-      stopped = true;
+      cancelled = true;
       cancelTimer?.();
     };
   }
@@ -1253,7 +1218,7 @@ export class IncidentService {
         entry.rootCause = ready.stage.rootCause;
         if (entry.readyPinged) return;
         entry.readyPinged = true;
-        this.postToChat(entry, "incidents", readyText(ready, handles));
+        this.postToChat(entry, readyText(ready, handles));
         return;
       }
       case "watching": {
@@ -1268,20 +1233,16 @@ export class IncidentService {
           unchosen.map(branchOf),
           unchosenNote(incident.incidentId, merged.proposal),
         );
-        this.postToChat(entry, "incidents", watchingText(watching, this.options.watch.ms, handles));
+        this.postToChat(entry, watchingText(watching, this.options.watch.ms, handles));
         return;
       }
       case "regressed":
-        this.postToChat(
-          entry,
-          "incidents",
-          regressedText(incident as IncidentIn<"regressed">, handles),
-        );
+        this.postToChat(entry, regressedText(incident as IncidentIn<"regressed">, handles));
         return;
       case "resolved": {
         const resolved = incident as IncidentIn<"resolved">;
         const watchMs = this.options.watch.ms;
-        const firstSeenAt = this.alerts.get(incident.issues[0]?.issueId ?? "")?.firstSeenAt;
+        const firstSeenAt = this.primaryAlert(incident)?.firstSeenAt;
         this.owe(entry, {
           kind: "chat",
           incidentId: incident.incidentId,
@@ -1374,10 +1335,10 @@ export class IncidentService {
    * next start.
    */
   private discard(incidentId: string, targets: BranchTarget[], note: string): Promise<void> {
-    const recorded = (branch: string) => (record: BranchRecord) =>
-      record.incidentId === incidentId && record.branch === branch;
-    const missing = targets.filter((target) => !this.branches.some(recorded(target.branch)));
     if (targets.length === 0) return Promise.resolve();
+    const missing = targets.filter(
+      (target) => !this.branches.some(isBranch(incidentId, target.branch)),
+    );
     if (missing.length > 0) {
       this.branches = [...this.branches, ...missing.map((target) => ({ incidentId, ...target }))];
       if (!this.stopped) this.persist();
@@ -1394,8 +1355,7 @@ export class IncidentService {
     note: string,
     retryMs: number,
   ): Promise<void> {
-    const recorded = (record: BranchRecord) =>
-      record.incidentId === incidentId && record.branch === branch;
+    const recorded = isBranch(incidentId, branch);
     return this.options.ports.sourceControl.discardBranch(branch, note).then(
       () => {
         this.branches = this.branches.filter((record) => !recorded(record));
@@ -1541,8 +1501,9 @@ export class IncidentService {
     });
   }
 
-  private postToChat(entry: Entry, audience: ChatAudience, text: string): void {
+  private postToChat(entry: Entry, text: string): void {
     const id = entry.incident.incidentId;
+    const audience = "incidents";
     void entry.threads.then((threads) =>
       Promise.all(
         this.options.ports.chat.map((chat, index) => {

@@ -7,8 +7,9 @@ import {
   findIntegration,
   INTEGRATION_NAME,
   PLACEHOLDER_WEBHOOK,
+  SENTRY_ORG,
   SentryAdmin,
-  SentryApiError,
+  SentryAdminError,
   type SentryApp,
 } from "./sentry-admin";
 
@@ -16,7 +17,7 @@ import {
 // events-stats asks for. Sentry wants each scope's lower levels too.
 const SCOPES = ["event:read", "event:write", "org:read"];
 
-const org = process.env.SENTRY_ORG || "none-w04";
+const org = SENTRY_ORG;
 const project = process.env.SENTRY_PROJECT || "checkout-api";
 const admin = new SentryAdmin();
 const changes: string[] = [];
@@ -166,7 +167,7 @@ try {
   for (const change of changes) console.log(change);
   console.log(`Integration ${app.slug}, alert workflow ${workflowId}, project ${org}/${project}.`);
 } catch (error) {
-  if (error instanceof SentryApiError) {
+  if (error instanceof SentryAdminError) {
     console.error(`Sentry refused: ${error.message}`);
     if (error.status === 403 && error.path === "sentry-apps/") {
       console.error(

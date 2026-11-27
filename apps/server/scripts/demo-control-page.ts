@@ -81,7 +81,7 @@ export const PAGE = `<!doctype html>
   <div id="banner">Connecting…</div>
 </header>
 <main>
-  <div class="right" style="align-content:start">
+  <div class="right">
     <section class="card">
       <h2>Demo</h2>
       <div class="actions">

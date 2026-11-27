@@ -14,8 +14,11 @@ export async function touchedLines(ws: Workspace, base: string): Promise<Map<str
   for (const row of diff.split("\n")) {
     if (row.startsWith("--- ")) {
       const path = row.startsWith("--- a/") ? row.slice("--- a/".length) : undefined;
-      lines = path === undefined ? undefined : (touched.get(path) ?? new Set());
-      if (path !== undefined && lines) touched.set(path, lines);
+      lines = undefined;
+      if (path !== undefined) {
+        lines = touched.get(path) ?? new Set();
+        touched.set(path, lines);
+      }
       continue;
     }
     const hunk = /^@@ -(\d+)(?:,(\d+))? \+/.exec(row);
@@ -52,7 +55,7 @@ export async function checkSuspect(
   for (const [path, lines] of await touchedLines(ws, base)) {
     const blamed = await ws.blame(base, path).catch(() => []);
     if (blamed.some((row) => lines.has(row.line) && row.sha === sha && !row.boundary)) {
-      const subject = (await ws.git(["log", "-1", "--format=%s", sha])).trim();
+      const subject = await ws.subject(sha);
       return { sha, subject: subject.slice(0, SUBJECT_MAX_CHARS) };
     }
   }

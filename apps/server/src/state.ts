@@ -18,6 +18,14 @@ export function fakeRepositoryFile(stateFile: string): string {
   return join(dirname(stateFile), `${basename(stateFile, extname(stateFile))}.fake-github.json`);
 }
 
+/** Writes `value` as one JSON line to a temporary file, then renames it over `path`. */
+export function writeJsonAtomic(path: string, value: unknown, mode?: number): void {
+  const temporary = `${path}.${process.pid}.tmp`;
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(temporary, `${JSON.stringify(value)}\n`, mode === undefined ? {} : { mode });
+  renameSync(temporary, path);
+}
+
 export function emptyState(): PersistedState {
   return {
     version: 3,
@@ -34,7 +42,8 @@ export function emptyState(): PersistedState {
 
 /**
  * What the server keeps across restarts: the counter, the open incidents with their alerts and
- * notes, the closed incidents' issues, and the branches the workshop pushed.
+ * notes, the recent closed incidents, the closed incidents' issues, the branches the workshop
+ * pushed, and the effects a close still owes.
  */
 export interface StateStore {
   load(): PersistedState;
@@ -70,11 +79,8 @@ export class FileStateStore implements StateStore {
 
   save(state: PersistedState): void {
     this.state = state;
-    const temporary = `${this.path}.${process.pid}.tmp`;
     try {
-      mkdirSync(dirname(this.path), { recursive: true });
-      writeFileSync(temporary, `${JSON.stringify(state)}\n`);
-      renameSync(temporary, this.path);
+      writeJsonAtomic(this.path, state);
     } catch (error) {
       // A lost write risks a repeated number or a forgotten incident, which must not stop one.
       this.log(`state: could not write ${this.path}`, error);

@@ -10,7 +10,7 @@ import {
 import { z } from "zod";
 import { DEFAULT_HANDLES, type Handles } from "./chat-text";
 import type { DeepgramConfig } from "./deepgram";
-import { DEFAULT_FAKE_TRANSCRIPT } from "./fakes";
+import { DEFAULT_FAKE_TRANSCRIPT, FAKE_REPOSITORY } from "./fakes";
 import type { AcceptMode, GitHubAuth } from "./github";
 import type { NotionConfig } from "./notion";
 import { DEFAULT_POLL_INTERVAL_MS } from "./sentry-poller";
@@ -34,10 +34,20 @@ function listInWords(items: readonly string[]): string {
     : `${items.slice(0, -1).join(", ")} and ${items.at(-1)}`;
 }
 
+function invalid(message: string): Error {
+  return new Error(`Invalid server config:\n${message}`);
+}
+
+function parseEnv<S extends z.ZodType>(schema: S, env: Env): z.infer<S> {
+  const result = schema.safeParse(env);
+  if (!result.success) throw invalid(z.prettifyError(result.error));
+  return result.data;
+}
+
 function requiredWhen(missing: readonly string[], set: readonly string[]): Error {
   const verb = (list: readonly string[]) => (list.length === 1 ? "is" : "are");
-  return new Error(
-    `Invalid server config:\n${listInWords(missing)} ${verb(missing)} required when ${listInWords(set)} ${verb(set)} set.`,
+  return invalid(
+    `${listInWords(missing)} ${verb(missing)} required when ${listInWords(set)} ${verb(set)} set.`,
   );
 }
 
@@ -58,11 +68,6 @@ function credentialGroup<K extends string>(
   const missing = keys.filter((key) => values[key] === undefined);
   if (missing.length > 0) throw requiredWhen(missing, set);
   return values as Record<K, string>;
-}
-
-/** A variable that only modifies a group, such as a model override, needs the group present. */
-function onlyWithGroup(env: Env, key: string, group: readonly string[], present: boolean): void {
-  if (trimmed(env[key]) !== undefined && !present) throw requiredWhen(group, [key]);
 }
 
 const EnvSchema = z.object({
@@ -147,9 +152,6 @@ const EnvSchema = z.object({
   ),
 });
 
-/** The repository the incidents name when no GitHub group is set: the fake PRs' repository. */
-export const FAKE_REPOSITORY = "acme/checkout-api";
-
 export interface Config {
   port: number;
   sentryWebhookSecret: string;
@@ -209,27 +211,23 @@ export interface SentryConfig {
 }
 
 export function loadConfig(env: Env): Config {
-  const result = EnvSchema.safeParse(env);
-  if (!result.success) {
-    throw new Error(`Invalid server config:\n${z.prettifyError(result.error)}`);
-  }
-  const data = result.data;
+  const data = parseEnv(EnvSchema, env);
   if (data.WATCH_GRACE_MS >= data.WATCH_MS) {
-    throw new Error(
-      `Invalid server config:\nWATCH_GRACE_MS (${data.WATCH_GRACE_MS}) must be less than WATCH_MS (${data.WATCH_MS}).`,
+    throw invalid(
+      `WATCH_GRACE_MS (${data.WATCH_GRACE_MS}) must be less than WATCH_MS (${data.WATCH_MS}).`,
     );
   }
   const anthropic = credentialGroup(env, ["ANTHROPIC_API_KEY", "ANTHROPIC_MODEL"] as const);
   const github = loadGitHubConfig(env);
   const sentry = loadSentryConfig(env);
   return {
-    port: result.data.PORT,
-    sentryWebhookSecret: result.data.SENTRY_WEBHOOK_SECRET,
+    port: data.PORT,
+    sentryWebhookSecret: data.SENTRY_WEBHOOK_SECRET,
     ownerSecret: data.OWNER_SECRET,
     devicesFile: data.DEVICES_FILE ?? join(dirname(data.STATE_FILE), "devices.json"),
-    fakeAgentStepMs: result.data.FAKE_AGENT_STEP_MS,
-    fakeRetestMs: result.data.FAKE_RETEST_MS ?? result.data.FAKE_AGENT_STEP_MS,
-    services: result.data.SERVICES,
+    fakeAgentStepMs: data.FAKE_AGENT_STEP_MS,
+    fakeRetestMs: data.FAKE_RETEST_MS ?? data.FAKE_AGENT_STEP_MS,
+    services: data.SERVICES,
     stateFile: data.STATE_FILE,
     repository: github?.repo ?? FAKE_REPOSITORY,
     maxAgents: data.MAX_AGENTS,
@@ -274,17 +272,16 @@ const GITHUB_APP_KEYS = [
  * wins when both are set. demo:reset calls this too.
  */
 export function loadGitHubConfig(env: Env): GitHubConfig | undefined {
-  const parsed = EnvSchema.pick({ GITHUB_REPO: true, ACCEPT_MODE: true }).safeParse(env);
-  if (!parsed.success) {
-    throw new Error(`Invalid server config:\n${z.prettifyError(parsed.error)}`);
-  }
-  const acceptMode = parsed.data.ACCEPT_MODE;
+  const acceptMode = parseEnv(
+    EnvSchema.pick({ GITHUB_REPO: true, ACCEPT_MODE: true }),
+    env,
+  ).ACCEPT_MODE;
   if (GITHUB_APP_KEYS.some((key) => trimmed(env[key]) !== undefined)) {
     const group = credentialGroup(env, ["GITHUB_REPO", ...GITHUB_APP_KEYS] as const);
     if (!group) return undefined;
     for (const key of ["GITHUB_APP_ID", "GITHUB_APP_INSTALLATION_ID"] as const) {
       if (!/^\d+$/.test(group[key])) {
-        throw new Error(`Invalid server config:\n${key} must be a number, got ${group[key]}.`);
+        throw invalid(`${key} must be a number, got ${group[key]}.`);
       }
     }
     return {
@@ -308,16 +305,12 @@ function readPrivateKey(file: string): KeyObject {
     pem = readFileSync(file, "utf8");
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code ?? "unreadable";
-    throw new Error(
-      `Invalid server config:\nGITHUB_APP_PRIVATE_KEY_FILE ${file} cannot be read (${code}).`,
-    );
+    throw invalid(`GITHUB_APP_PRIVATE_KEY_FILE ${file} cannot be read (${code}).`);
   }
   try {
     return createPrivateKey(pem);
   } catch {
-    throw new Error(
-      `Invalid server config:\nGITHUB_APP_PRIVATE_KEY_FILE ${file} is not a PEM private key.`,
-    );
+    throw invalid(`GITHUB_APP_PRIVATE_KEY_FILE ${file} is not a PEM private key.`);
   }
 }
 
@@ -400,8 +393,8 @@ export interface VoiceConfig {
 /** The Deepgram group is DEEPGRAM_API_KEY alone; DEEPGRAM_MODEL only overrides the model. */
 export function loadVoiceConfig(env: Env): VoiceConfig {
   const group = credentialGroup(env, ["DEEPGRAM_API_KEY"] as const);
-  onlyWithGroup(env, "DEEPGRAM_MODEL", ["DEEPGRAM_API_KEY"], group !== undefined);
   const model = trimmed(env.DEEPGRAM_MODEL);
+  if (model !== undefined && !group) throw requiredWhen(["DEEPGRAM_API_KEY"], ["DEEPGRAM_MODEL"]);
   // FAKE_TRANSCRIPT is read raw: set to "" it is meaningful, not unset.
   const fakeTranscript = env.FAKE_TRANSCRIPT ?? DEFAULT_FAKE_TRANSCRIPT;
   return {

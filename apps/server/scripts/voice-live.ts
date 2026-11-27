@@ -23,8 +23,7 @@ if (!serverUrl) {
   console.error("Usage: voice:live <server-url>, e.g. http://localhost:8787");
   process.exit(1);
 }
-// Only OWNER_SECRET and PORT are read from .env, so no other credential enters this process. The
-// script pairs itself as the device "voice:live", replacing the one its last run paired.
+// The script pairs itself as the device "voice:live", replacing the one its last run paired.
 const { ownerSecret } = ownerTarget(serverUrl);
 const { token: hudToken } = await pairReplacing(serverUrl, ownerSecret, "voice:live");
 const socketUrl = new URL("/ws/hud", serverUrl);

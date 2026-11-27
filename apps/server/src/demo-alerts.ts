@@ -27,7 +27,7 @@ export function demoAlert(crash: DemoCrash): AlertFacts {
         issueId: "7867363999",
         title: "TypeError: Cannot read properties of undefined (reading 'length')",
         culprit: "POST /checkout/preview",
-        issueUrl: checkout.issueUrl.replace("7867363950", "7867363999"),
+        issueUrl: checkout.issueUrl.replace(checkout.issueId, "7867363999"),
         ...(top ? { stack: [{ ...top, line: top.line + 3 }, ...rest] } : {}),
       };
     case "inventory":
@@ -37,7 +37,7 @@ export function demoAlert(crash: DemoCrash): AlertFacts {
         service: FAKE_INVENTORY_SERVICE,
         title: "RangeError: Invalid array length",
         culprit: "POST /inventory/reserve",
-        issueUrl: checkout.issueUrl.replace("7867363950", FAKE_INVENTORY_ISSUE_ID),
+        issueUrl: checkout.issueUrl.replace(checkout.issueId, FAKE_INVENTORY_ISSUE_ID),
         level: "error",
         release: `${FAKE_INVENTORY_SERVICE}@1.8.0`,
         stack: [

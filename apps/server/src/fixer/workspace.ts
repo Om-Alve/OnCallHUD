@@ -130,18 +130,18 @@ export interface WorkspaceOptions {
   parentDir?: string;
 }
 
-export class Workspace {
-  private rules: { policy: RepoPolicy; commandFiles: Set<string> };
+type Author = { name: string; email: string };
 
+type Rules = { policy: RepoPolicy; commandFiles: Set<string> };
+
+export class Workspace {
   private constructor(
     readonly root: string,
     private readonly options: WorkspaceOptions,
-    readonly base: string,
+    private readonly base: string,
     private readonly depth: number,
-    rules: { policy: RepoPolicy; commandFiles: Set<string> },
-  ) {
-    this.rules = rules;
-  }
+    private rules: Rules,
+  ) {}
 
   /** Read from the base branch on the remote, never from files the agent can edit. */
   get policy(): RepoPolicy {
@@ -203,11 +203,7 @@ export class Workspace {
   }
 
   /** Reverts `commit` with one new commit; a conflict or an empty result throws one line. */
-  async revert(
-    commit: string,
-    author: { name: string; email: string },
-    signal?: AbortSignal,
-  ): Promise<void> {
+  async revert(commit: string, author: Author, signal?: AbortSignal): Promise<void> {
     const short = commit.slice(0, 7);
     const parents = (await this.git(["rev-list", "--parents", "-n", "1", commit]))
       .trim()
@@ -236,7 +232,7 @@ export class Workspace {
    */
   async merge(
     commit: string,
-    author: { name: string; email: string },
+    author: Author,
     signal?: AbortSignal,
   ): Promise<{ conflicts: string[] }> {
     const result = await this.tryGit(
@@ -397,12 +393,12 @@ export class Workspace {
       cwd: this.root,
       env: sandboxEnv(),
       timeoutMs: spec.timeoutMs,
-      ...(signal ? { signal } : {}),
+      signal,
     });
   }
 
   /** Resolves a model-supplied path; throws PathRejected when it leaves the workspace. */
-  async resolve(
+  private async resolve(
     path: string,
     intent: "read" | "write",
   ): Promise<{ absolute: string; relativePath: string }> {
@@ -477,7 +473,7 @@ export class Workspace {
   }
 
   /** Files and added plus removed lines that differ from `ref`, new untracked files included. */
-  async diffStat(ref: string): Promise<{ files: number; lines: number }> {
+  private async diffStat(ref: string): Promise<{ files: number; lines: number }> {
     await this.git(["add", "-A", "--intent-to-add"]);
     const rows = (await this.git(["diff", "--numstat", ref]))
       .split("\n")
@@ -497,11 +493,7 @@ export class Workspace {
   }
 
   /** Commits every change in the checkout, concluding a merge in progress; returns the sha. */
-  async commit(input: {
-    message: string;
-    author: { name: string; email: string };
-    signal?: AbortSignal;
-  }): Promise<string> {
+  async commit(input: { message: string; author: Author; signal?: AbortSignal }): Promise<string> {
     await this.git(["add", "-A"]);
     await this.git(
       [...identity(input.author), "commit", "-q", "--no-verify", "-m", input.message],
@@ -512,34 +504,17 @@ export class Workspace {
     return this.revParse("HEAD");
   }
 
-  async commitAndPush(input: {
-    branch: string;
-    message: string;
-    author: { name: string; email: string };
-    signal?: AbortSignal;
-  }): Promise<string> {
-    const sha = await this.commit(input);
-    await this.git(["push", "-q", "origin", `HEAD:refs/heads/${input.branch}`], {
-      signal: input.signal,
-    });
-    return sha;
-  }
-
-  git(args: string[], options: { signal?: AbortSignal | undefined } = {}): Promise<string> {
+  git(args: string[], options: { signal?: AbortSignal } = {}): Promise<string> {
     return runGit(args, { cwd: this.root, gitEnv: this.options.gitEnv, signal: options.signal });
   }
 
   /** Runs git and returns its exit code and output instead of throwing on a non-zero exit. */
-  async tryGit(
-    args: string[],
-    options: { signal?: AbortSignal | undefined } = {},
-  ): Promise<RunResult> {
-    return run("git", args, {
-      cwd: this.root,
-      env: await gitEnv(this.options.gitEnv),
-      timeoutMs: GIT_TIMEOUT_MS,
-      ...(options.signal ? { signal: options.signal } : {}),
-    });
+  tryGit(args: string[], options: { signal?: AbortSignal } = {}): Promise<RunResult> {
+    return tryRunGit(args, { cwd: this.root, gitEnv: this.options.gitEnv, signal: options.signal });
+  }
+
+  async subject(ref = "HEAD"): Promise<string> {
+    return (await this.git(["log", "-1", "--format=%s", ref])).trim();
   }
 
   async remove(): Promise<void> {
@@ -559,7 +534,7 @@ export interface BlamedLine {
 
 const GIT_TIMEOUT_MS = 60_000;
 
-async function gitEnv(
+async function isolatedGitEnv(
   extra: () => Promise<Record<string, string>>,
 ): Promise<Record<string, string>> {
   return {
@@ -572,27 +547,30 @@ async function gitEnv(
   };
 }
 
-async function runGit(
-  args: string[],
-  options: {
-    cwd: string;
-    gitEnv: () => Promise<Record<string, string>>;
-    signal: AbortSignal | undefined;
-  },
-): Promise<string> {
-  const result = await run("git", args, {
+interface GitRunOptions {
+  cwd: string;
+  gitEnv: () => Promise<Record<string, string>>;
+  signal: AbortSignal | undefined;
+}
+
+async function tryRunGit(args: string[], options: GitRunOptions): Promise<RunResult> {
+  return run("git", args, {
     cwd: options.cwd,
-    env: await gitEnv(options.gitEnv),
+    env: await isolatedGitEnv(options.gitEnv),
     timeoutMs: GIT_TIMEOUT_MS,
-    ...(options.signal ? { signal: options.signal } : {}),
+    signal: options.signal,
   });
+}
+
+async function runGit(args: string[], options: GitRunOptions): Promise<string> {
+  const result = await tryRunGit(args, options);
   if (result.code !== 0) {
     throw new Error(`git ${args[0]} failed: ${lastLine(result.output)}`);
   }
   return result.output;
 }
 
-function identity(author: { name: string; email: string }): string[] {
+function identity(author: Author): string[] {
   // No hooks run for commits the server makes: a fresh clone has none, and this makes sure.
   return [
     "-c",
@@ -622,10 +600,7 @@ function fetchBaseArgs(base: string, depth: number): string[] {
 }
 
 /** The policy from `base`, and the tracked files its commands name, which the agent may not edit. */
-async function readRules(
-  git: (args: string[]) => Promise<string>,
-  base: string,
-): Promise<{ policy: RepoPolicy; commandFiles: Set<string> }> {
+async function readRules(git: (args: string[]) => Promise<string>, base: string): Promise<Rules> {
   const policy = await readPolicy(git, base);
   const tracked = new Set((await git(["ls-files"])).split("\n"));
   const commandFiles = new Set([REPO_POLICY_FILE]);

@@ -64,7 +64,7 @@ export interface AuthRoutesOptions {
  * revoke devices). Neither says anything about incidents.
  */
 export function mountAuthRoutes(app: Hono, options: AuthRoutesOptions): void {
-  const { devices, desk, ownerSecret, now, log } = options;
+  const { devices, desk, ownerSecret, now, connected, log } = options;
   const claims = new RateLimiter(CLAIMS_PER_MINUTE, 60_000, now);
   const ownerFailures = new RateLimiter(OWNER_FAILURES_PER_MINUTE, 60_000, now);
 
@@ -130,7 +130,7 @@ export function mountAuthRoutes(app: Hono, options: AuthRoutesOptions): void {
     c.json({
       devices: devices
         .list()
-        .map((device) => ({ ...device, connected: options.connected(device.deviceId) })),
+        .map((device) => ({ ...device, connected: connected(device.deviceId) })),
     }),
   );
 

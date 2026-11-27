@@ -1,8 +1,8 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { readFileSync } from "node:fs";
 import type { AuthRefusal, DeviceIdentity } from "@oncall-hud/protocol";
 import { z } from "zod";
+import { writeJsonAtomic } from "./state";
 
 const DeviceRecordSchema = z.strictObject({
   deviceId: z.string().min(1),
@@ -72,10 +72,7 @@ export class FileDeviceStore implements DeviceStore {
   }
 
   save(devices: DeviceRecord[]): void {
-    const temporary = `${this.path}.${process.pid}.tmp`;
-    mkdirSync(dirname(this.path), { recursive: true });
-    writeFileSync(temporary, `${JSON.stringify({ version: 1, devices })}\n`, { mode: 0o600 });
-    renameSync(temporary, this.path);
+    writeJsonAtomic(this.path, { version: 1, devices }, 0o600);
   }
 }
 

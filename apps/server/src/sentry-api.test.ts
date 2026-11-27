@@ -1,6 +1,6 @@
 import { createHmac } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import type { HttpFetch } from "./github";
+import type { HttpFetch } from "./ports";
 import {
   clientSecretJwt,
   resetIssues,

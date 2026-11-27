@@ -2,7 +2,6 @@
 import {
   type AlertFacts,
   groupKey,
-  type Incident,
   type IncidentIn,
   type MatchedRunbook,
   type MergedChange,
@@ -13,6 +12,7 @@ import {
   FAKE_FIX_DETAIL,
   FAKE_FIX_SUMMARY,
   FAKE_MAIN_SHA,
+  FAKE_REPOSITORY,
   FAKE_ROOT_CAUSE,
   fakeSha,
 } from "./fakes";
@@ -43,7 +43,7 @@ export function sampleQueued(
     incidentId,
     service: alert.service,
     severity: severityOf(alert.level),
-    repository: "acme/checkout-api",
+    repository: FAKE_REPOSITORY,
     groupKey: groupKey(alert),
     issues: [
       {
@@ -87,19 +87,15 @@ export function sampleMerged(mergedAt: number, proposal: Proposal = sampleFix())
 export function sampleResolved(
   alert: AlertFacts,
   times: { openedAt: number; mergedAt: number; resolvedAt: number },
-  options: { runbook?: MatchedRunbook; proposal?: Proposal } = {},
+  options: { runbook?: MatchedRunbook } = {},
 ): IncidentIn<"resolved"> {
   return {
     ...sampleQueued(alert, times.openedAt),
     ...(options.runbook ? { runbook: options.runbook } : {}),
     stage: {
       phase: "resolved",
-      merged: sampleMerged(times.mergedAt, options.proposal),
+      merged: sampleMerged(times.mergedAt),
       resolvedAt: times.resolvedAt,
     },
   };
-}
-
-export function withStage(incident: Incident, stage: Incident["stage"]): Incident {
-  return { ...incident, stage };
 }

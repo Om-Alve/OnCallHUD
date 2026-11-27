@@ -275,21 +275,22 @@ class Session {
       problems.push(
         `the last test run did not pass completely (${describeTests(last.run).split("\n")[0]})`,
       );
-    } else if (!last.run.counted) {
-      // Without a count, the changed-test-file rule below stands in for these two.
-    } else if (this.rules.requireAddedTest && last.run.total <= testsBefore) {
-      problems.push(
-        `the suite has ${last.run.total} tests, as many as before your edits (${testsBefore}); add a test that fails without the fix`,
-      );
-    } else if (!this.rules.requireAddedTest && last.run.total < testsBefore) {
-      problems.push(
-        `the suite has ${last.run.total} tests, fewer than before (${testsBefore}); do not remove tests`,
-      );
+    } else if (last.run.counted) {
+      if (this.rules.requireAddedTest && last.run.total <= testsBefore) {
+        problems.push(
+          `the suite has ${last.run.total} tests, as many as before your edits (${testsBefore}); add a test that fails without the fix`,
+        );
+      } else if (!this.rules.requireAddedTest && last.run.total < testsBefore) {
+        problems.push(
+          `the suite has ${last.run.total} tests, fewer than before (${testsBefore}); do not remove tests`,
+        );
+      }
     }
     const changed = await this.workspace.changedFiles(this.rules.baseRef);
     if (!changed.some((path) => !isTestFile(path))) {
       problems.push("no non-test source file differs from main; the fix must change source code");
     }
+    // Without a count, a changed test file stands in for the test-count rules above.
     if (last && !last.run.counted && this.rules.requireAddedTest && !changed.some(isTestFile)) {
       problems.push(
         "no test file differs from main; the test runner gives no count, so add the regression test to a test file",

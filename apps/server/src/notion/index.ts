@@ -15,18 +15,14 @@ export interface NotionAdapters {
   ready(): Promise<void>;
 }
 
-const built = new WeakMap<NotionConfig, NotionAdapters>();
-
 /** Both ports share one client and one database lookup. */
 export function notionAdapters(
   config: NotionConfig,
   log: (message: string, error?: unknown) => void,
 ): NotionAdapters {
-  const existing = built.get(config);
-  if (existing) return existing;
   const client = new NotionClient({ token: config.token });
   const databases = lazyDatabases(client, config.parentPageId);
-  const adapters = {
+  return {
     ready: async () => {
       await databases();
       log("notion: found the Runbooks and Incident Log databases");
@@ -34,6 +30,4 @@ export function notionAdapters(
     incidentLog: new NotionIncidentLog({ client, databases }),
     runbooks: new NotionRunbooks({ client, databases }),
   };
-  built.set(config, adapters);
-  return adapters;
 }

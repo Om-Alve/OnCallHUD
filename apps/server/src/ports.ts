@@ -7,6 +7,8 @@ import type {
 } from "@oncall-hud/protocol";
 import type { Workshop } from "./workshop";
 
+export type HttpFetch = (url: string, init: RequestInit) => Promise<Response>;
+
 export interface MergeResult {
   status: Extract<PullRequestStatus, "MERGED" | "APPROVED">;
   /**

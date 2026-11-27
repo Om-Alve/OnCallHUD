@@ -5,7 +5,6 @@ import {
   type Incident,
   type IncidentIn,
   type Proposal,
-  type ProposalKind,
   type ReadyStage,
   type TestRun,
 } from "@oncall-hud/protocol";
@@ -17,8 +16,6 @@ export interface Handles {
 }
 
 export const DEFAULT_HANDLES: Handles = { onCall: "@om", backup: "@maya" };
-
-const KIND: Record<ProposalKind, string> = { fix: "fix", revert: "revert", rollback: "rollback" };
 
 export function testsText(tests: TestRun): string {
   return tests.kind === "counted"
@@ -95,14 +92,14 @@ export function watchingText(
 ): string {
   const { kind, proposal, acceptedBy } = incident.stage.merged;
   const pr = proposal.pullRequest;
-  return `✅ ${handles.onCall} approved the ${KIND[kind]} for ${incident.incidentId} (PR #${pr.number}) ${fromDevice(acceptedBy)} — merged, watching errors for ${minutes(watchMs)}.\n${pr.url}`;
+  return `✅ ${handles.onCall} approved the ${kind} for ${incident.incidentId} (PR #${pr.number}) ${fromDevice(acceptedBy)} — merged, watching errors for ${minutes(watchMs)}.\n${pr.url}`;
 }
 
 /** ACCEPT_MODE=ready: the accepted PR is ready for review, and a person merges it on GitHub. */
 export function awaitingMergeText(incident: IncidentIn<"merging">, handles: Handles): string {
   const { kind } = incident.stage.accepted;
   const pr = acceptedProposal(incident.stage).pullRequest;
-  return `👀 ${handles.onCall} accepted the ${KIND[kind]} for ${incident.incidentId} via Even G2 — PR #${pr.number} is ready for review and waits for a merge on GitHub; the watch starts once it is merged.\n${pr.url}`;
+  return `👀 ${handles.onCall} accepted the ${kind} for ${incident.incidentId} via Even G2 — PR #${pr.number} is ready for review and waits for a merge on GitHub; the watch starts once it is merged.\n${pr.url}`;
 }
 
 export function regressedText(incident: IncidentIn<"regressed">, handles: Handles): string {
@@ -117,7 +114,7 @@ export function resolvedText(
 ): string {
   const { kind, proposal, acceptedBy } = incident.stage.merged;
   const pr = proposal.pullRequest;
-  return `✅ ${incident.incidentId} resolved: no errors for ${minutes(watchMs)} after ${handles.onCall} merged the ${KIND[kind]} (PR #${pr.number}) ${fromDevice(acceptedBy)}.\n${pr.url}`;
+  return `✅ ${incident.incidentId} resolved: no errors for ${minutes(watchMs)} after ${handles.onCall} merged the ${kind} (PR #${pr.number}) ${fromDevice(acceptedBy)}.\n${pr.url}`;
 }
 
 export function escalatedText(incident: IncidentIn<"escalated">, handles: Handles): string {

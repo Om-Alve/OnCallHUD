@@ -77,8 +77,9 @@ async function stopDemo(): Promise<string> {
 function runReset(): Promise<number> {
   mkdirSync(cfg.logDir, { recursive: true });
   const log = openSync(logPath(cfg, "reset"), "w");
-  const child = spawn(memberSpec(cfg, "server").command, ["scripts/demo-reset.ts"], {
-    cwd: memberSpec(cfg, "server").cwd,
+  const { command, cwd } = memberSpec(cfg, "server");
+  const child = spawn(command, ["scripts/demo-reset.ts"], {
+    cwd,
     env: process.env,
     stdio: ["ignore", log, log],
   });
@@ -188,10 +189,10 @@ async function readJson(req: IncomingMessage): Promise<Record<string, unknown>> 
 }
 
 const ACTIONS: Record<string, (body: Record<string, unknown>) => Promise<string>> = {
-  start: (body) => startDemo(body),
-  stop: () => stopDemo(),
-  reset: () => resetDemo(),
-  trigger: () => triggerCrash(),
+  start: startDemo,
+  stop: stopDemo,
+  reset: resetDemo,
+  trigger: triggerCrash,
   simulator: async () => {
     await startIfStopped("simulator");
     return "Simulator opened.";

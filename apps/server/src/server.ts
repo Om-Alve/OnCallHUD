@@ -16,7 +16,7 @@ import { Hono } from "hono";
 import { cors } from "hono/cors";
 import { type WebSocket, WebSocketServer } from "ws";
 import { z } from "zod";
-import { mountAuthRoutes } from "./auth-routes";
+import { type AuthRoutesOptions, mountAuthRoutes } from "./auth-routes";
 import type { Config } from "./config";
 import { DemoCrashSchema, demoAlert } from "./demo-alerts";
 import { crashBurst, LiveCrashSchema } from "./demo-crash";
@@ -46,19 +46,13 @@ function upgradeDevice(
 
 type AppEnv = { Variables: { device: DeviceIdentity } };
 
-export interface AppAuth {
-  devices: DeviceRegistry;
-  desk: PairingDesk;
-  /** Open sockets per device id, for the owner's device list. */
-  connected: (deviceId: string) => number;
-  now: () => number;
-}
+export type AppAuth = Omit<AuthRoutesOptions, "ownerSecret" | "log">;
 
 export function createApp(
   service: IncidentService,
   config: Config,
   auth: AppAuth,
-  log: Logger = () => {},
+  log: Logger,
 ): Hono<AppEnv> {
   const app = new Hono<AppEnv>();
   // Any origin: the phone WebView's origin is not known without hardware, and no browser sends
@@ -154,13 +148,13 @@ function send(socket: WebSocket, message: ServerMessage): void {
   if (socket.readyState === socket.OPEN) socket.send(JSON.stringify(message));
 }
 
-function refused(socket: WebSocket, result: CommandResult): void {
+function sendRefusal(socket: WebSocket, result: CommandResult): void {
   if (result.ok) return;
   send(socket, {
     type: "ERROR",
     code: result.code,
     message: result.message,
-    ...(result.incidentId === undefined ? {} : { incidentId: result.incidentId }),
+    incidentId: result.incidentId,
   });
 }
 
@@ -206,10 +200,10 @@ function attachHud(
       // The identity is the socket's, whatever the frame claims.
       const command = { ...parsed.message, device };
       if (command.type === "VOICE_TWEAK") {
-        void service.voiceTweak(command).then((result) => refused(socket, result));
+        void service.voiceTweak(command).then((result) => sendRefusal(socket, result));
         return;
       }
-      refused(socket, service.command(command));
+      sendRefusal(socket, service.command(command));
     });
   });
 }

@@ -1,8 +1,8 @@
 import { createHmac, randomUUID } from "node:crypto";
 import { z } from "zod";
 import type { SentryAuth, SentryInstallationAuth } from "./config";
-import type { HttpFetch } from "./github";
-import type { Metrics } from "./ports";
+import type { HttpFetch, Metrics } from "./ports";
+import { type MintedToken, TokenCache } from "./token-cache";
 
 export interface SentryApiOptions {
   auth: SentryAuth;
@@ -18,10 +18,7 @@ const MINUTE_MS = 60_000;
 
 /** A Sentry failure with a one-line message a person can act on. */
 export class SentryApiError extends Error {
-  constructor(
-    message: string,
-    readonly status: number,
-  ) {
+  constructor(message: string) {
     super(message);
     this.name = "SentryApiError";
   }
@@ -75,22 +72,15 @@ function failure(method: string, path: string, status: number, text: string): Se
   const detail = text.replace(/\s+/g, " ").trim().slice(0, 200);
   return new SentryApiError(
     `Sentry ${method} ${path.split("?")[0]} answered ${status}${detail ? `: ${detail}` : ""}`,
-    status,
   );
-}
-
-interface MintedToken {
-  token: string;
-  expiresAtMs: number;
 }
 
 export class SentryApi {
   private readonly fetch: HttpFetch;
   private readonly apiUrl: string;
   private readonly now: () => number;
-  private cached?: MintedToken;
   // Each mint revokes the installation's previous token, so concurrent callers share one mint.
-  private minting?: Promise<MintedToken>;
+  private installationTokens?: TokenCache;
 
   constructor(readonly options: SentryApiOptions) {
     this.fetch = options.fetch ?? ((url, init) => fetch(url, init));
@@ -120,18 +110,12 @@ export class SentryApi {
   private async token(): Promise<string> {
     const auth = this.options.auth;
     if ("token" in auth) return auth.token;
-    if (this.cached && this.cached.expiresAtMs - this.now() > TOKEN_MARGIN_MS) {
-      return this.cached.token;
-    }
-    this.minting ??= this.mintToken(auth)
-      .then((minted) => {
-        this.cached = minted;
-        return minted;
-      })
-      .finally(() => {
-        this.minting = undefined;
-      });
-    return (await this.minting).token;
+    this.installationTokens ??= new TokenCache({
+      mint: () => this.mintToken(auth),
+      marginMs: TOKEN_MARGIN_MS,
+      now: this.now,
+    });
+    return this.installationTokens.get();
   }
 
   private async request(method: string, path: string, body?: unknown): Promise<unknown> {
@@ -149,7 +133,7 @@ export class SentryApi {
     // Another process minting for the same installation (demo:reset, a second server) revokes ours.
     if (response.status === 401 && "installationId" in this.options.auth) {
       await response.body?.cancel();
-      if (this.cached?.token === token) this.cached = undefined;
+      this.installationTokens?.drop(token);
       response = await send(await this.token());
     }
     const text = await response.text();
@@ -166,7 +150,18 @@ export class SentryApi {
   async issuesErrorsPerMinute(issueIds: string[], nowMs: number): Promise<number[]> {
     const endMs = (Math.floor(nowMs / MINUTE_MS) + 1) * MINUTE_MS;
     const startMs = endMs - SERIES_MINUTES * MINUTE_MS;
-    const body = await this.eventsStats(issueIds, startMs, endMs);
+    const query = new URLSearchParams({
+      dataset: "errors",
+      yAxis: "count()",
+      interval: "1m",
+      start: new Date(startMs).toISOString(),
+      end: new Date(endMs).toISOString(),
+      query: `issue.id:[${issueIds.join(",")}]`,
+    });
+    const body = await this.request(
+      "GET",
+      `organizations/${this.options.org}/events-stats/?${query}`,
+    );
     return toPerMinuteSeries(body, startMs);
   }
 
@@ -188,18 +183,6 @@ export class SentryApi {
     return EventsCountSchema.parse(body).data.reduce((sum, row) => sum + row["count()"], 0);
   }
 
-  private eventsStats(issueIds: string[], startMs: number, endMs: number): Promise<unknown> {
-    const query = new URLSearchParams({
-      dataset: "errors",
-      yAxis: "count()",
-      interval: "1m",
-      start: new Date(startMs).toISOString(),
-      end: new Date(endMs).toISOString(),
-      query: `issue.id:[${issueIds.join(",")}]`,
-    });
-    return this.request("GET", `organizations/${this.options.org}/events-stats/?${query}`);
-  }
-
   async unresolvedIssueIds(): Promise<string[]> {
     const { org, project } = this.options;
     const body = await this.request(
@@ -209,13 +192,12 @@ export class SentryApi {
     return IssueListSchema.parse(body).map((issue) => issue.id);
   }
 
-  private issuesPath(ids: string[]): string {
-    const query = new URLSearchParams(ids.map((id): [string, string] => ["id", id]));
-    return `projects/${this.options.org}/${this.options.project}/issues/?${query}`;
-  }
-
   async resolveIssues(ids: string[]): Promise<void> {
-    await this.request("PUT", this.issuesPath(ids), { status: "resolved" });
+    const { org, project } = this.options;
+    const query = new URLSearchParams(ids.map((id): [string, string] => ["id", id]));
+    await this.request("PUT", `projects/${org}/${project}/issues/?${query}`, {
+      status: "resolved",
+    });
   }
 }
 

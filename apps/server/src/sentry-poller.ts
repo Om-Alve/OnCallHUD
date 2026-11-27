@@ -1,4 +1,4 @@
-import type { AlertFacts, StackFrame } from "@oncall-hud/protocol";
+import { type AlertFacts, AlertLevelSchema, type StackFrame } from "@oncall-hud/protocol";
 import { z } from "zod";
 import type { Logger } from "./incident-service";
 import type { SentryApi } from "./sentry-api";
@@ -33,7 +33,7 @@ const PAGE_SIZE = 100;
 // event, or its first event after a resolve. "ongoing" and "escalating" never open one.
 const FRESH = new Set(["new", "regressed"]);
 
-const LevelSchema = z.enum(["fatal", "error", "warning", "info", "debug"]).catch("error");
+const LevelSchema = AlertLevelSchema.catch("error");
 
 const IssueSchema = z.object({
   id: z.string().min(1),
@@ -235,7 +235,9 @@ export class SentryIssuePoller implements AlertSource {
     const reason = error instanceof Error ? error.message : String(error);
     if (reason !== this.lastFailure) {
       this.lastFailure = reason;
-      this.options.log(`sentry poll: ${reason.split("\n")[0]}; retrying with backoff up to 30 s`);
+      this.options.log(
+        `sentry poll: ${reason.split("\n")[0]}; retrying with backoff up to ${MAX_BACKOFF_MS / 1000} s`,
+      );
     }
     return delay;
   }

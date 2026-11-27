@@ -1,6 +1,5 @@
 // The only place that picks fake or real adapters. A port is real only when its whole
 // credential group is present; a partial group is a startup error naming the missing variable.
-// One function per port, so each adapter phase edits only its own function and config group.
 import type { Config } from "./config";
 import { DeepgramTranscriber } from "./deepgram";
 import {
@@ -16,7 +15,7 @@ import {
 import { createWorkshop } from "./fixer";
 import { GitHubSourceControl } from "./github";
 import type { Logger } from "./incident-service";
-import { notionAdapters } from "./notion";
+import { type NotionAdapters, notionAdapters } from "./notion";
 import type {
   ChatChannel,
   IncidentLog,
@@ -91,18 +90,17 @@ function chat(config: Config, log: Logger): Chosen<ChatChannel[]> {
   return { adapter: "slack", port: [slack] };
 }
 
-function incidentLog(config: Config, log: Logger): Chosen<IncidentLog> {
-  if (!config.notion) return { adapter: "fake", port: new FakeIncidentLog({ log }) };
-  const notion = notionAdapters(config.notion, log);
+function incidentLog(notion: NotionAdapters | undefined, log: Logger): Chosen<IncidentLog> {
+  if (!notion) return { adapter: "fake", port: new FakeIncidentLog({ log }) };
   return { adapter: "notion", port: notion.incidentLog, ready: notion.ready };
 }
 
-function runbooks(config: Config, log: Logger): Chosen<Runbooks> {
-  if (!config.notion) return { adapter: "fake", port: new FakeRunbooks() };
-  return { adapter: "notion", port: notionAdapters(config.notion, log).runbooks };
+function runbooks(notion: NotionAdapters | undefined): Chosen<Runbooks> {
+  if (!notion) return { adapter: "fake", port: new FakeRunbooks() };
+  return { adapter: "notion", port: notion.runbooks };
 }
 
-function metrics(_config: Config, _log: Logger, sentry?: SentryApi): Chosen<Metrics> {
+function metrics(sentry?: SentryApi): Chosen<Metrics> {
   if (!sentry) return { adapter: "fake", port: new FakeMetrics() };
   return { adapter: "sentry", port: new SentryMetrics(sentry) };
 }
@@ -115,7 +113,7 @@ function alertSource(config: Config, log: Logger, sentry?: SentryApi): Chosen<Al
   return { adapter: "sentry-poll", port: new SentryIssuePoller({ api: sentry, intervalMs, log }) };
 }
 
-function transcriber(config: Config, _log: Logger): Chosen<Transcriber> {
+function transcriber(config: Config): Chosen<Transcriber> {
   if (!config.voice.deepgram) {
     return { adapter: "fake", port: new FakeTranscriber(config.voice.fakeTranscript) };
   }
@@ -124,7 +122,6 @@ function transcriber(config: Config, _log: Logger): Chosen<Transcriber> {
 
 /** Builds every port and logs one line naming the adapter each one uses. */
 export function buildPorts(config: Config, log: Logger): BuiltPorts {
-  const chosenRunbooks = runbooks(config, log);
   // One client, because each token it mints for the installation revokes the one before.
   const sentry = config.sentry && new SentryApi(config.sentry);
   // One GitHub client for merges and the workshop's pushes, so they share installation tokens.
@@ -133,15 +130,16 @@ export function buildPorts(config: Config, log: Logger): BuiltPorts {
   const repository = new FakeRepository(config.repository, {
     file: fakeRepositoryFile(config.stateFile),
   });
+  const notion = config.notion && notionAdapters(config.notion, log);
   const chosen = {
     workshop: workshop(config, log, github, repository),
     sourceControl: sourceControl(config, github, repository),
     chat: chat(config, log),
-    incidentLog: incidentLog(config, log),
-    runbooks: chosenRunbooks,
-    metrics: metrics(config, log, sentry),
+    incidentLog: incidentLog(notion, log),
+    runbooks: runbooks(notion),
+    metrics: metrics(sentry),
     alertSource: alertSource(config, log, sentry),
-    transcriber: transcriber(config, log),
+    transcriber: transcriber(config),
   };
   const summary = Object.entries(chosen)
     .map(([name, { adapter }]) => `${name}=${adapter}`)

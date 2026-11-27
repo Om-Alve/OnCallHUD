@@ -89,7 +89,7 @@ let stackToken: { name: string; token: string } | undefined;
  */
 export async function serverAuth(
   cfg: StackConfig,
-  name: string,
+  name: OwnerKind,
 ): Promise<{ Authorization: string }> {
   if (stackToken?.name !== name) {
     const paired = await pairReplacing(serverUrl(cfg), cfg.env.OWNER_SECRET ?? "", name);
@@ -421,7 +421,7 @@ async function memberState(cfg: StackConfig, name: MemberName): Promise<MemberSt
   }
 }
 
-export async function stackStatus(cfg: StackConfig, logLines = 60): Promise<StackStatus> {
+export async function stackStatus(cfg: StackConfig): Promise<StackStatus> {
   const stack = runningStack(cfg);
   const members = await Promise.all(
     MEMBER_NAMES.map(async (name): Promise<MemberStatus> => {
@@ -436,7 +436,7 @@ export async function stackStatus(cfg: StackConfig, logLines = 60): Promise<Stac
         port: spec.port ?? null,
         pid: running ? (recorded?.pid ?? null) : null,
         state,
-        log: tailFile(logPath(cfg, name), logLines),
+        log: tailFile(logPath(cfg, name), 60),
       };
     }),
   );

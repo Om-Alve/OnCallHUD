@@ -35,28 +35,18 @@ export function bareRepo(files: Record<string, string>): string {
   const bare = join(root, "remote.git");
   mkdirSync(work);
   git(["init", "-q", "-b", "main", work], root);
-  for (const [path, content] of Object.entries(files)) {
-    mkdirSync(dirname(join(work, path)), { recursive: true });
-    writeFileSync(join(work, path), content);
-  }
-  git(["add", "-A"], work);
-  git(["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "init"], work);
+  commitAll(work, files, "init");
   git(["clone", "-q", "--bare", work, bare], root);
   return bare;
 }
 
-/** Commits `files` on a new `branch` from main of the bare repo `bare` and pushes it. */
-export function pushBranch(bare: string, branch: string, files: Record<string, string>): void {
-  const work = join(tempRoot("oncall-test-branch-"), "work");
-  git(["clone", "-q", bare, work], tmpdir());
-  git(["checkout", "-q", "-b", branch], work);
+function commitAll(work: string, files: Record<string, string>, message: string): void {
   for (const [path, content] of Object.entries(files)) {
     mkdirSync(dirname(join(work, path)), { recursive: true });
     writeFileSync(join(work, path), content);
   }
   git(["add", "-A"], work);
-  git(["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "edit"], work);
-  git(["push", "-q", "origin", branch], work);
+  git(["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", message], work);
 }
 
 /**
@@ -75,15 +65,7 @@ export function commitTo(
     ["checkout", "-q", ...(exists ? [branch] : ["-b", branch, `origin/${input.from ?? "main"}`])],
     work,
   );
-  for (const [path, content] of Object.entries(input.files)) {
-    mkdirSync(dirname(join(work, path)), { recursive: true });
-    writeFileSync(join(work, path), content);
-  }
-  git(["add", "-A"], work);
-  git(
-    ["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", input.message],
-    work,
-  );
+  commitAll(work, input.files, input.message);
   git(["push", "-q", "origin", branch], work);
   return git(["rev-parse", "HEAD"], work).trim();
 }

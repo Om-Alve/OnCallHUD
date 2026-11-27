@@ -1,6 +1,6 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { readFileSync } from "node:fs";
-import type { AlertFacts, StackFrame } from "@oncall-hud/protocol";
+import { type AlertFacts, AlertLevelSchema, type StackFrame } from "@oncall-hud/protocol";
 import { z } from "zod";
 
 export const FIXTURE_PATH = new URL("../fixtures/sentry-event-alert.json", import.meta.url);
@@ -61,7 +61,7 @@ const EventAlertSchema = z.object({
       issue_id: z.string().min(1),
       title: z.string().min(1),
       culprit: z.string().nullish(),
-      level: z.enum(["fatal", "error", "warning", "info", "debug"]),
+      level: AlertLevelSchema,
       url: z.string().regex(PROJECT_FROM_EVENT_URL, "event url does not name a project"),
       web_url: z.string().min(1),
       environment: z.string().nullish().catch(undefined),

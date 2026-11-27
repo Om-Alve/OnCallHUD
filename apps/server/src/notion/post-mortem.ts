@@ -1,10 +1,10 @@
-import type {
-  AppliedTweak,
-  DeviceIdentity,
-  IncidentIn,
-  MergedChange,
-  ProposalKind,
-  TestRun,
+import {
+  type AppliedTweak,
+  type DeviceIdentity,
+  formatDuration,
+  type IncidentIn,
+  type MergedChange,
+  type TestRun,
 } from "@oncall-hud/protocol";
 import type { PostMortemDetails as PortDetails } from "../ports";
 import {
@@ -20,22 +20,6 @@ import {
   paragraph,
   todo,
 } from "./blocks";
-
-/** "42 s", "1 min 42 s", "2 min", "1 h 5 min". */
-export function formatDuration(ms: number): string {
-  const totalSeconds = Math.max(0, Math.round(ms / 1000));
-  if (totalSeconds < 60) return `${totalSeconds} s`;
-  const totalMinutes = Math.floor(totalSeconds / 60);
-  if (totalMinutes < 60) {
-    const seconds = totalSeconds % 60;
-    return seconds === 0 ? `${totalMinutes} min` : `${totalMinutes} min ${seconds} s`;
-  }
-  const hours = Math.floor(totalMinutes / 60);
-  const minutes = totalMinutes % 60;
-  return minutes === 0 ? `${hours} h` : `${hours} h ${minutes} min`;
-}
-
-const KIND: Record<ProposalKind, string> = { fix: "fix", revert: "revert", rollback: "rollback" };
 
 // Runbooks from the fake adapter carry ids that are not Notion pages; a mention of one fails.
 const NOTION_ID = /^[0-9a-f]{8}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{12}$/i;
@@ -134,7 +118,7 @@ function timeline(
     ),
     entry(
       merged.mergedAt,
-      `${KIND[merged.kind]} approved ${fromGlasses(merged.acceptedBy)}; ${prLabel(merged)} merged.`,
+      `${merged.kind} approved ${fromGlasses(merged.acceptedBy)}; ${prLabel(merged)} merged.`,
     ),
     entry(
       resolvedAt,
@@ -250,7 +234,7 @@ export function postMortemBlocks(
       "green_background",
       bold(resolvedIn),
       raised,
-      `${traced}${KIND[merged.kind]} in `,
+      `${traced}${merged.kind} in `,
       link(prLabel(merged), pr.url),
       ` (${testsLine(merged.proposal.tests)}), which the on-call engineer approved from Even G2 glasses. No errors came back for ${formatDuration(details.watchMs)} after the merge.`,
     ),

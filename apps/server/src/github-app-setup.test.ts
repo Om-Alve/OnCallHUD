@@ -4,7 +4,6 @@ import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import type { HttpFetch } from "./github";
 import {
   APP_PERMISSIONS,
   type AppSetupOptions,
@@ -12,6 +11,7 @@ import {
   appName,
   runAppSetup,
 } from "./github-app-setup";
+import type { HttpFetch } from "./ports";
 
 const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
 const PEM = String(privateKey.export({ type: "pkcs1", format: "pem" }));

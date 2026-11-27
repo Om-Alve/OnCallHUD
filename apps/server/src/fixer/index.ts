@@ -20,12 +20,7 @@ export function createWorkshop(
 ): Workshop {
   const { anthropic, github } = config;
   return new ClaudeWorkshop({
-    model: new AnthropicModel({
-      apiKey: anthropic.apiKey,
-      model: anthropic.model,
-      effort: anthropic.effort,
-      ...(anthropic.baseUrl ? { baseUrl: anthropic.baseUrl } : {}),
-    }),
+    model: new AnthropicModel(anthropic),
     pullRequests: deps.github,
     remoteUrl: gitRemoteUrl(github.repo),
     workspace: { gitEnv: () => deps.github.gitAuthEnv() },

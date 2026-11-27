@@ -1,10 +1,10 @@
 // Opens a cloudflared quick tunnel to the server, points the "OnCall HUD" integration's webhook
 // at it and keeps it open until interrupted. Each start gets a new random trycloudflare.com URL.
 import { spawn } from "node:child_process";
-import { findIntegration, INTEGRATION_NAME, SentryAdmin } from "./sentry-admin";
+import { healthy } from "./demo-stack";
+import { findIntegration, INTEGRATION_NAME, SENTRY_ORG, SentryAdmin } from "./sentry-admin";
 
 const port = process.env.PORT ?? "8787";
-const org = process.env.SENTRY_ORG || "none-w04";
 const cloudflared = process.env.CLOUDFLARED ?? "cloudflared";
 const URL_PATTERN = /https:\/\/[a-z0-9-]+\.trycloudflare\.com/;
 const URL_TIMEOUT_MS = 30_000;
@@ -53,20 +53,12 @@ const publicUrl = await new Promise<string>((resolve, reject) => {
   return undefined;
 });
 
-async function reachable(url: string): Promise<boolean> {
-  try {
-    return (await fetch(url, { signal: AbortSignal.timeout(3000) })).ok;
-  } catch {
-    return false;
-  }
-}
-
 if (publicUrl) {
   console.log(`Tunnel: ${publicUrl} -> http://localhost:${port}`);
   const webhookUrl = `${publicUrl}/webhooks/sentry`;
   try {
     const admin = new SentryAdmin();
-    const app = await findIntegration(admin, org);
+    const app = await findIntegration(admin, SENTRY_ORG);
     if (!app) throw new Error(`No "${INTEGRATION_NAME}" integration: run sentry:setup first.`);
     await admin.request("PUT", `sentry-apps/${app.slug}/`, { name: app.name, webhookUrl });
     console.log(`Sentry integration ${app.slug} now sends to ${webhookUrl}`);
@@ -79,18 +71,18 @@ if (publicUrl) {
 }
 
 if (publicUrl && !closing) {
-  if (!(await reachable(`http://localhost:${port}/healthz`))) {
+  if (!(await healthy(`http://localhost:${port}/healthz`))) {
     console.log(`The server is not up on port ${port} yet; the tunnel stays open for it.`);
   } else {
     // A fresh quick tunnel's hostname resolves only after a few seconds, and a lookup made
     // before then stays cached here as missing, so the first probe waits.
     await new Promise((resolve) => setTimeout(resolve, FIRST_PROBE_DELAY_MS));
     const deadline = Date.now() + URL_TIMEOUT_MS;
-    while (!closing && Date.now() < deadline && !(await reachable(`${publicUrl}/healthz`))) {
+    while (!closing && Date.now() < deadline && !(await healthy(`${publicUrl}/healthz`))) {
       await new Promise((resolve) => setTimeout(resolve, 1000));
     }
     console.log(
-      (await reachable(`${publicUrl}/healthz`))
+      (await healthy(`${publicUrl}/healthz`))
         ? "The server answers through the tunnel."
         : "The server does not answer through the tunnel yet.",
     );

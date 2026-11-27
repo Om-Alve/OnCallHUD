@@ -1,9 +1,9 @@
 import { type KeyObject, sign } from "node:crypto";
 import type { PullRequest } from "@oncall-hud/protocol";
 import { z } from "zod";
-import { HeadMovedError, type MergeResult, type SourceControl } from "./ports";
+import { HeadMovedError, type HttpFetch, type MergeResult, type SourceControl } from "./ports";
+import { type MintedToken, TokenCache } from "./token-cache";
 
-export type HttpFetch = (url: string, init: RequestInit) => Promise<Response>;
 export type AcceptMode = "merge" | "ready";
 
 /** A GitHub App installation; the server mints its own one-hour installation tokens. */
@@ -52,9 +52,7 @@ const BranchListSchema = z.array(z.object({ name: z.string() }));
 
 const ErrorBodySchema = z.object({
   message: z.string().optional(),
-  errors: z
-    .array(z.union([z.object({ message: z.string() }).loose(), z.string(), z.unknown()]))
-    .optional(),
+  errors: z.array(z.unknown()).optional(),
 });
 
 const InstallationTokenSchema = z.object({ token: z.string().min(1), expires_at: z.string() });
@@ -115,18 +113,11 @@ export function appJwt(appId: string, privateKey: KeyObject, nowMs: number): str
   return `${unsigned}.${signature}`;
 }
 
-interface MintedToken {
-  token: string;
-  expiresAtMs: number;
-}
-
 export class GitHubSourceControl implements SourceControl {
   private readonly fetch: HttpFetch;
   private readonly apiUrl: string;
   private readonly now: () => number;
-  private cached?: MintedToken;
-  // Concurrent callers share one mint instead of each asking GitHub for a token.
-  private minting?: Promise<MintedToken>;
+  private installationTokens?: TokenCache;
 
   constructor(private readonly options: GitHubOptions) {
     this.fetch = options.fetch ?? ((url, init) => fetch(url, init));
@@ -150,18 +141,12 @@ export class GitHubSourceControl implements SourceControl {
   async token(): Promise<string> {
     const auth = this.options.auth;
     if ("token" in auth) return auth.token;
-    if (this.cached && this.cached.expiresAtMs - this.now() > TOKEN_MARGIN_MS) {
-      return this.cached.token;
-    }
-    this.minting ??= this.mintInstallationToken(auth)
-      .then((minted) => {
-        this.cached = minted;
-        return minted;
-      })
-      .finally(() => {
-        this.minting = undefined;
-      });
-    return (await this.minting).token;
+    this.installationTokens ??= new TokenCache({
+      mint: () => this.mintInstallationToken(auth),
+      marginMs: TOKEN_MARGIN_MS,
+      now: this.now,
+    });
+    return this.installationTokens.get();
   }
 
   private async mintInstallationToken(auth: GitHubAppAuth): Promise<MintedToken> {
@@ -405,9 +390,7 @@ export class GitHubSourceControl implements SourceControl {
     if (text.length > 0) {
       try {
         parsed = JSON.parse(text);
-      } catch {
-        parsed = null;
-      }
+      } catch {}
     }
     if (response.ok) return parsed;
     throw new GitHubError(this.describe(response.status, action, detail(parsed)), response.status);

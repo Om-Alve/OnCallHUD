@@ -8,7 +8,8 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { z } from "zod";
-import { appJwt, GitHubError, GitHubSourceControl, type HttpFetch } from "./github";
+import { appJwt, GitHubError, GitHubSourceControl } from "./github";
+import type { HttpFetch } from "./ports";
 
 /**
  * Everything github.ts does, and no more. Contents write: push the fix branch, squash-merge the PR
@@ -109,8 +110,6 @@ export interface AppSetupOptions {
   saveEnv: (values: Record<string, string>) => void;
   print: (line: string) => void;
   fetch?: HttpFetch;
-  apiUrl?: string;
-  webUrl?: string;
   pollMs?: number;
   installTimeoutMs?: number;
   /** Called with the local page's address once it listens. */
@@ -151,8 +150,8 @@ function deferred<T>() {
 
 export async function runAppSetup(options: AppSetupOptions): Promise<AppSetupResult> {
   const fetcher: HttpFetch = options.fetch ?? ((url, init) => fetch(url, init));
-  const apiUrl = options.apiUrl ?? "https://api.github.com";
-  const webUrl = options.webUrl ?? "https://github.com";
+  const apiUrl = "https://api.github.com";
+  const webUrl = "https://github.com";
   const { repo, print } = options;
   const [owner = ""] = repo.split("/");
 
@@ -221,11 +220,12 @@ export async function runAppSetup(options: AppSetupOptions): Promise<AppSetupRes
       return;
     }
     if (url.pathname === "/created") {
-      if (url.searchParams.get("state") !== state || !url.searchParams.get("code")) {
+      const received = url.searchParams.get("code");
+      if (url.searchParams.get("state") !== state || !received) {
         send(400, page("Refused", "<p>This link did not come from this setup run.</p>"));
         return;
       }
-      code.resolve(String(url.searchParams.get("code")));
+      code.resolve(received);
       installLink.promise.then(
         (link) =>
           send(
@@ -324,7 +324,6 @@ export async function runAppSetup(options: AppSetupOptions): Promise<AppSetupRes
       auth: { appId: app.appId, privateKey: app.privateKey, installationId },
       acceptMode: "merge",
       fetch: fetcher,
-      apiUrl,
     });
     const branches = await github.listBranches();
     print(

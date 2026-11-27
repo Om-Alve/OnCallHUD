@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { loadConfig } from "./config";
 import { DeviceRegistry, MemoryDeviceStore } from "./devices";
 import { createFakePorts } from "./fakes";
-import type { HttpFetch } from "./github";
+import type { HttpFetch } from "./ports";
 import { FIXTURE_PATH, loadFixtureAlert, signSentryBody } from "./sentry";
 import { SentryApi } from "./sentry-api";
 import { alertFromIssue, FakeAlertSource, SentryIssuePoller } from "./sentry-poller";

@@ -1,6 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { readFileSync } from "node:fs";
 import {
   type AlertFacts,
   type CommitRef,
@@ -15,7 +14,7 @@ import {
   type PullRequestDetail,
 } from "@oncall-hud/protocol";
 import { z } from "zod";
-import { type Block, plainText } from "./notion/blocks";
+import { plainText } from "./notion/blocks";
 import { postMortemBlocks } from "./notion/post-mortem";
 import {
   type ChatChannel,
@@ -32,6 +31,7 @@ import {
   type SourceControl,
   type Transcriber,
 } from "./ports";
+import { writeJsonAtomic } from "./state";
 import type { Diagnosed, WorkContext, Workshop } from "./workshop";
 
 const FAKE_RUNBOOK: RunbookMatch = {
@@ -54,6 +54,8 @@ const FAKE_STOCK_RUNBOOK: RunbookMatch = {
   ],
 };
 
+/** The repository the incidents name when no GitHub group is set: the fake PRs' repository. */
+export const FAKE_REPOSITORY = "acme/checkout-api";
 export const FAKE_ROOT_CAUSE = "Null cart.items in v2.14.3";
 export const FAKE_FIX_SUMMARY = "Guard empty cart -> return 400";
 /** The commit the fake agent blames: the release that added the promotion. */
@@ -230,7 +232,7 @@ export class FakeRepository {
   private readonly pullRequests = new Map<number, FakePullRequest>();
 
   constructor(
-    readonly name = "acme/checkout-api",
+    readonly name = FAKE_REPOSITORY,
     private readonly options: { file?: string } = {},
   ) {
     if (options.file) this.load(options.file);
@@ -346,10 +348,7 @@ export class FakeRepository {
       heads: [...this.heads],
       pullRequests: [...this.pullRequests.values()],
     };
-    const temporary = `${file}.${process.pid}.tmp`;
-    mkdirSync(dirname(file), { recursive: true });
-    writeFileSync(temporary, `${JSON.stringify(content)}\n`);
-    renameSync(temporary, file);
+    writeJsonAtomic(file, content);
   }
 }
 
@@ -388,14 +387,12 @@ export interface FakeWorkshopOptions {
   retestMs?: number;
   /** Whether the agent names the commit it blames, which adds a revert beside the fix. */
   blame?: boolean;
-  /** Whether the agent manages a fix; without one, only the revert is offered (if blamed). */
-  fix?: boolean;
 }
 
 /**
  * A scripted workshop: the agent finds the null cart in checkout-api and a negative quantity in
- * inventory-api, and mechanical jobs succeed on the main the incident names. Tests can hold a kind of job until they release it, or make the next
- * one fail.
+ * inventory-api, and mechanical jobs succeed on the main the incident names. Tests can hold a
+ * kind of job until they release it, or make the next one fail.
  */
 export class FakeWorkshop implements Workshop {
   readonly calls: { kind: WorkKind; incidentId: string; detail?: string }[] = [];
@@ -472,22 +469,19 @@ export class FakeWorkshop implements Workshop {
       }
       onStep({ ...step, status: "done" });
     }
-    const fix: Proposal | undefined =
-      this.options.fix === false
-        ? undefined
-        : {
-            summary: story.fix.summary,
-            pullRequest: this.publish(
-              `fix/${incident.incidentId.toLowerCase()}-${story.fix.branch}`,
-              beforePush,
-              story.fix.detail,
-            ),
-            tests: counted(story.tests.after),
-            testedOn: this.base(incident),
-          };
+    const fix: Proposal = {
+      summary: story.fix.summary,
+      pullRequest: this.publish(
+        `fix/${incident.incidentId.toLowerCase()}-${story.fix.branch}`,
+        beforePush,
+        story.fix.detail,
+      ),
+      tests: counted(story.tests.after),
+      testedOn: this.base(incident),
+    };
     return {
       rootCause: story.rootCause,
-      ...(fix ? { fix } : {}),
+      fix,
       ...(this.options.blame === false ? {} : { suspectCommit: story.suspect }),
     };
   }
@@ -498,7 +492,7 @@ export class FakeWorkshop implements Workshop {
   ): Promise<Proposal> {
     this.calls.push({ kind: "revise", incidentId: incident.incidentId, detail: instruction });
     await this.start("revise", incident.incidentId, signal);
-    const previous = slotProposal(incident, "fix");
+    const previous = fixProposal(incident);
     const story = storyOf(incident.service);
     const headSha = this.options.repository.commit();
     const revised: Proposal = {
@@ -575,12 +569,12 @@ export class FakeWorkshop implements Workshop {
   async releaseAll(): Promise<void> {}
 }
 
-/** The proposal in a ready incident's slot, which revise and the fake need to start from. */
-function slotProposal(incident: Incident, kind: "fix" | "revert"): Proposal {
+/** The fix proposal of a ready incident, which a revision starts from. */
+function fixProposal(incident: Incident): Proposal {
   const stage = incident.stage;
-  const slot = stage.phase === "ready" ? stage[kind] : undefined;
+  const slot = stage.phase === "ready" ? stage.fix : undefined;
   if (!slot || !("proposal" in slot) || !slot.proposal) {
-    throw new Error(`${incident.incidentId} has no ${kind} to revise`);
+    throw new Error(`${incident.incidentId} has no fix to revise`);
   }
   return slot.proposal;
 }
@@ -606,12 +600,9 @@ export class FakeSourceControl implements SourceControl {
   readonly mergeNotes: string[] = [];
   /** Every PR a discard closed, with its note. */
   readonly closeCalls: { pullRequest: Pick<PullRequest, "number">; note: string }[] = [];
-  readonly discarded: string[] = [];
-  readonly mainReads: string[] = [];
-  private failure: Error | undefined;
 
   constructor(
-    readonly repository: FakeRepository = new FakeRepository(),
+    private readonly repository: FakeRepository,
     private readonly options: { acceptMode?: "merge" | "ready" } = {},
   ) {}
 
@@ -623,13 +614,7 @@ export class FakeSourceControl implements SourceControl {
     return sha;
   }
 
-  /** The next merges fail with this error until it is cleared with undefined. */
-  failMerges(error: Error | undefined): void {
-    this.failure = error;
-  }
-
   async mainHead(): Promise<string> {
-    this.mainReads.push(this.repository.main);
     return this.repository.main;
   }
 
@@ -652,7 +637,6 @@ export class FakeSourceControl implements SourceControl {
     if (pull.state === "merged" && pull.mergeSha) {
       return { status: "MERGED", mergeSha: pull.mergeSha };
     }
-    if (this.failure) throw this.failure;
     if (pull.state === "closed") throw new Error(`PR #${pull.number} is closed`);
     if (pull.head !== pullRequest.headSha) {
       throw new HeadMovedError(pullRequest.headSha, pull.head);
@@ -676,7 +660,6 @@ export class FakeSourceControl implements SourceControl {
       this.closeCalls.push({ pullRequest: { number: pull.number }, note });
     }
     this.repository.deleteBranch(branch);
-    this.discarded.push(branch);
   }
 
   private pull(number: number): FakePullRequest {
@@ -689,11 +672,10 @@ export class FakeSourceControl implements SourceControl {
 export class FakeChatChannel implements ChatChannel {
   readonly posts: ChatPost[] = [];
 
-  constructor(private readonly options: { name: string; failWith?: Error }) {}
+  constructor(private readonly options: { name: string }) {}
 
   async post(message: ChatPost): Promise<{ threadRef: string }> {
     this.posts.push(message);
-    if (this.options.failWith) throw this.options.failWith;
     return { threadRef: message.threadRef ?? `${this.options.name}-${this.posts.length}` };
   }
 }
@@ -701,7 +683,7 @@ export class FakeChatChannel implements ChatChannel {
 export class FakeIncidentLog implements IncidentLog {
   readonly created: Incident[] = [];
   readonly needsHuman: { incident: Incident; reason: NeedsHumanReason }[] = [];
-  readonly postMortems: { incident: Incident; details: PostMortemDetails; blocks: Block[] }[] = [];
+  readonly postMortems: { details: PostMortemDetails }[] = [];
 
   /** With a log, each post-mortem is also printed as the blocks Notion would receive. */
   constructor(private readonly options: { log?: (message: string) => void } = {}) {}
@@ -723,7 +705,7 @@ export class FakeIncidentLog implements IncidentLog {
     details: PostMortemDetails,
   ): Promise<void> {
     const blocks = postMortemBlocks(incident, details);
-    this.postMortems.push({ incident, details, blocks });
+    this.postMortems.push({ details });
     this.options.log?.(
       `fake incident log: post-mortem for ${incident.incidentId}\n${blocks.map(plainText).join("\n")}`,
     );
@@ -777,8 +759,6 @@ export interface FakePorts extends Ports {
 export function createFakePorts(options: {
   stepMs: number;
   blame?: boolean;
-  fix?: boolean;
-  chatFailsWith?: Error;
   transcript?: string;
   repository?: FakeRepository;
 }): FakePorts {
@@ -789,10 +769,9 @@ export function createFakePorts(options: {
       repository,
       stepMs: options.stepMs,
       ...(options.blame === undefined ? {} : { blame: options.blame }),
-      ...(options.fix === undefined ? {} : { fix: options.fix }),
     }),
     sourceControl: new FakeSourceControl(repository),
-    chat: [new FakeChatChannel({ name: "fake-chat", failWith: options.chatFailsWith })],
+    chat: [new FakeChatChannel({ name: "fake-chat" })],
     incidentLog: new FakeIncidentLog(),
     runbooks: new FakeRunbooks(),
     metrics: new FakeMetrics(),

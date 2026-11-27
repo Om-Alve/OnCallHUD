@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { buildPorts } from "./compose";
 import { loadConfig } from "./config";
-import { type Fetch, SlackChannel, type SlackConfig } from "./slack";
+import type { HttpFetch } from "./ports";
+import { SlackChannel, type SlackConfig } from "./slack";
 
 const SAME: SlackConfig = { botToken: "xoxb-test", incidentsChannel: "C1", statusChannel: "C1" };
 const SPLIT: SlackConfig = { botToken: "xoxb-test", incidentsChannel: "C1", statusChannel: "C2" };
@@ -15,7 +16,7 @@ interface Call {
 /** Answers each request with the next scripted response and records what was sent. */
 function scriptedFetch(responses: Response[]) {
   const calls: Call[] = [];
-  const fetch: Fetch = async (url, init) => {
+  const fetch: HttpFetch = async (url, init) => {
     calls.push({
       url,
       authorization: new Headers(init.headers).get("authorization") ?? "",

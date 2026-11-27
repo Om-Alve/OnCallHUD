@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { HttpFetch } from "../ports";
 
 // 2026-03-11 is the newest Notion-Version: databases are containers of data sources,
 // rows live in a data source, and trash is reported as `in_trash`.
@@ -7,11 +8,9 @@ const BASE_URL = "https://api.notion.com/v1";
 const RETRYABLE = new Set([429, 500, 502, 503, 504]);
 const MAX_ATTEMPTS = 4;
 
-export type Fetch = (input: string, init: RequestInit) => Promise<Response>;
-
 export interface NotionClientOptions {
   token: string;
-  fetch?: Fetch;
+  fetch?: HttpFetch;
   sleep?: (ms: number) => Promise<void>;
 }
 
@@ -57,7 +56,6 @@ const PageSchema = z.object({
   properties: z.record(z.string(), PropertyValueSchema),
 });
 export type PageResponse = z.infer<typeof PageSchema>;
-export type PropertyValue = z.infer<typeof PropertyValueSchema>;
 
 const PageListSchema = z.object({
   results: z.array(PageSchema),
@@ -91,7 +89,7 @@ export class NotionError extends Error {
 type Json = Record<string, unknown>;
 
 export class NotionClient {
-  private readonly fetch: Fetch;
+  private readonly fetch: HttpFetch;
   private readonly sleep: (ms: number) => Promise<void>;
 
   constructor(private readonly options: NotionClientOptions) {
@@ -121,10 +119,6 @@ export class NotionClient {
       if (position && start === 0) body.position = position;
       await this.request("PATCH", `/blocks/${blockId}/children`, body);
     }
-  }
-
-  async updateBlock(blockId: string, body: Json): Promise<void> {
-    await this.request("PATCH", `/blocks/${blockId}`, body);
   }
 
   async deleteBlock(blockId: string): Promise<void> {

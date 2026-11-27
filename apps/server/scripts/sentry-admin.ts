@@ -8,18 +8,18 @@ import { join } from "node:path";
 export const INTEGRATION_NAME = "OnCall HUD";
 // Sentry needs a webhook URL at creation; `pnpm demo:tunnel` replaces it with the tunnel URL.
 export const PLACEHOLDER_WEBHOOK = "https://example.com/oncall-hud-placeholder/webhooks/sentry";
-export const SENTRY_API = process.env.SENTRY_API_URL ?? "https://sentry.io";
+export const SENTRY_ORG = process.env.SENTRY_ORG || "none-w04";
+const SENTRY_API = process.env.SENTRY_API_URL ?? "https://sentry.io";
 
 function ownerToken(): string {
   if (process.env.SENTRY_OWNER_TOKEN) return process.env.SENTRY_OWNER_TOKEN;
-  const cli = [join(homedir(), ".local/bin/sentry"), "sentry"].find(
-    (path) => path === "sentry" || existsSync(path),
-  );
+  const local = join(homedir(), ".local/bin/sentry");
+  const cli = existsSync(local) ? local : "sentry";
   // Without the SENTRY_* variables from .env the CLI answers with its own login, not ours.
   const env = Object.fromEntries(
     Object.entries(process.env).filter(([key]) => !key.startsWith("SENTRY_")),
   );
-  const result = spawnSync(cli ?? "sentry", ["auth", "token"], { encoding: "utf8", env });
+  const result = spawnSync(cli, ["auth", "token"], { encoding: "utf8", env });
   const token = result.stdout?.trim();
   if (result.status !== 0 || !token) {
     throw new Error(
@@ -29,7 +29,7 @@ function ownerToken(): string {
   return token;
 }
 
-export class SentryApiError extends Error {
+export class SentryAdminError extends Error {
   constructor(
     readonly method: string,
     readonly path: string,
@@ -37,7 +37,7 @@ export class SentryApiError extends Error {
     readonly body: string,
   ) {
     super(`${method} ${path} -> ${status} ${body.slice(0, 500)}`);
-    this.name = "SentryApiError";
+    this.name = "SentryAdminError";
   }
 }
 
@@ -54,14 +54,13 @@ export class SentryAdmin {
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });
     const text = await response.text();
-    if (!response.ok) throw new SentryApiError(method, path, response.status, text);
+    if (!response.ok) throw new SentryAdminError(method, path, response.status, text);
     return (text ? JSON.parse(text) : undefined) as T;
   }
 }
 
 export interface SentryApp {
   slug: string;
-  uuid: string;
   name: string;
   webhookUrl: string | null;
   scopes: string[];

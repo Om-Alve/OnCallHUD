@@ -23,9 +23,9 @@ export function pullRequestDetail(title: string, diff: string): PullRequestDetai
   let headingAt = -1;
   let inHunk = false;
   for (const raw of diff.split("\n")) {
-    const start = /^diff --git a\/(.+) b\/(.+)$/.exec(raw);
+    const start = /^diff --git a\/.+ b\/(.+)$/.exec(raw);
     if (start) {
-      file = { path: start[2] ?? "", additions: 0, deletions: 0 };
+      file = { path: start[1] ?? "", additions: 0, deletions: 0 };
       files.push(file);
       headingAt = lines.push(clip(`${file.path} +0 -0`)) - 1;
       inHunk = false;

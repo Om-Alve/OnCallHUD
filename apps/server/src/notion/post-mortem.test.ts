@@ -1,9 +1,9 @@
-import type { IncidentIn } from "@oncall-hud/protocol";
+import { formatDuration, type IncidentIn } from "@oncall-hud/protocol";
 import { describe, expect, it } from "vitest";
 import { sampleFix, sampleQueued } from "../samples";
 import { loadFixtureAlert } from "../sentry";
 import { plainText as line } from "./blocks";
-import { formatDuration, postMortemBlocks } from "./post-mortem";
+import { postMortemBlocks } from "./post-mortem";
 
 const OPENED = Date.UTC(2026, 10, 28, 19, 14, 3);
 const MERGED = OPENED + 42_000;
