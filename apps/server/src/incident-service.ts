@@ -82,6 +82,8 @@ interface Entry {
   /** Running work by workKey, each with its cancel. */
   work: Map<string, () => void>;
   cancelSeries?: () => void;
+  /** Settles once the runbook search at intake has annotated the incident or given up. */
+  runbookSearched: Promise<void>;
 }
 
 export const NOT_UNDERSTOOD = "Didn't catch that. Hold and speak again.";
@@ -190,13 +192,13 @@ export class IncidentService {
     this.nextNumber = state.nextIncidentNumber;
     this.recent = state.recent;
     for (const alert of state.alerts) this.alerts.set(alert.issueId, alert);
-    for (const stored of state.incidents) {
-      const incident = stored;
+    for (const incident of state.incidents) {
       this.open.set(incident.incidentId, {
         incident,
         threads: Promise.resolve([]),
         readyPinged: !["queued", "diagnosing"].includes(incident.stage.phase),
         work: new Map(),
+        runbookSearched: Promise.resolve(),
       });
     }
   }
@@ -351,6 +353,7 @@ export class IncidentService {
       threads: Promise.resolve([]),
       readyPinged: false,
       work: new Map(),
+      runbookSearched: Promise.resolve(),
     };
     this.open.set(incidentId, entry);
     this.batch(() => {
@@ -370,16 +373,18 @@ export class IncidentService {
       ({ pageId }) => this.dispatchLater(id, { type: "annotated", notionIncidentPageId: pageId }),
       (error) => this.options.log(`Incident log row failed for ${id}`, error),
     );
-    this.options.ports.runbooks.search(`${alert.title} ${alert.culprit}`.trim()).then(
-      ([match]) => {
-        if (!match || this.open.get(id)?.incident.runbook) return;
-        this.dispatchLater(id, {
-          type: "annotated",
-          runbook: { ...match, checkedSteps: [] },
-        });
-      },
-      (error) => this.options.log(`Runbook search failed for ${id}`, error),
-    );
+    entry.runbookSearched = this.options.ports.runbooks
+      .search(`${alert.title} ${alert.culprit}`.trim())
+      .then(
+        ([match]) => {
+          if (!match || this.open.get(id)?.incident.runbook) return;
+          this.dispatchLater(id, {
+            type: "annotated",
+            runbook: { ...match, checkedSteps: [] },
+          });
+        },
+        (error) => this.options.log(`Runbook search failed for ${id}`, error),
+      );
     this.refreshSeries(entry);
   }
 
@@ -655,6 +660,9 @@ export class IncidentService {
     key: string,
     context: WorkContext & { current: () => boolean },
   ): Promise<void> {
+    // The workshop shows the agent the runbook the incident carries, so the search goes first.
+    await entry.runbookSearched;
+    if (!context.current()) return;
     const { incident } = entry;
     const alert = this.alerts.get(incident.issues[0]?.issueId ?? "");
     const failed = (reason: string): IncidentEvent => ({

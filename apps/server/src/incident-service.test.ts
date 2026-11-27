@@ -189,6 +189,27 @@ describe("alert intake", () => {
     ]);
   });
 
+  it("hands the agent the runbook the intake matched", async () => {
+    const { service, ports } = await setup();
+    const runbooks: (string | undefined)[] = [];
+    const diagnose = ports.workshop.diagnose.bind(ports.workshop);
+    ports.workshop.diagnose = (input, context) => {
+      runbooks.push(input.incident.runbook?.title);
+      return diagnose(input, context);
+    };
+    let answer: (matches: Awaited<ReturnType<typeof ports.runbooks.search>>) => void = () => {};
+    ports.runbooks.search = () =>
+      new Promise((resolve) => {
+        answer = resolve;
+      });
+    service.receiveAlert(CHECKOUT);
+    await flush();
+    expect(runbooks).toEqual([]);
+    answer([{ title: "Null Cart Guard", notionPageId: "rb-4", steps: ["Guard the cart"] }]);
+    await flush();
+    expect(runbooks).toEqual(["Null Cart Guard"]);
+  });
+
   it("counts a repeat of a known issue on its incident instead of opening another", async () => {
     const { service, incident } = await openReady();
     const later = { ...CHECKOUT, firstSeenAt: T0 + 5000 };
