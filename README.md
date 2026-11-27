@@ -201,7 +201,7 @@ Without the demo app's dependencies, `pnpm check` skips the demo stack test (`ap
 - Notion: `NOTION_TOKEN` and `NOTION_PARENT_PAGE_ID` of a page shared with the integration.
 - Sentry: `SENTRY_ORG`, `SENTRY_PROJECT`, `SENTRY_CLIENT_ID`, `SENTRY_INSTALLATION_ID` with `SENTRY_WEBHOOK_SECRET`; `sentry:setup` writes the last three. `SENTRY_DSN` is for the demo app. With the group set, the server polls the issue list every `SENTRY_POLL_INTERVAL_MS` (default 1000, at least 500); `SENTRY_POLL=off` leaves only the webhook.
 - Deepgram: `DEEPGRAM_API_KEY`, optional `DEEPGRAM_MODEL`.
-- Demo: `DEMO_APP_URL` makes `trigger-crash` crash the real demo app instead of opening a fake incident. Without it the body `{"crash": "checkout" | "inventory" | "checkout-preview"}` picks the fake alert: the first two open two different incidents, and `checkout-preview` is another issue in the same function and release as `checkout`, so it joins that incident.
+- Demo: `DEMO_APP_URL` makes `trigger-crash` crash the real demo app instead of opening a fake incident. Without it the body `{"crash": "checkout" | "inventory" | "checkout-preview"}` picks the fake alert: the first two open two different incidents (`inventory` is a crash in another service, `inventory-api`), and `checkout-preview` is another issue in the same function and release as `checkout`, so it joins that incident.
 
 One-time setup for the live services:
 
@@ -235,7 +235,7 @@ The flow has been tested only against a fake GitHub (`apps/server/src/github-app
 
 ### Fake mode, no credentials
 
-With only `SENTRY_WEBHOOK_SECRET` and `HUD_TOKEN` set, every adapter is its fake: a scripted agent, an in-memory repository with its PRs, a fake transcriber that always hears one sentence. The fake agent finds the same empty-cart bug for every crash, writes the same fix and blames the same commit, so every fake incident offers a fix and a revert with the same text. `FAKE_AGENT_STEP_MS` sets how long each step takes, `FAKE_RETEST_MS` a re-test. The fake repository lives in memory: after a server restart its `main` and its PR numbers start over, so every restored proposal re-tests "on the new main" and new PRs can reuse numbers the restored ones hold.
+With only `SENTRY_WEBHOOK_SECRET` and `HUD_TOKEN` set, every adapter is its fake: a scripted agent, an in-memory repository with its PRs, a fake transcriber that always hears one sentence. The fake agent tells one story per service: in `checkout-api` it finds the empty cart, in `inventory-api` a negative quantity, each with its own cause, fix, diff, blamed commit, test counts, runbook and error rate (`apps/server/src/fakes.ts`); any other service gets the checkout story. `FAKE_AGENT_STEP_MS` sets how long each step takes, `FAKE_RETEST_MS` a re-test. The fake repository lives in memory: after a server restart its `main` and its PR numbers start over, so every restored proposal re-tests "on the new main" and new PRs can reuse numbers the restored ones hold.
 
 ```
 pnpm check                    # typecheck, lint, unit and integration tests; no network
@@ -299,8 +299,8 @@ This refuses to run without a valid `VITE_HUD_TOKEN`, builds the plugin with tha
 - On the simulator, `FOREGROUND_ENTER` arrives when a system overlay opens and `FOREGROUND_EXIT` when it closes. The plugin hydrates on both and closes its socket only on the exit events.
 - The simulator keeps `setLocalStorage` values only while its process runs. The plugin also saves the last `BOARD` to the WebView's `localStorage`, which survives a relaunch; whether bridge storage survives a WebView restart on a phone is not known.
 - The simulator sometimes hands a ring press to the plugin a few hundred ms late, and then holds up its timers. The plugin therefore also completes an accept hold on a release that comes after 2 s, not only on the tick at 2 s; `sim:screens` allows `ACCEPT` up to 2.8 s after the rig posted the press, never before 2 s.
-- The inbox names each incident by its service, the number of Sentry issues it covers, its status and its peak error rate. Two incidents in the same service therefore read alike until one is opened (`board-2-inbox.png`: `checkout-api ×2` above `checkout-api`); the card's title has the incident id.
-- The inbox shows six rows at once and scrolls with the cursor; the lens has room for no more beside the title and hint. Its four columns use all eight text containers a page may have, so a row cannot be brighter than the others: the cursor is the `▶` alone.
+- The inbox gives each incident two lines: its severity, id, service, issue count and status, then what broke (the alert's title before the diagnosis, the agent's cause after it, the merged change after the merge) with the peak error rate (`board-2-inbox.png`). That fits three incidents at once; with more, the window scrolls with the cursor and the title says how many are above and below. Each row is its own container, so the row under the cursor is brighter than the others, though the simulator's brightness levels are close (`docs/even-hub-notes.md`) and the `▶` does most of the work.
+- The inbox places the status and the rate at the right end with spaces, so their right edges line up only to within a few pixels.
 - `shutDownPageContainer(1)` clears the lens at once on the simulator, with no confirmation and no exit event.
 - Locked-phone behaviour, Bluetooth latency and the hardware image limits are not verified. `docs/even-hub-notes.md` marks every such item with ☆.
 
