@@ -65,19 +65,21 @@ try {
   }
 }
 
-const tunnelUrl = tunnelOf(cfg).url ?? "";
-const crashTarget = withTunnel ? tunnelUrl : serverUrl(cfg);
-console.log(
-  [
-    "",
-    "──── OnCall HUD demo is up ────",
-    `Adapters:  ${adaptersOf(cfg) || "(not reported)"}`,
-    `Demo app:  ${appUrl(cfg)}`,
-    `Server:    ${serverUrl(cfg)}`,
-    `Tunnel:    ${withTunnel ? `${tunnelUrl} (Sentry's webhook points here)` : "off (--no-tunnel)"}`,
-    `Crash:     pnpm demo:crash --server ${crashTarget}`,
-    "Stop:      Ctrl-C here, `pnpm demo:down`, or Stop in `pnpm demo:control`",
-    "",
-  ].join("\n"),
-);
-say("healthy.");
+if (!stopping) {
+  const tunnelUrl = tunnelOf(cfg).url ?? "";
+  const crashTarget = withTunnel ? tunnelUrl : serverUrl(cfg);
+  console.log(
+    [
+      "",
+      "──── OnCall HUD demo is up ────",
+      `Adapters:  ${adaptersOf(cfg) || "(not reported)"}`,
+      `Demo app:  ${appUrl(cfg)}`,
+      `Server:    ${serverUrl(cfg)}`,
+      `Tunnel:    ${withTunnel ? `${tunnelUrl} (Sentry's webhook points here)` : "off (--no-tunnel)"}`,
+      `Crash:     pnpm demo:crash --server ${crashTarget}`,
+      "Stop:      Ctrl-C here, `pnpm demo:down`, or Stop in `pnpm demo:control`",
+      "",
+    ].join("\n"),
+  );
+  say("healthy.");
+}
