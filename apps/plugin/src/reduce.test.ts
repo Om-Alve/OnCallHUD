@@ -233,6 +233,16 @@ describe("the accept confirm", () => {
     expect(navOf(fired.state)).toMatchObject({ open: "accept", hold: { kind: "sent" } });
   });
 
+  it("sends ACCEPT on a release after 2 s that no tick caught first", () => {
+    const step = run(confirm(), [
+      [{ type: "hold_start" }, T0],
+      [{ type: "tick" }, T0 + 1800],
+      [{ type: "hold_end" }, T0 + 2050],
+      [{ type: "tick" }, T0 + 2100],
+    ]);
+    expect(step.effects).toEqual([accept("fix", SHA.fix)]);
+  });
+
   it("sends nothing when the ring is released at 1.9 s, and says so", () => {
     const step = run(confirm(), [
       [{ type: "hold_start" }, T0],

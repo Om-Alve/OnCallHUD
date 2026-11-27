@@ -105,13 +105,18 @@ export function reduce(previous: AppState, event: AppEvent, now: number): Step {
 function apply(previous: AppState, event: AppEvent, now: number): Step {
   const state: AppState = { ...previous, now };
   if (isInputEvent(event)) {
-    const nav = navigate(state.lens, state.board, event, now);
-    if (!isLive(state) && startsCommand(state.lens, nav)) {
+    // A release that comes after the threshold, before the tick that would have caught it (a
+    // busy WebView), still completes the hold.
+    const held = event.type === "hold_end" ? advanceHold(state.lens, now) : null;
+    const lens = held?.lens ?? state.lens;
+    const nav = navigate(lens, state.board, event, now);
+    const effects = [...(held?.effects ?? []), ...nav.effects];
+    if (!isLive(state) && startsCommand(state.lens, { lens: nav.lens, effects })) {
       return { state: { ...state, error: NOT_LIVE }, effects: [] };
     }
     // Releasing the ring ends the press that raised the hint; only a new input answers it.
     const error = event.type === "hold_end" ? state.error : null;
-    return { state: { ...state, lens: nav.lens, error }, effects: nav.effects };
+    return { state: { ...state, lens: nav.lens, error }, effects };
   }
   switch (event.type) {
     case "socket_opened":
