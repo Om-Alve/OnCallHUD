@@ -26,7 +26,6 @@ const ARTIFACTS_DIR = resolve(PLUGIN_DIR, "../../artifacts/sim");
 
 const VITE_PORT = 5183;
 const AUTOMATION_PORT = 9911;
-// 8791 is taken by a long-running bridge on the development machine (docs/even-hub-notes.md).
 const DEFAULT_HUB_PORT = 8795;
 
 const AUTOMATION = `http://127.0.0.1:${AUTOMATION_PORT}`;

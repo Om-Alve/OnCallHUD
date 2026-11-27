@@ -1,22 +1,22 @@
 # Architecture
 
-This page covers how OnCall HUD works: the flow from a crash to a merged PR, the services it calls, the code layout, the incident state machine and the adapters. For an overview of the project, see the [README](../README.md). For what the code enforces, see [Safety model](safety-model.md).
+This page follows a crash all the way to a merged PR, then covers the services the server calls, the code layout, the incident state machine, the adapters and the timings. For what the code enforces, see [Safety model](safety-model.md).
 
 ## From crash to merged PR
 
-1. A request crashes `checkout-api`, and the Sentry SDK in that app reports the error.
-2. The server learns of the error by polling Sentry's issue list once a second. Sentry's issue alert arrives at `POST /webhooks/sentry` about 15 s later, and the server checks its signature. Both go through one intake. An alert for an issue that an open incident covers counts one more event on that incident. A new issue thrown in the same function of the same release joins that incident. Anything else opens a new incident.
-3. The server posts a triage message in a Slack thread, adds a row to the Notion incident log and looks for a matching Notion runbook. At most `MAX_AGENTS` agents (default 2) diagnose at once. A further incident waits in the queue, most urgent first.
-4. The Claude agent reads the stack trace and the repository, edits the code, adds a test, runs the suite and pushes a branch. The server opens a Draft PR. If the agent names the commit that introduced the bug, the server also reverts that commit on its own branch, runs the suite and opens a second Draft PR, with no model.
-5. The glasses show the incident's card, the cockpit. It holds a sparkline of errors per minute, a one-line cause, and the fix and the revert with their test results. With more than one incident open, a double tap leads to the inbox, which lists the incidents by what needs the engineer first.
-6. Optionally, the engineer holds the ring and speaks a change. Deepgram transcribes it, the agent revises the same PR and reruns the tests, and the cockpit updates.
-7. The engineer picks the fix or the revert, opens the accept screen and holds for 2 seconds. A 3-second undo window follows. A double tap on the accept screen first opens the PR screen, which shows the changed files and the diff six lines at a time.
-8. Merges on a repository run one at a time. The server checks that `main` has not moved past the commit the tests ran on, marks the PR ready for review, squash-merges it, closes the other proposal's PR and posts to Slack. Every other open incident whose proposals were tested on the old `main` re-tests them before they can be accepted.
-9. The server then watches the incident's errors for `WATCH_MS` (default 5 minutes). If none come, it resolves the incident and writes a Notion post-mortem. If errors continue, it offers a rollback of the merge, with the same hold. A rollback, or keeping the merge, hands the incident to the backup on-call.
+1. A request crashes `checkout-api`, and the Sentry SDK in the app reports the error.
+2. The server finds out about the error by polling Sentry's issue list once a second. Sentry's own issue alert reaches `POST /webhooks/sentry` about 15 s later, and the server checks its signature. Both go through the same intake. If an open incident already covers the issue, the alert counts as one more event on that incident. A new issue joins an open incident if it was thrown in the same function of the same release. Anything else opens a new incident.
+3. The server posts a triage message in a Slack thread, adds a row to the Notion incident log and looks for a matching Notion runbook. Up to `MAX_AGENTS` agents (2 by default) diagnose at once, and any further incident waits in the queue, most urgent first.
+4. The Claude agent reads the stack trace and the repository, edits the code, adds a test, runs the suite and pushes a branch, and the server opens a Draft PR. If the agent names the commit that introduced the bug, the server also reverts that commit on its own branch, runs the suite and opens a second Draft PR. No model is involved in the revert.
+5. Your glasses show the incident's card, called the cockpit. It has a sparkline of errors per minute, a one-line cause, and the fix and the revert with their test results. When more than one incident is open, a double tap takes you to the inbox, which lists them by what needs you first.
+6. If you want something changed, you can hold the ring and say it. Deepgram transcribes it, the agent revises the same PR and reruns the tests, and the cockpit updates.
+7. You pick the fix or the revert, open the accept screen and hold for 2 seconds. A 3-second undo window follows. A double tap on the accept screen first opens the PR screen, which shows the changed files and the diff six lines at a time.
+8. Merges on a repository run one at a time. The server checks that `main` hasn't moved past the commit the tests ran on, marks the PR ready for review, squash-merges it, closes the other proposal's PR and posts to Slack. Any other open incident whose proposals were tested on the old `main` re-tests them before you can accept them.
+9. The server then watches the incident's errors for `WATCH_MS` (5 minutes by default). If none come in, it resolves the incident and writes a Notion post-mortem. If the errors keep coming, it offers to roll back the merge, behind the same hold. Whether you roll back or keep the merge, the incident then goes to the backup on-call.
 
 ## The services it calls
 
-The server calls these services for real when their credentials are set. Each one has a fake adapter that the tests and the no-credential mode use.
+The server calls each of these for real when its credentials are set. Otherwise it uses a fake adapter, the same one the tests use.
 
 | Service | What the server does with it | Code |
 | --- | --- | --- |
@@ -38,7 +38,7 @@ The server calls these services for real when their credentials are set. Each on
 
 ## The incident state machine
 
-Every incident change goes through one pure function, `transition(incident, event)` in `packages/protocol/src/transition.ts`. A command that the current phase does not accept returns an error and changes nothing.
+Every change to an incident goes through one pure function, `transition(incident, event)` in `packages/protocol/src/transition.ts`. If the current phase doesn't accept a command, the command returns an error and changes nothing.
 
 ```
 queued -> diagnosing                   (an agent came free)
@@ -59,13 +59,13 @@ regressed -> escalated                 (the engineer kept the merge)
 
 ## The incident service and the plugin
 
-The incident service holds every open incident. After each transition it compares the work that `pendingWork` lists with what is running, starts what appeared and cancels what went away. At boot it does the same from the state file, so a restart takes the same code path as a transition. After every change it writes the state file and sends every plugin one `BOARD` message with all open incidents in inbox order and the ten latest closed ones.
+The incident service holds every open incident. After each transition it compares the work `pendingWork` lists with what's running, starts anything new and cancels anything that's gone. It does the same from the state file at boot, so a restart goes through the same code path as a transition. After every change it writes the state file and sends every plugin one `BOARD` message with all open incidents in inbox order and the ten latest closed ones.
 
-The plugin keeps only what the wearer is doing: the card in focus, the inbox cursor and which incidents it has seen. It draws everything else from the last `BOARD`.
+The plugin only keeps track of what the wearer is doing: the card in focus, the inbox cursor and which incidents it has seen. Everything else it draws from the last `BOARD`.
 
 ## Ports and adapters
 
-Config picks the real adapter for a port when all of its credentials are set, and the fake otherwise (`apps/server/src/compose.ts`).
+Config picks the real adapter for a port when all of its credentials are set, and the fake one otherwise (`apps/server/src/compose.ts`).
 
 | Port | Real adapter | Needs |
 | --- | --- | --- |
@@ -76,3 +76,18 @@ Config picks the real adapter for a port when all of its credentials are set, an
 | `Metrics` | Sentry stats | the Sentry group |
 | `AlertSource` | Sentry issue poller | the Sentry group, unless `SENTRY_POLL=off` |
 | `Transcriber` | Deepgram | `DEEPGRAM_API_KEY` |
+
+## Timings
+
+These are typical times from live runs against the real services, with the plugin on the simulator:
+
+| Step | Time |
+| --- | --- |
+| Crash to incident opened, by the poll of Sentry's issue list | 7 to 8 s |
+| Crash to Sentry's alert at the webhook | 17 to 25 s |
+| Incident opened to Draft PR: the agent's run, the push and the PR | 13 to 14 s |
+| Crash to the fix on the lens | 20 to 22 s |
+| Voice tweak to the revised fix on the lens | 13 to 16 s |
+| Hold released to the merge on GitHub, with the 3 s undo window | 8 to 9 s |
+
+Sentry's alert is the slow step, which is why the server also polls Sentry's issue list once a second. Sentry allows 20 requests a second on that endpoint. On a 429, or any other failure, the poller backs off and doubles its wait, up to 30 s.
