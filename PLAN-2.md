@@ -398,17 +398,17 @@ The plugin's local state gains `focus: incidentId | null` (the card shown), `inb
 
 Each mock-up is the whole lens: the title line, the rule, the body, and the hint line with the clock and connection mark. `▶` is the cursor; text between the rule and the hint is the body.
 
-**Inbox** (new). Four column containers (cursor and severity, service, status, rate) plus title, input, rule and hint: 8 text containers. Up to six rows; with more, the window scrolls with the cursor.
+**Inbox** (new). Each incident is a row of two lines, so it can be told from the others without opening it: the first line says which incident it is and what it shows now, the second what broke. Each row is its own text container, so the row under the cursor is drawn at full brightness and the others at level 2; with title, input, rule and hint that is 7 of the 8 text containers. Three rows fit between the rule and the hint, with a few pixels between rows to keep each pair of lines together.
 
 ```
-INBOX · 6 OPEN · 3 NEED YOU
+INBOX · 7 OPEN · 3 NEED YOU                               ▼ 4 below
 ────────────────────────────────────────────────────
-▶ P1   checkout-api ×2    Fix + revert √     61/min ▲
-  P1   billing-worker     Fix ready √         9/min
-  P1   cart-api           Re-testing          9/min
-  P1   checkout-api       Diagnosing ▶       42/min
-  P1   search-api         Waiting for agent   3/min
-  P1   checkout-api       Watching 3:12       0/min
+▶ P1  INC-212 · checkout-api ×2                    Fix + revert √
+           Empty cart reaches firstItemPromotion           61/min
+   P1  INC-219 · orders-api                             Fix ready √
+           Order total skips the gift card                12/min ▲
+   P1  INC-213 · billing-worker                     Fix + revert √
+           Retry charges twice on gateway timeout          9/min ▲
 SCROLL move · TAP open                  14:05   WS √
 ```
 
@@ -418,7 +418,23 @@ SCROLL move · TAP open                  14:05   WS √
 | tap | opens the card under the cursor |
 | double tap, hold | nothing |
 
-Status words, by phase and slot: `Fix ready √`, `Revert ready √`, `Fix + revert √`, `Revising fix`, `Preparing revert`, `Re-testing`, `Needs you ×` (every slot failed), `Undo 2 s`, `Merging`, `Diagnosing ▶`, `Waiting for agent`, `Watching 3:12`, `Errors back ×`, `Rollback ready √`. The widest is 155 px; the column is 200 px. `×2` after the service means the incident covers two Sentry issues.
+The first line: the cursor, the severity, the incident id, the service and `×N` when the incident covers N Sentry issues, and the status at the right end. The second line, indented under the id: what broke, and the peak error rate at the right end.
+
+What broke depends on what is known:
+
+| Phase | Second line |
+| --- | --- |
+| queued, diagnosing | The alert: the error's title, then ` · ` and the culprit if the culprit fits whole: `RangeError: Invalid array length · POST /inventory/reserve`. A title too long for the line keeps its error class and its last whole words, which usually name what differs: `TypeError: …of null (reading 'zip')` |
+| ready, and the undo window and merge of a fix or revert | The agent's one-line cause (`rootCause`, at most 38 characters) |
+| watching, regressed, and the undo window and merge of a rollback | The summary of the change that was merged: `Guard empty cart → return 400`. The cause is not kept past the merge (section 2.1) |
+
+What is cut first when a line is too long: on the first line the service (`checkout-api-eu-west…`), on the second the description (the culprit is dropped, then the title loses its middle, a cause or summary its end). The id, the `×N`, the severity, the status and the rate are never cut. Widths are measured with `apps/plugin/src/text.ts` against 532 px, the title line's budget; the status and the rate are placed at the right end with spaces, which the width table puts within a few pixels.
+
+Status words, by phase and slot: `Fix ready √`, `Revert ready √`, `Fix + revert √`, `Revising fix`, `Preparing revert`, `Re-testing`, `Needs you ×` (every slot failed), `Undo 2 s`, `Merging`, `Diagnosing ▶`, `Waiting for agent`, `Watching 3:12`, `Errors back ×`, `Rollback ready √`. The widest is 155 px.
+
+With more than three incidents the window scrolls with the cursor, one row at a time, as before: the cursor moves through the rows shown and the window moves when the cursor passes its first or last row; it never shows past the last incident. The title's right end says what is out of view: `▼ 4 below`, `▲ 1 above · ▼ 3 below`, `▲ 4 above`. The order and the title's counts are section 4.1's.
+
+The count in a card's title (`+4 NEW`) also names the service of the most urgent incident the wearer has not yet seen on the inbox: `+2 NEW · inventory-api`. The name is cut first, and left out when fewer than 100 px would remain; the card's own title is never cut for it.
 
 **Cockpit, one proposal.** Unchanged except the title count and the hint. The test badge depends on the test result:
 
@@ -500,16 +516,17 @@ If the proposal stops being acceptable while this screen is open (a re-test star
 [P1] SENTRY ALERT · search-api                  +5
 ────────────────────────────────────────────────────
 ○ Waiting for a free agent
-  2 of 2 agents busy: INC-210, INC-215
+  2 of 2 agents busy: INC-210 cart-api, INC-215 c…
   Next in line
 
+TimeoutError: query exceeded 5000 ms · GET /search
 INC-216 · opened 14:02 · peak 3/min
 Nothing to do · 2×TAP inbox             14:05   WS √
 ```
 
-`Next in line` becomes `3rd in line` from the incident's position among queued incidents in `BOARD` order.
+`Next in line` becomes `3rd in line` from the incident's position among queued incidents in `BOARD` order. Each busy agent is named by its incident's id and service, so the engineer knows what holds it; a long list is cut at the line's end.
 
-**Diagnosing.** Unchanged apart from the title count and the hint `Claude is on it · 2×TAP inbox`.
+**Diagnosing.** Unchanged apart from the title count, the hint `Claude is on it · 2×TAP inbox`, and the alert's line above the facts, as on the queued card and the inbox row. The steps keep four lines; older steps scroll off the top.
 
 **Undo, merging.** Unchanged apart from the title count. The undo headline names the kind: `Merging revert PR #42 in 2…`, `Rolling back via PR #44 in 2…`. The merging detail line reads `Then: close PR #42 · watch for 5 min` instead of promising a post-mortem.
 
@@ -608,6 +625,13 @@ The state file (`.data/state.json` or `STATE_FILE`) becomes:
 | One `BOARD` message with everything | Per-incident updates or deltas | The plugin never has to merge state or detect a missed update; the size is acceptable on the phone's connection |
 | Double tap to the inbox, runbook only via the menu | A hold or a new menu item for the inbox | Holds are reserved for speak and accept; a menu item would not exist on passive cards |
 | No inbox with one incident | Always show the inbox | Today's single-incident flow stays exactly as it is |
+| An inbox row of two lines, three to a page, naming the incident and what broke | One line per incident, six to a page, naming the service, status and rate (this section's first version) | Two incidents in one service read alike (`checkout-api ×2` above `checkout-api`, same status, same rate) until one is opened. A one-line row has no room for a cause beside the status: 38 characters of cause are about 400 px of the 532 |
+| | Only the row under the cursor on two lines, the others on one | The rows jump at every scroll, and a glance still does not tell the others apart |
+| | Columns as containers (cursor, id and service, cause, status), as the first version had | Brightness is per container, so the row under the cursor could not be brighter than the others; rows as containers give the cursor row full brightness |
+| | Page-at-a-time scrolling | Section 7.3 fixes scroll as moving the cursor; jumping the window by a page would move rows the cursor did not leave |
+| Before the diagnosis the alert's title first, the culprit after it if it fits whole | The culprit first, capped at part of the line | Culprits often share a prefix (`POST /checkout`, `POST /checkout/shipping`) and the cap cut them to stubs, leaving room for only the start of the title, which is the runtime's boilerplate (`TypeError: Cannot read properties of…`) |
+| After the merge the merged change's summary | The alert's title | The engineer last saw the incident by its cause and its fix, and accepted the fix; the alert's title would be a third name for the same row. Keeping the cause itself past the merge needs it on the watching and regressed stages |
+| `+N NEW · service` in a card's title | `+N NEW` alone; or a toast | The count said something arrived but not what; the name says whether to leave the card. A toast would cover the card the engineer is reading |
 | New alerts are a count in the title | Auto-switching or a toast | The engineer may be mid-hold or mid-undo |
 | Revisions do not count against the agent limit | Revisions wait for a slot | The engineer is waiting on the card for it |
 | Watch, then resolve; a regression offers a rollback and then escalates | Resolve at merge; or retry automatically after a rollback | A merge is not a fix until errors stop; an automatic retry loop on a production regression is worse than a person |
