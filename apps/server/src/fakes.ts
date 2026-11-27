@@ -41,6 +41,16 @@ const FAKE_RUNBOOK: RunbookMatch = {
   ],
 };
 
+const FAKE_STOCK_RUNBOOK: RunbookMatch = {
+  title: "Stock Reservation Errors",
+  notionPageId: "fake-runbook-7",
+  steps: [
+    "Check which request sizes the failing reservations had",
+    "Validate quantities at the API edge",
+    "Release holds left by failed reservations",
+  ],
+};
+
 export const FAKE_ROOT_CAUSE = "Null cart.items in v2.14.3";
 export const FAKE_FIX_SUMMARY = "Guard empty cart -> return 400";
 /** The commit the fake agent blames: the release that added the promotion. */
@@ -74,13 +84,92 @@ export const FAKE_FIX_DETAIL: PullRequestDetail = {
   omittedLines: 0,
 };
 
-const FAKE_STEPS: Omit<ProgressStep, "status">[] = [
-  { id: "trace", label: "Pulled stack trace (checkout.ts:84)" },
-  { id: "runbook", label: "Matched Notion Runbook #4 (Null Cart Guard)" },
-  { id: "fix", label: "Claude drafting fix & running test suite..." },
-];
+/** The service of the fake inventory crash, a problem of its own beside the checkout one. */
+export const FAKE_INVENTORY_SERVICE = "inventory-api";
+/** The Sentry issue of the fake inventory crash. */
+export const FAKE_INVENTORY_ISSUE_ID = "7867364100";
+
+/**
+ * What the fake agent finds for one kind of crash: its steps, cause, fix and the commit it blames,
+ * and the size of the suite before and after the fix. The revert and the rollback each take the
+ * suite back to its size before the fix.
+ */
+interface FakeStory {
+  steps: Omit<ProgressStep, "status">[];
+  rootCause: string;
+  fix: { summary: string; branch: string; detail: PullRequestDetail };
+  suspect: CommitRef;
+  tests: { before: number; after: number };
+}
+
+const CHECKOUT_STORY: FakeStory = {
+  steps: [
+    { id: "trace", label: "Pulled stack trace (checkout.ts:84)" },
+    { id: "runbook", label: "Matched Notion Runbook #4 (Null Cart Guard)" },
+    { id: "fix", label: "Claude drafting fix & running test suite..." },
+  ],
+  rootCause: FAKE_ROOT_CAUSE,
+  fix: { summary: FAKE_FIX_SUMMARY, branch: "null-cart-guard", detail: FAKE_FIX_DETAIL },
+  suspect: FAKE_SUSPECT,
+  tests: { before: 17, after: 18 },
+};
+
+const INVENTORY_STORY: FakeStory = {
+  steps: [
+    { id: "trace", label: "Pulled stack trace (inventory.ts:41)" },
+    { id: "history", label: "Read the last commits to inventory.ts" },
+    { id: "fix", label: "Claude drafting fix & running test suite..." },
+  ],
+  rootCause: "Negative qty reaches reserveStock",
+  fix: {
+    summary: "Reject qty < 1 with 400 before reserving",
+    branch: "reject-bad-quantity",
+    detail: {
+      title: "Reject quantities below 1 before reserving stock",
+      files: [
+        { path: "src/inventory.ts", additions: 3, deletions: 0 },
+        { path: "test/inventory.test.ts", additions: 3, deletions: 0 },
+      ],
+      lines: [
+        "src/inventory.ts +3 -0",
+        "@@ line 38",
+        " export function reserveStock(sku: string, qty: number): Reservation {",
+        "+  if (!Number.isInteger(qty) || qty < 1) {",
+        '+    throw new HttpError(400, "Quantity must be at least 1");',
+        "+  }",
+        "   const holds = new Array(qty).fill(sku);",
+        "test/inventory.test.ts +3 -0",
+        "@@ line 52",
+        '+it("rejects a negative quantity with 400", () => {',
+        '+  assert.throws(() => reserveStock("sku-1", -1), /at least 1/);',
+        "+});",
+      ],
+      omittedLines: 0,
+    },
+  },
+  suspect: {
+    sha: "8c41d07e5a9b3f26d1e0c7b4a5938f2e1d6c0b79",
+    subject: "Let carts edit quantities",
+  },
+  tests: { before: 23, after: 24 },
+};
+
+function storyOf(service: string): FakeStory {
+  return service === FAKE_INVENTORY_SERVICE ? INVENTORY_STORY : CHECKOUT_STORY;
+}
+
+const counted = (total: number): Proposal["tests"] => ({
+  kind: "counted",
+  command: "npm test",
+  passed: total,
+  total,
+});
 
 const FAKE_ERROR_SERIES = [2, 1, 2, 3, 2, 1, 2, 2, 3, 2, 4, 9, 18, 31, 42];
+/** Error series of issues whose crash is not the checkout one, by Sentry issue id. */
+const FAKE_SERIES_BY_ISSUE: Record<string, number[]> = {
+  [FAKE_INVENTORY_ISSUE_ID]: [0, 0, 1, 0, 0, 1, 0, 0, 1, 2, 3, 5, 7, 6, 9],
+};
 
 function delay(ms: number, signal?: AbortSignal): Promise<void> {
   if (ms <= 0) return Promise.resolve();
@@ -135,18 +224,17 @@ export class FakeRepository {
 
 type WorkKind = "diagnose" | "revise" | "prepare" | "retest";
 
-/** The diff after a revision: one more added line that quotes the instruction. */
-export function tweakedDetail(instruction: string): PullRequestDetail {
+/** The diff after a revision: one more added line, after the first one, that quotes the instruction. */
+export function tweakedDetail(detail: PullRequestDetail, instruction: string): PullRequestDetail {
   const added = `+    console.warn(${JSON.stringify(instruction)});`;
-  const lines = [...FAKE_FIX_DETAIL.lines];
-  lines.splice(lines.indexOf("+  if (cart.items.length === 0) {") + 1, 0, added);
-  lines[0] = "src/checkout.ts +4 -1";
+  const lines = [...detail.lines];
+  lines.splice(lines.findIndex((line) => line.startsWith("+")) + 1, 0, added);
+  const [first, ...rest] = detail.files;
+  const files = first ? [{ ...first, additions: first.additions + 1 }, ...rest] : [];
+  if (first) lines[0] = `${first.path} +${first.additions + 1} -${first.deletions}`;
   return {
-    ...FAKE_FIX_DETAIL,
-    files: [
-      { path: "src/checkout.ts", additions: 4, deletions: 1 },
-      ...FAKE_FIX_DETAIL.files.slice(1),
-    ],
+    ...detail,
+    files,
     lines: lines.map((line) => fitToGlass(line, PR_DETAIL_LINE_MAX_CHARS)),
   };
 }
@@ -174,8 +262,8 @@ export interface FakeWorkshopOptions {
 }
 
 /**
- * A scripted workshop: the agent always finds the null cart, and mechanical jobs succeed on the
- * main the incident names. Tests can hold a kind of job until they release it, or make the next
+ * A scripted workshop: the agent finds the null cart in checkout-api and a negative quantity in
+ * inventory-api, and mechanical jobs succeed on the main the incident names. Tests can hold a kind of job until they release it, or make the next
  * one fail.
  */
 export class FakeWorkshop implements Workshop {
@@ -241,7 +329,8 @@ export class FakeWorkshop implements Workshop {
   ): Promise<Diagnosed> {
     this.calls.push({ kind: "diagnose", incidentId: incident.incidentId, detail: alert.issueId });
     const held = this.held("diagnose", incident.incidentId);
-    for (const step of FAKE_STEPS) {
+    const story = storyOf(incident.service);
+    for (const step of story.steps) {
       onStep({ ...step, status: "running" });
       if (step.id === "fix") await Promise.all(held);
       if (signal.aborted) throw new Error("aborted");
@@ -257,18 +346,18 @@ export class FakeWorkshop implements Workshop {
       this.options.fix === false
         ? undefined
         : {
-            summary: FAKE_FIX_SUMMARY,
+            summary: story.fix.summary,
             pullRequest: repository.openPullRequest(
-              `fix/${incident.incidentId.toLowerCase()}-null-cart-guard`,
-              FAKE_FIX_DETAIL,
+              `fix/${incident.incidentId.toLowerCase()}-${story.fix.branch}`,
+              story.fix.detail,
             ),
-            tests: { kind: "counted", command: "npm test", passed: 18, total: 18 },
+            tests: counted(story.tests.after),
             testedOn: this.base(incident),
           };
     return {
-      rootCause: FAKE_ROOT_CAUSE,
+      rootCause: story.rootCause,
       ...(fix ? { fix } : {}),
-      ...(this.options.blame === false ? {} : { suspectCommit: FAKE_SUSPECT }),
+      ...(this.options.blame === false ? {} : { suspectCommit: story.suspect }),
     };
   }
 
@@ -279,14 +368,15 @@ export class FakeWorkshop implements Workshop {
     this.calls.push({ kind: "revise", incidentId: incident.incidentId, detail: instruction });
     await this.start("revise", incident.incidentId, signal);
     const previous = slotProposal(incident, "fix");
+    const story = storyOf(incident.service);
     return {
       summary: tweakedFixLine(instruction),
       pullRequest: {
         ...previous.pullRequest,
         headSha: this.options.repository.commit(),
-        detail: tweakedDetail(instruction),
+        detail: tweakedDetail(previous.pullRequest.detail ?? story.fix.detail, instruction),
       },
-      tests: { kind: "counted", command: "npm test", passed: 19, total: 19 },
+      tests: counted(story.tests.after + 1),
       testedOn: this.base(incident),
     };
   }
@@ -299,13 +389,15 @@ export class FakeWorkshop implements Workshop {
     this.calls.push({ kind: "prepare", incidentId: incident.incidentId, detail: proposal });
     await this.start("prepare", incident.incidentId, signal);
     const short = revertOf.slice(0, 7);
-    const subject = proposal === "revert" ? ` ${FAKE_SUSPECT.subject}` : "";
+    const stage = incident.stage;
+    const blamed = stage.phase === "ready" ? stage.revert?.commit.subject : undefined;
+    const subject = proposal === "revert" && blamed !== undefined ? ` ${blamed}` : "";
     return {
       summary: fitToGlass(`Revert ${short}${subject}`, FIX_MAX_CHARS),
       pullRequest: this.options.repository.openPullRequest(
         `${proposal}/${incident.incidentId.toLowerCase()}-${short}`,
       ),
-      tests: { kind: "counted", command: "npm test", passed: 17, total: 17 },
+      tests: counted(storyOf(incident.service).tests.before),
       testedOn: this.base(incident),
     };
   }
@@ -453,7 +545,8 @@ export class FakeRunbooks implements Runbooks {
 
   async search(query: string): Promise<RunbookMatch[]> {
     this.queries.push(query);
-    return /cart|null|undefined|price/i.test(query) ? [FAKE_RUNBOOK] : [];
+    if (/cart|null|undefined|price/i.test(query)) return [FAKE_RUNBOOK];
+    return /inventory|reserve|stock/i.test(query) ? [FAKE_STOCK_RUNBOOK] : [];
   }
 }
 
@@ -471,7 +564,7 @@ export class FakeMetrics implements Metrics {
 
   async errorRateSeries(issueIds: string[]): Promise<number[]> {
     this.seriesCalls.push(issueIds);
-    return FAKE_ERROR_SERIES;
+    return FAKE_SERIES_BY_ISSUE[issueIds[0] ?? ""] ?? FAKE_ERROR_SERIES;
   }
 
   async eventsSince(issueIds: string[], sinceMs: number): Promise<number> {
