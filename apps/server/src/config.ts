@@ -1,8 +1,11 @@
+import { createPrivateKey, type KeyObject } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { HUD_TOKEN_PATTERN } from "@oncall-hud/protocol";
 import { z } from "zod";
 import { DEFAULT_HANDLES, type Handles } from "./chat-text";
 import type { DeepgramConfig } from "./deepgram";
 import { DEFAULT_FAKE_TRANSCRIPT } from "./fakes";
+import type { AcceptMode, GitHubAuth } from "./github";
 import type { NotionConfig } from "./notion";
 import type { SlackConfig } from "./slack";
 import { DEFAULT_STATE_FILE } from "./state";
@@ -121,11 +124,17 @@ export interface Config {
     maxTurns: number;
     budgetMs: number;
   };
-  github?: { repo: string; token: string; acceptMode: "merge" | "ready" };
+  github?: GitHubConfig;
   slack?: SlackConfig;
   sentry?: SentryConfig;
   demoApp?: { url: string; crashes: number; spreadMs: number };
   voice: VoiceConfig;
+}
+
+export interface GitHubConfig {
+  repo: string;
+  auth: GitHubAuth;
+  acceptMode: AcceptMode;
 }
 
 /** The integration's installation; the server mints its own 8-hour tokens with the client secret. */
@@ -149,7 +158,7 @@ export function loadConfig(env: Env): Config {
   }
   const data = result.data;
   const anthropic = credentialGroup(env, ["ANTHROPIC_API_KEY", "ANTHROPIC_MODEL"] as const);
-  const github = credentialGroup(env, ["GITHUB_REPO", "GITHUB_TOKEN"] as const);
+  const github = loadGitHubConfig(env);
   const sentry = loadSentryConfig(env);
   return {
     port: result.data.PORT,
@@ -170,14 +179,7 @@ export function loadConfig(env: Env): Config {
         budgetMs: data.FIXER_BUDGET_MS,
       },
     }),
-    ...(github && {
-      github: {
-        // Checked against the owner/name pattern by EnvSchema.
-        repo: github.GITHUB_REPO,
-        token: github.GITHUB_TOKEN,
-        acceptMode: data.ACCEPT_MODE,
-      },
-    }),
+    ...(github && { github }),
     slack: loadSlackConfig(env),
     ...(sentry && { sentry }),
     ...(data.DEMO_APP_URL && {
@@ -189,6 +191,65 @@ export function loadConfig(env: Env): Config {
     }),
     voice: loadVoiceConfig(env),
   };
+}
+
+const GITHUB_APP_KEYS = [
+  "GITHUB_APP_ID",
+  "GITHUB_APP_PRIVATE_KEY_FILE",
+  "GITHUB_APP_INSTALLATION_ID",
+] as const;
+
+/**
+ * The GitHub group: GITHUB_REPO with either the GitHub App (GITHUB_APP_ID,
+ * GITHUB_APP_PRIVATE_KEY_FILE, GITHUB_APP_INSTALLATION_ID) or GITHUB_TOKEN, or none of it. The App
+ * wins when both are set. demo:reset calls this too.
+ */
+export function loadGitHubConfig(env: Env): GitHubConfig | undefined {
+  const parsed = EnvSchema.pick({ GITHUB_REPO: true, ACCEPT_MODE: true }).safeParse(env);
+  if (!parsed.success) {
+    throw new Error(`Invalid server config:\n${z.prettifyError(parsed.error)}`);
+  }
+  const acceptMode = parsed.data.ACCEPT_MODE;
+  if (GITHUB_APP_KEYS.some((key) => trimmed(env[key]) !== undefined)) {
+    const group = credentialGroup(env, ["GITHUB_REPO", ...GITHUB_APP_KEYS] as const);
+    if (!group) return undefined;
+    for (const key of ["GITHUB_APP_ID", "GITHUB_APP_INSTALLATION_ID"] as const) {
+      if (!/^\d+$/.test(group[key])) {
+        throw new Error(`Invalid server config:\n${key} must be a number, got ${group[key]}.`);
+      }
+    }
+    return {
+      repo: group.GITHUB_REPO,
+      auth: {
+        appId: group.GITHUB_APP_ID,
+        privateKey: readPrivateKey(group.GITHUB_APP_PRIVATE_KEY_FILE),
+        installationId: group.GITHUB_APP_INSTALLATION_ID,
+      },
+      acceptMode,
+    };
+  }
+  const group = credentialGroup(env, ["GITHUB_REPO", "GITHUB_TOKEN"] as const);
+  return group && { repo: group.GITHUB_REPO, auth: { token: group.GITHUB_TOKEN }, acceptMode };
+}
+
+/** Reads the App's PEM key. Errors name the file, never its contents. */
+function readPrivateKey(file: string): KeyObject {
+  let pem: string;
+  try {
+    pem = readFileSync(file, "utf8");
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code ?? "unreadable";
+    throw new Error(
+      `Invalid server config:\nGITHUB_APP_PRIVATE_KEY_FILE ${file} cannot be read (${code}).`,
+    );
+  }
+  try {
+    return createPrivateKey(pem);
+  } catch {
+    throw new Error(
+      `Invalid server config:\nGITHUB_APP_PRIVATE_KEY_FILE ${file} is not a PEM private key.`,
+    );
+  }
 }
 
 /**

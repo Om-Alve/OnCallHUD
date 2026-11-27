@@ -1,3 +1,4 @@
+import { type KeyObject, sign } from "node:crypto";
 import type { PullRequest, PullRequestStatus } from "@oncall-hud/protocol";
 import { z } from "zod";
 import { HeadMovedError, type SourceControl } from "./ports";
@@ -5,13 +6,22 @@ import { HeadMovedError, type SourceControl } from "./ports";
 export type HttpFetch = (url: string, init: RequestInit) => Promise<Response>;
 export type AcceptMode = "merge" | "ready";
 
+/** A GitHub App installation; the server mints its own one-hour installation tokens. */
+export interface GitHubAppAuth {
+  appId: string;
+  privateKey: KeyObject;
+  installationId: string;
+}
+export type GitHubAuth = { token: string } | GitHubAppAuth;
+
 export interface GitHubOptions {
   /** owner/name */
   repo: string;
-  token: string;
+  auth: GitHubAuth;
   acceptMode: AcceptMode;
   fetch?: HttpFetch;
   apiUrl?: string;
+  now?: () => number;
 }
 
 export interface OpenedPullRequest {
@@ -42,6 +52,11 @@ const ErrorBodySchema = z.object({
     .array(z.union([z.object({ message: z.string() }).loose(), z.string(), z.unknown()]))
     .optional(),
 });
+
+const InstallationTokenSchema = z.object({ token: z.string().min(1), expires_at: z.string() });
+// An installation token lives one hour. One this close to its end is replaced before use, so a
+// clone or push that starts with it does not outlive it.
+const TOKEN_MARGIN_MS = 5 * 60_000;
 
 const GraphQlSchema = z.object({
   errors: z.array(z.object({ message: z.string() })).optional(),
@@ -77,27 +92,87 @@ function oneLine(text: string): string {
   return text.replace(/\s+/g, " ").trim();
 }
 
+function base64Url(value: unknown): string {
+  return Buffer.from(JSON.stringify(value)).toString("base64url");
+}
+
+/**
+ * The app's own RS256 JWT, which GitHub accepts in exchange for an installation token. Issued a
+ * minute in the past for clock drift and valid for nine minutes; GitHub refuses more than ten.
+ */
+export function appJwt(appId: string, privateKey: KeyObject, nowMs: number): string {
+  const issuedAt = Math.floor(nowMs / 1000) - 60;
+  const unsigned = `${base64Url({ alg: "RS256", typ: "JWT" })}.${base64Url({
+    iat: issuedAt,
+    exp: issuedAt + 600,
+    iss: appId,
+  })}`;
+  const signature = sign("sha256", Buffer.from(unsigned), privateKey).toString("base64url");
+  return `${unsigned}.${signature}`;
+}
+
+interface MintedToken {
+  token: string;
+  expiresAtMs: number;
+}
+
 export class GitHubSourceControl implements SourceControl {
   private readonly fetch: HttpFetch;
   private readonly apiUrl: string;
+  private readonly now: () => number;
+  private cached?: MintedToken;
+  // Concurrent callers share one mint instead of each asking GitHub for a token.
+  private minting?: Promise<MintedToken>;
 
   constructor(private readonly options: GitHubOptions) {
     this.fetch = options.fetch ?? ((url, init) => fetch(url, init));
     this.apiUrl = options.apiUrl ?? "https://api.github.com";
+    this.now = options.now ?? Date.now;
   }
 
   get repo(): string {
     return this.options.repo;
   }
 
-  /** Environment that lets one git command authenticate to github.com. Ask again per command. */
+  /**
+   * Environment that lets one git command authenticate to github.com, with an installation
+   * token that has at least five minutes left when the app authenticates. Ask again per command.
+   */
   async gitAuthEnv(): Promise<Record<string, string>> {
     return gitAuthEnv(await this.token());
   }
 
-  /** The token for the next request. */
+  /** The token for the next request: the personal token, or a fresh installation token. */
   async token(): Promise<string> {
-    return this.options.token;
+    const auth = this.options.auth;
+    if ("token" in auth) return auth.token;
+    if (this.cached && this.cached.expiresAtMs - this.now() > TOKEN_MARGIN_MS) {
+      return this.cached.token;
+    }
+    this.minting ??= this.mintInstallationToken(auth)
+      .then((minted) => {
+        this.cached = minted;
+        return minted;
+      })
+      .finally(() => {
+        this.minting = undefined;
+      });
+    return (await this.minting).token;
+  }
+
+  private async mintInstallationToken(auth: GitHubAppAuth): Promise<MintedToken> {
+    const [, name] = this.repo.split("/");
+    const body = InstallationTokenSchema.parse(
+      await this.send(
+        "POST",
+        `/app/installations/${auth.installationId}/access_tokens`,
+        // Scoped to the one repository, whatever else the installation can reach.
+        { repositories: [name] },
+        `get an installation token for ${this.repo}`,
+        appJwt(auth.appId, auth.privateKey, this.now()),
+      ),
+    );
+    return { token: body.token, expiresAtMs: Date.parse(body.expires_at) };
   }
 
   async mergePullRequest(pullRequest: PullRequest): Promise<PullRequestStatus> {
@@ -250,13 +325,23 @@ export class GitHubSourceControl implements SourceControl {
     body: unknown,
     action: string,
   ): Promise<unknown> {
+    return this.send(method, path, body, action, await this.token());
+  }
+
+  private async send(
+    method: string,
+    path: string,
+    body: unknown,
+    action: string,
+    bearer: string,
+  ): Promise<unknown> {
     let response: Response;
     try {
       response = await this.fetch(`${this.apiUrl}${path}`, {
         method,
         headers: {
           Accept: "application/vnd.github+json",
-          Authorization: `Bearer ${await this.token()}`,
+          Authorization: `Bearer ${bearer}`,
           "X-GitHub-Api-Version": "2022-11-28",
           "User-Agent": "oncall-hud",
           ...(body === undefined ? {} : { "Content-Type": "application/json" }),
@@ -282,12 +367,21 @@ export class GitHubSourceControl implements SourceControl {
 
   private describe(status: number, action: string, reason: string): string {
     const why = reason ? `: ${reason}` : "";
+    const app = !("token" in this.options.auth);
     switch (status) {
       case 401:
-        return oneLine(`GitHub rejected the token (401) trying to ${action}; check GITHUB_TOKEN`);
+        return app
+          ? oneLine(
+              `GitHub rejected the app's credentials (401) trying to ${action}; check GITHUB_APP_ID and GITHUB_APP_PRIVATE_KEY_FILE`,
+            )
+          : oneLine(`GitHub rejected the token (401) trying to ${action}; check GITHUB_TOKEN`);
       case 403:
         return oneLine(
-          `GitHub denied permission (403) to ${action} in ${this.repo}${why}; the token needs contents and pull request write access`,
+          `GitHub denied permission (403) to ${action} in ${this.repo}${why}; ${
+            app
+              ? "the app's installation needs Contents and Pull requests write access"
+              : "the token needs contents and pull request write access"
+          }`,
         );
       case 404:
         return oneLine(`GitHub found nothing (404) trying to ${action} in ${this.repo}${why}`);
