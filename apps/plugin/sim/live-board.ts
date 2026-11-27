@@ -147,7 +147,14 @@ await runLiveScenario("sim:live-board", SERVER, OWNER_SECRET, async (rig) => {
     await sleep(300);
     const openMark = await rig.mark();
     await rig.input("click");
-    return page(rig, `${id}'s card`, openMark, 20_000, (p) => title(p).includes(id) && match(p));
+    // A queued or diagnosing card names its incident in the body, the others in the title.
+    return page(
+      rig,
+      `${id}'s card`,
+      openMark,
+      20_000,
+      (p) => p.texts.some((t) => t.includes(id)) && match(p),
+    );
   }
 
   /** On a cockpit or regressed card with the cursor on the first item: confirm, hold, undo, merge. */
