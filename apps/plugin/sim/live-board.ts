@@ -381,11 +381,7 @@ await runLiveScenario("sim:live-board", SERVER, OWNER_SECRET, async (rig) => {
   );
   step(`6 ${a}'s regressed card: ${JSON.stringify(regressedCard.texts.slice(3, 7))}`);
   await shot("6-a-regressed");
-  const rolledBack = await accept(
-    a,
-    "ROLLBACK",
-    (p) => p.screen === "escalated" && title(p).includes(a),
-  );
+  const rolledBack = await accept(a, "ROLLBACK", (p) => p.screen === "rolled_back");
   const closed = (await board()).recent.find((r) => r.incidentId === a)?.stage;
   if (closed?.phase !== "escalated" || closed.reason !== "rolled_back") {
     fail(`${a} closed as ${JSON.stringify(closed)}, not rolled back`);
