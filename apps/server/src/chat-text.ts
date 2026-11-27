@@ -40,6 +40,11 @@ export function restartedText(incident: Incident): string {
   return `♻️ OnCall HUD restarted; ${incident.incidentId} · ${incident.service} continues in this thread (${incident.stage.phase}).${issue ? `\n${issue.url}` : ""}`;
 }
 
+/** Said in the incident's own thread when the server restarted with the incident open. */
+export function resumedText(incident: Incident): string {
+  return `♻️ OnCall HUD restarted; ${incident.incidentId} continues (${incident.stage.phase}).`;
+}
+
 function offered(stage: ReadyStage): Proposal[] {
   return [stage.fix, stage.revert].flatMap((slot) =>
     slot && "proposal" in slot && slot.proposal ? [slot.proposal] : [],

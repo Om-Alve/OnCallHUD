@@ -23,11 +23,14 @@ describe("FileStateStore", () => {
     expect(store.load()).toEqual(emptyState());
     store.save({ ...emptyState(), nextIncidentNumber: 205 });
     expect(JSON.parse(readFileSync(path, "utf8"))).toEqual({
-      version: 2,
+      version: 3,
       nextIncidentNumber: 205,
       incidents: [],
       alerts: [],
       recent: [],
+      notes: [],
+      closedIssues: [],
+      branches: [],
     });
     const restarted = new FileStateStore(path, (message) => logged.push(message));
     expect(restarted.load().nextIncidentNumber).toBe(205);

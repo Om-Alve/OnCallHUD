@@ -1,3 +1,6 @@
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   type AlertFacts,
   type BoardMessage,
@@ -16,7 +19,7 @@ import {
   type FakeSourceControl,
 } from "./fakes";
 import { type CommandResult, IncidentService } from "./incident-service";
-import { MemoryStateStore, type StateStore } from "./state";
+import { FileStateStore, MemoryStateStore, type StateStore } from "./state";
 
 const T0 = 1_764_000_000_000;
 const WATCH = { ms: 300_000, graceMs: 60_000 };
@@ -705,8 +708,8 @@ describe("a restart", () => {
       "diagnose INC-205",
     ]);
     expect(second.chat().filter((text) => text.includes("restarted"))).toEqual([
-      "incidents: ♻️ OnCall HUD restarted; INC-204 · checkout-api continues in this thread (queued).\nhttps://none-w04.sentry.io/issues/7867363950/",
-      "incidents: ♻️ OnCall HUD restarted; INC-205 · checkout-api continues in this thread (queued).\nhttps://none-w04.sentry.io/issues/7867364100/",
+      "incidents: ♻️ OnCall HUD restarted; INC-204 continues (queued).",
+      "incidents: ♻️ OnCall HUD restarted; INC-205 continues (queued).",
     ]);
   });
 
@@ -820,18 +823,119 @@ describe("a restart", () => {
     });
   });
 
+  it("names the closed incident a repeat came from after a restart", async () => {
+    const first = await openReady();
+    first.service.command({ type: "REJECT", incidentId: "INC-204" });
+    const second = await restart(first);
+    expect(second.service.receiveAlert(CHECKOUT)).toEqual({
+      incidentId: "INC-205",
+      outcome: "opened",
+    });
+    expect(second.incident("INC-205").previousIncidentId).toBe("INC-204");
+  });
+
+  it("writes the root cause into a post-mortem when the watch ends after a restart", async () => {
+    const first = await openReady();
+    await merge(first, "INC-204");
+    const second = await restart(first);
+    await second.clock.advance(WATCH.ms);
+    expect(second.phaseOf("INC-204")).toBe("resolved");
+    expect(second.ports.incidentLog.postMortems[0]?.details.rootCause).toBe(
+      "Null cart.items in v2.14.3",
+    );
+  });
+
+  it("continues the incident's own chat thread after a restart", async () => {
+    const first = await openReady();
+    await flush();
+    const triage = first.ports.chat[0]?.posts[0];
+    expect(triage?.threadRef).toBeUndefined();
+    const second = await restart(first);
+    await flush();
+    expect(second.ports.chat[0]?.posts).toEqual([
+      {
+        audience: "incidents",
+        text: "♻️ OnCall HUD restarted; INC-204 continues (ready).",
+        threadRef: "fake-chat-1",
+      },
+    ]);
+    await merge(second, "INC-204");
+    await flush();
+    expect(second.ports.chat[0]?.posts.at(-1)?.threadRef).toBe("fake-chat-1");
+  });
+
+  it("starts a new thread after a restart when the incident's first post failed", async () => {
+    const first = await setup();
+    for (const channel of first.ports.chat) {
+      channel.post = async () => {
+        throw new Error("Slack is down");
+      };
+    }
+    first.service.receiveAlert(CHECKOUT);
+    await flush();
+    const second = await restart(first);
+    await flush();
+    expect(second.ports.chat[0]?.posts[0]).toEqual({
+      audience: "incidents",
+      text: "♻️ OnCall HUD restarted; INC-204 · checkout-api continues in this thread (ready).\nhttps://none-w04.sentry.io/issues/7867363950/",
+    });
+  });
+
   it("stores open incidents, their alerts and the recent ones after every change", async () => {
     const { service, state } = await openReady();
     service.receiveAlert(PREVIEW);
     service.receiveAlert(INVENTORY);
     service.command({ type: "REJECT", incidentId: "INC-204" });
     expect(state.load()).toMatchObject({
-      version: 2,
+      version: 3,
       nextIncidentNumber: 206,
       incidents: [{ incidentId: "INC-205" }],
       alerts: [INVENTORY],
       recent: [{ incidentId: "INC-204", stage: { phase: "escalated" } }],
     });
+  });
+});
+
+describe("a state file from before version 3", () => {
+  it("keeps the counter and the open incidents, which continue to their end", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "oncall-state-v2-"));
+    try {
+      const path = join(dir, "state.json");
+      const first = await setup({ state: new FileStateStore(path, () => {}) });
+      first.service.receiveAlert(CHECKOUT);
+      first.service.receiveAlert(INVENTORY);
+      await flush();
+      first.service.stop();
+      const {
+        notes: _n,
+        closedIssues: _c,
+        branches: _b,
+        ...rest
+      } = JSON.parse(readFileSync(path, "utf8"));
+      writeFileSync(path, JSON.stringify({ ...rest, version: 2 }));
+
+      const second = await setup({
+        state: new FileStateStore(path, () => {}),
+        repository: first.ports.repository,
+        sourceControl: first.ports.sourceControl,
+      });
+      expect(
+        second.service
+          .board()
+          .incidents.map((open) => open.incidentId)
+          .sort(),
+      ).toEqual(["INC-204", "INC-205"]);
+      expect(second.service.receiveAlert(otherCrash("7867364200", "restock")).incidentId).toBe(
+        "INC-206",
+      );
+      await merge(second, "INC-204");
+      await second.clock.advance(WATCH.ms);
+      expect(second.ports.incidentLog.postMortems[0]?.details.rootCause).toBe(
+        "Null cart.items in v2.14.3",
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 

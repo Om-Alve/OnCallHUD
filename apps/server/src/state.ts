@@ -12,15 +12,21 @@ export const DEFAULT_STATE_FILE = fileURLToPath(
 
 export function emptyState(): PersistedState {
   return {
-    version: 2,
+    version: 3,
     nextIncidentNumber: FIRST_INCIDENT_NUMBER,
     incidents: [],
     alerts: [],
     recent: [],
+    notes: [],
+    closedIssues: [],
+    branches: [],
   };
 }
 
-/** What the server keeps across restarts: the counter, the open incidents and their alerts. */
+/**
+ * What the server keeps across restarts: the counter, the open incidents with their alerts and
+ * notes, the closed incidents' issues, and the branches the workshop pushed.
+ */
 export interface StateStore {
   load(): PersistedState;
   save(state: PersistedState): void;

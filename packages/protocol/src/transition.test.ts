@@ -350,7 +350,10 @@ describe("transition: main moved under a tested proposal", () => {
 
 describe("transition: a pushed result recovered after a restart", () => {
   it("puts the recorded version on a tested fix, keeping the notice unless told otherwise", () => {
-    const noticed = incident({ ...readyStage, notice: "Restarted before the merge · accept again" });
+    const noticed = incident({
+      ...readyStage,
+      notice: "Restarted before the merge · accept again",
+    });
     expect(ok(noticed, events.proposal_recovered).stage).toEqual({
       ...readyStage,
       fix: { status: "tested", proposal: revisedFix },

@@ -5,6 +5,8 @@ import {
   agentsToStart,
   alertsToKeep,
   type BoardMessage,
+  type BranchRecord,
+  CLOSED_ISSUES_LIMIT,
   type ClientMessage,
   type ClosedStage,
   commandEvent,
@@ -39,6 +41,7 @@ import {
   rejectionNote,
   resolvedText,
   restartedText,
+  resumedText,
   triageText,
   tweakedText,
   unchosenNote,
@@ -76,6 +79,8 @@ interface Entry {
   incident: Incident;
   // One thread reference per chat channel, undefined where the first post failed.
   threads: Promise<(string | undefined)[]>;
+  /** The threads once the first post answered, which the state file keeps. */
+  threadRefs?: (string | undefined)[];
   readyPinged: boolean;
   /** The agent's cause, kept for the closing messages; the stage drops it after the accept. */
   rootCause?: string;
@@ -175,8 +180,10 @@ function openPullRequests(stage: Stage): PullRequest[] {
 export class IncidentService {
   private readonly open = new Map<string, Entry>();
   private readonly alerts = new Map<string, AlertFacts>();
-  /** The closed incident each issue last belonged to, for previousIncidentId. */
+  /** The closed incident each issue last belonged to, for previousIncidentId; oldest first. */
   private readonly closedIssues = new Map<string, string>();
+  /** Every branch the workshop pushed, recorded before the push, until it is deleted. */
+  private branches: BranchRecord[];
   private readonly subscribers = new Set<(message: BoardMessage) => void>();
   /** Per repository: merges, and reads of main that may move incidents, run one at a time. */
   private readonly mainLocks = new Map<string, Promise<void>>();
@@ -191,12 +198,25 @@ export class IncidentService {
     const state = options.state.load();
     this.nextNumber = state.nextIncidentNumber;
     this.recent = state.recent;
+    this.branches = state.branches;
+    for (const closed of [...state.closedIssues].reverse()) {
+      this.closedIssues.set(closed.issueId, closed.incidentId);
+    }
     for (const alert of state.alerts) this.alerts.set(alert.issueId, alert);
+    const notes = new Map(state.notes.map((note) => [note.incidentId, note]));
     for (const incident of state.incidents) {
+      const note = notes.get(incident.incidentId);
+      const threadRefs = note?.threads?.map((ref) => ref ?? undefined);
+      // A file from before notes were kept has the cause only while the stage still carries it.
+      const decided = decisionStage(incident.stage);
+      const rootCause =
+        note?.rootCause ?? (decided.phase === "ready" ? decided.rootCause : undefined);
       this.open.set(incident.incidentId, {
         incident,
-        threads: Promise.resolve([]),
+        threads: Promise.resolve(threadRefs ?? []),
+        ...(threadRefs ? { threadRefs } : {}),
         readyPinged: !["queued", "diagnosing"].includes(incident.stage.phase),
+        ...(rootCause === undefined ? {} : { rootCause }),
         work: new Map(),
         runbookSearched: Promise.resolve(),
       });
@@ -210,7 +230,11 @@ export class IncidentService {
   async start(): Promise<void> {
     for (const entry of this.open.values()) {
       entry.incident = restoreAfterRestart(entry.incident);
-      entry.threads = this.postFirst(entry, restartedText(entry.incident));
+      if (entry.threadRefs?.some((ref) => ref !== undefined)) {
+        this.postToChat(entry, "incidents", resumedText(entry.incident));
+      } else {
+        entry.threads = this.postFirst(entry, restartedText(entry.incident));
+      }
       this.refreshSeries(entry);
       this.options.log(`restored ${entry.incident.incidentId} (${entry.incident.stage.phase})`);
     }
@@ -1000,7 +1024,10 @@ export class IncidentService {
     entry.work.clear();
     entry.cancelSeries?.();
     this.open.delete(id);
-    for (const issue of incident.issues) this.closedIssues.set(issue.issueId, id);
+    for (const issue of incident.issues) {
+      this.closedIssues.delete(issue.issueId);
+      this.closedIssues.set(issue.issueId, id);
+    }
     const remaining = [...this.open.values()].map((open) => open.incident);
     const kept = alertsToKeep([...this.alerts.values()], remaining);
     this.alerts.clear();
@@ -1073,7 +1100,11 @@ export class IncidentService {
           },
         ),
       ),
-    );
+    ).then((threadRefs) => {
+      entry.threadRefs = threadRefs;
+      if (!this.stopped && this.open.get(id) === entry) this.persist();
+      return threadRefs;
+    });
   }
 
   private postToChat(entry: Entry, audience: ChatAudience, text: string): void {
@@ -1091,13 +1122,32 @@ export class IncidentService {
   }
 
   private persist(): void {
-    const incidents = [...this.open.values()].map((entry) => entry.incident);
+    const entries = [...this.open.values()];
+    const incidents = entries.map((entry) => entry.incident);
     this.options.state.save({
-      version: 2,
+      version: 3,
       nextIncidentNumber: this.nextNumber,
       incidents,
       alerts: alertsToKeep([...this.alerts.values()], incidents),
       recent: this.recent,
+      notes: entries.flatMap(({ incident, rootCause, threadRefs }) =>
+        rootCause === undefined && threadRefs === undefined
+          ? []
+          : [
+              {
+                incidentId: incident.incidentId,
+                ...(rootCause === undefined ? {} : { rootCause }),
+                ...(threadRefs === undefined
+                  ? {}
+                  : { threads: threadRefs.map((ref) => ref ?? null) }),
+              },
+            ],
+      ),
+      closedIssues: [...this.closedIssues]
+        .reverse()
+        .slice(0, CLOSED_ISSUES_LIMIT)
+        .map(([issueId, incidentId]) => ({ issueId, incidentId })),
+      branches: this.branches,
     });
   }
 
