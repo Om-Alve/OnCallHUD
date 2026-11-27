@@ -52,7 +52,8 @@ await runScenario("sim:restore", { snapshot: STANDBY }, async (rig) => {
     -1,
     (p) =>
       p.screen === "inbox" &&
-      has(p, "billing-worker") &&
+      has(p, "INC-213 · billing-worker") &&
+      has(p, "Retry charges twice on gateway timeout") &&
       hint(p).startsWith("Saved ") &&
       hint(p).endsWith(CONNECTION_MARK.offline),
   );
