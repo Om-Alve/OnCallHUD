@@ -101,7 +101,7 @@ describe("a new alert", () => {
   it("loses NEW once the other incidents have been on the inbox screen", () => {
     const two = board([ready, OTHERS.search]);
     const card = run(onCard(board([ready])), [message(two)]).state;
-    expect(titleOf(card)).toMatch(/ {2,}\+1 NEW$/);
+    expect(titleOf(card)).toMatch(/^\[P1\] checkout-api · INC-212 {2,}\+1 NEW · search-api$/);
     const back = run(card, [{ type: "double_tap" }, { type: "tap" }]).state;
     expect(screenOf(back)).toBe("cockpit");
     expect(titleOf(back)).toMatch(/^\[P1\] checkout-api · INC-212 {2,}\+1$/);
@@ -116,7 +116,12 @@ describe("the inbox cursor", () => {
     expect(inbox.lens.inboxCursor).toBe("INC-210");
     const after = run(inbox, [message(board([incident(stages.regressed), ...rows]))]).state;
     expect(after.lens.inboxCursor).toBe("INC-210");
-    expect(textContents(render(after))[3]).toBe("     P1\n     P1\n▶ P1\n     P1");
+    const shown = render(after).containers.filter((c) => c.name.startsWith("row"));
+    expect(shown.map((c) => (c.kind === "text" ? c.content.slice(0, 16) : ""))).toEqual([
+      "     P1  INC-212",
+      "     P1  INC-213",
+      "▶ P1  INC-210 · ",
+    ]);
   });
 
   it("moves to the row now at its position when its incident closes", () => {
@@ -125,15 +130,18 @@ describe("the inbox cursor", () => {
     expect(after.lens.inboxCursor).toBe("INC-216");
   });
 
-  it("scrolls the window with the cursor past six rows", () => {
+  it("scrolls the window with the cursor past three rows", () => {
     const many = ["INC-301", "INC-302", "INC-303", "INC-304", "INC-305", "INC-306", "INC-307"].map(
       (incidentId) => incident(stages.queued, { incidentId }),
     );
     const bottom = run(stateWith(initialLens, board(many)), Array(6).fill({ type: "scroll_down" }));
     expect(bottom.state.lens.inboxCursor).toBe("INC-307");
-    const marks = textContents(render(bottom.state))[3]?.split("\n");
-    expect(marks).toHaveLength(6);
-    expect(marks?.at(-1)).toBe("▶ P1");
+    const rows = textContents(render(bottom.state)).slice(3, -1);
+    expect(rows.map((row) => row.slice(0, 16))).toEqual([
+      "     P1  INC-305",
+      "     P1  INC-306",
+      "▶ P1  INC-307 · ",
+    ]);
     expect([...bottom.state.lens.seen].sort()).toEqual(many.map((i) => i.incidentId));
   });
 });

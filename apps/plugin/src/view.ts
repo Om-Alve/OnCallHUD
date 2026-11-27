@@ -287,8 +287,8 @@ export function lensAfterBoard(
   };
 }
 
-/** Rows the inbox shows at once; with more, the window scrolls with the cursor. */
-export const INBOX_ROWS = 6;
+/** Rows the inbox shows at once, two lines each; with more, the window scrolls with the cursor. */
+export const INBOX_ROWS = 3;
 
 export function inboxCursorIndex(lens: Lens, board: BoardMessage): number {
   const index = board.incidents.findIndex((i) => i.incidentId === lens.inboxCursor);
@@ -309,15 +309,23 @@ export function withSeen(lens: Lens, board: BoardMessage | null): Lens {
   return { ...lens, seen: new Set([...lens.seen, ...shown]) };
 }
 
-/** The other open incidents' count for a card's title: "+4", with " NEW" while any of them has
- * not been on the inbox screen; null when the focused one is alone. */
-export function othersBadge(lens: Lens, board: BoardMessage | null): string | null {
+/** The other open incidents for a card's title. */
+export interface OthersBadge {
+  /** "+4", with " NEW" while any of them has not been on the inbox screen. */
+  count: string;
+  /** While some are new: the service of the most urgent new one, so the title says what came. */
+  newest?: string;
+}
+
+/** Null when the focused incident is alone. */
+export function othersBadge(lens: Lens, board: BoardMessage | null): OthersBadge | null {
   if (lens.focus === null || board === null) return null;
   const id = cardId(lens.focus);
   const others = board.incidents.filter((i) => i.incidentId !== id);
   if (others.length === 0) return null;
-  const fresh = others.some((i) => !lens.seen.has(i.incidentId));
-  return `+${others.length}${fresh ? " NEW" : ""}`;
+  const newest = others.find((i) => !lens.seen.has(i.incidentId));
+  if (newest === undefined) return { count: `+${others.length}` };
+  return { count: `+${others.length} NEW`, newest: newest.service };
 }
 
 type ClosedRecent<P extends RecentIncident["stage"]["phase"]> = RecentIncident & {

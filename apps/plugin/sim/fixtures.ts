@@ -3,6 +3,7 @@ import {
   FIX,
   fixtures,
   LONG_RUNBOOK,
+  othersOf,
   REVERT,
   ROLLBACK,
   SERIES,
@@ -36,30 +37,9 @@ export function diagnosing(count: number): Incident {
   return incident({ ...stages.diagnosing, steps });
 }
 
-/** The other incidents of a busy board. */
+/** The other incidents of a busy board, each its own problem. */
 export const OTHERS = {
-  search: incident(stages.queued, {
-    incidentId: "INC-216",
-    service: "search-api",
-    errorRateSeries: [1, 3],
-  }),
-  billing: incident(stages.readyTwo, {
-    incidentId: "INC-213",
-    service: "billing-worker",
-    errorRateSeries: [2, 6, 9],
-  }),
-  cart: incident(
-    {
-      ...stages.readyTwo,
-      fix: { status: "retesting", proposal: FIX, mergedBy: "INC-207" },
-      revert: { status: "preparing", commit: SUSPECT },
-    },
-    { incidentId: "INC-210", service: "cart-api", errorRateSeries: [5, 9] },
-  ),
-  diagnosing: incident(stages.diagnosing, {
-    incidentId: "INC-215",
-    errorRateSeries: [0, 3, 18, 42],
-  }),
+  ...othersOf(f),
   watching: incident(
     { ...stages.watching, watchUntil: Date.now() + 192_000 },
     { incidentId: "INC-218", errorRateSeries: [61, 12, 0] },

@@ -116,13 +116,15 @@ describe("the screens", () => {
   it("draws the inbox of the golden board in the order it came", () => {
     const golden = goldenBoard();
     expect(texts(stateWith(initialLens, golden, golden.serverTime))).toEqual([
-      "INBOX · 6 OPEN · 2 NEED YOU",
+      "INBOX · 6 OPEN · 2 NEED YOU                                 ▼ 3 below",
       " ",
       "",
-      "▶ P1\n     P1\n     P1\n     P1\n     P1\n     P1",
-      "checkout-api ×2\nbilling-worker\ncart-api\ncheckout-api\ncheckout-api\ncheckout-api",
-      "Fix ready √\nFix + revert √\nRe-testing\nDiagnosing ▶\nWaiting for agent\nWatching 4:30",
-      "61/min\n9/min ▲\n9/min ▲\n42/min ▲\n0/min\n500/min",
+      "▶ P1  INC-212 · checkout-api ×2                           Fix ready √\n" +
+        "           Empty cart reaches firstItemPromotion             61/min",
+      "     P1  INC-213 · billing-worker                            Fix + revert √\n" +
+        "           Empty cart reaches firstItemPromotion         9/min ▲",
+      "     P1  INC-210 · cart-api                                         Re-testing\n" +
+        "           Empty cart reaches firstItemPromotion         9/min ▲",
       expect.stringMatching(/^SCROLL move · TAP open {2,}\d\d:\d\d {3}WS √$/),
     ]);
   });
@@ -166,7 +168,8 @@ describe("the screens", () => {
     );
     expect(texts(queued).slice(3)).toEqual([
       "○",
-      "Waiting for a free agent\n1 of 2 agents busy: INC-215\nNext in line",
+      "Waiting for a free agent\n1 of 2 agents busy: INC-215 checkout-api\nNext in line",
+      "TimeoutError: query exceeded 5000 ms · GET /search",
       "INC-216 · opened 19:14 · peak 3/min ▲",
       "Nothing to do · 2×TAP inbox                                   19:20   WS √",
     ]);

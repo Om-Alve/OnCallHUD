@@ -8,7 +8,7 @@ import { formatClock } from "../format";
 import type { Brightness, Container, Page, TextContainer } from "../page";
 import type { AppState, ConnectionStatus } from "../state";
 import { charWidth, fitWidth, textWidth } from "../text";
-import { othersBadge, type ScreenId } from "../view";
+import { type OthersBadge, othersBadge, type ScreenId } from "../view";
 
 // "✓" from the spec mockup renders blank on the lens font; "√", "…" and "×" render (see docs/even-hub-notes.md).
 export const CONNECTION_MARK: Record<ConnectionStatus, string> = {
@@ -74,26 +74,42 @@ export interface Hint {
 export const quietHint = (value: string): Hint => ({ text: value, brightness: 1 });
 export const loudHint = (value: string): Hint => ({ text: value, brightness: 4 });
 
-/** The title on the left and, on a card, the count of the other open incidents on the right. */
-export function titleLine(title: string, badge: string | null): string {
-  const width = FULL_WIDTH - 12;
-  if (badge === null) return fitWidth(title, width);
-  const left = fitWidth(title, width - textWidth(badge) - 20);
+/** `left`, then spaces, then `right` ending near `width` px; at least two spaces between them. */
+export function spread(left: string, right: string, width: number): string {
   const pad = Math.max(
     2,
-    Math.floor((width - textWidth(left) - textWidth(badge)) / charWidth(" ")),
+    Math.floor((width - textWidth(left) - textWidth(right)) / charWidth(" ")),
   );
-  return `${left}${" ".repeat(pad)}${badge}`;
+  return `${left}${" ".repeat(pad)}${right}`;
+}
+
+/** Narrower than this, the new incident's name is left out of the badge rather than cut to a stub. */
+const BADGE_NAME_MIN_PX = 100;
+
+/** "+2 NEW · inventory-api" when the title leaves room for the name, cut first; else "+2 NEW". */
+function badgeText(title: string, badge: OthersBadge, width: number): string {
+  if (badge.newest === undefined) return badge.count;
+  const head = `${badge.count} · `;
+  const room = width - textWidth(title) - 20 - textWidth(head);
+  return room < BADGE_NAME_MIN_PX ? badge.count : `${head}${fitWidth(badge.newest, room)}`;
+}
+
+/**
+ * The title on the left and, on a card, the other open incidents on the right. The card's own
+ * title is cut only when even the bare count does not fit beside it.
+ */
+export function titleLine(title: string, badge: OthersBadge | string | null): string {
+  const width = FULL_WIDTH - 12;
+  if (badge === null) return fitWidth(title, width);
+  const right = typeof badge === "string" ? badge : badgeText(title, badge, width);
+  return spread(fitWidth(title, width - textWidth(right) - 20), right, width);
 }
 
 /** The hint text on the left of the bottom line and the clock with the connection mark on the right. */
 export function hintLine(hint: string, now: number, connection: ConnectionStatus): string {
   const status = `${formatClock(now)}   ${CONNECTION_MARK[connection]}`;
-  const left = fitWidth(hint, STATUS_X - LEFT - 20);
   // The status ends at the right edge, so a wide clock ("22:30") cannot push it onto a new line.
-  const room = FULL_WIDTH - textWidth(left) - textWidth(status);
-  const pad = Math.max(2, Math.floor(room / charWidth(" ")));
-  return `${left}${" ".repeat(pad)}${status}`;
+  return spread(fitWidth(hint, STATUS_X - LEFT - 20), status, FULL_WIDTH);
 }
 
 /**
@@ -101,6 +117,7 @@ export function hintLine(hint: string, now: number, connection: ConnectionStatus
  * its right end), a rule under it, and one line at the bottom with
  * the hint on the left and the clock and connection mark on the right. A server ERROR replaces the
  * hint until the next board or input, and a restored board replaces it until the server answers.
+ * A screen that is not a card may put its own `badge` at the title's right end.
  *
  * Input goes to a container of its own that holds one space, in the right margin. The simulator
  * shifts the text of the capturing container by a few pixels on some scrolls, so that container
@@ -112,6 +129,7 @@ export function chrome(
   title: string,
   hint: Hint,
   body: Container[],
+  badge: string | null = null,
 ): Page {
   const shownHint =
     state.error !== null
@@ -130,7 +148,7 @@ export function chrome(
         y: 4,
         width: FULL_WIDTH,
         lines: 1,
-        content: titleLine(title, othersBadge(state.lens, state.board)),
+        content: titleLine(title, badge ?? othersBadge(state.lens, state.board)),
         brightness: 4,
       }),
       {

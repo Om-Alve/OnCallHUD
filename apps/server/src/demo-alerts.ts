@@ -1,5 +1,6 @@
 import type { AlertFacts } from "@oncall-hud/protocol";
 import { z } from "zod";
+import { FAKE_INVENTORY_ISSUE_ID, FAKE_INVENTORY_SERVICE } from "./fakes";
 import { loadFixtureAlert } from "./sentry";
 
 /**
@@ -7,7 +8,7 @@ import { loadFixtureAlert } from "./sentry";
  * checkout: the recorded Sentry alert, the empty-cart crash in firstItemPromotion;
  * checkout-preview: another issue thrown in the same function of the same release, which joins
  *   the checkout incident by its group key;
- * inventory: an unrelated crash in another function, which opens its own incident.
+ * inventory: an unrelated crash in another service, inventory-api, which opens its own incident.
  * Each has a fixed Sentry issue id, so triggering one again is a repeat of that issue.
  */
 export const DemoCrashSchema = z.enum(["checkout", "checkout-preview", "inventory"]);
@@ -29,17 +30,25 @@ export function demoAlert(crash: DemoCrash): AlertFacts {
         issueUrl: checkout.issueUrl.replace("7867363950", "7867363999"),
         ...(top ? { stack: [{ ...top, line: top.line + 3 }, ...rest] } : {}),
       };
-    case "inventory": {
-      const file = top ? top.file.replace(/checkout\.ts$/, "inventory.ts") : "src/inventory.ts";
+    case "inventory":
       return {
         ...checkout,
-        issueId: "7867364100",
+        issueId: FAKE_INVENTORY_ISSUE_ID,
+        service: FAKE_INVENTORY_SERVICE,
         title: "RangeError: Invalid array length",
         culprit: "POST /inventory/reserve",
-        issueUrl: checkout.issueUrl.replace("7867363950", "7867364100"),
+        issueUrl: checkout.issueUrl.replace("7867363950", FAKE_INVENTORY_ISSUE_ID),
         level: "error",
-        stack: [{ file, line: 41, function: "reserveStock", inApp: true }, ...rest.slice(1)],
+        release: `${FAKE_INVENTORY_SERVICE}@1.8.0`,
+        stack: [
+          {
+            file: "/srv/inventory-api/src/inventory.ts",
+            line: 41,
+            function: "reserveStock",
+            inApp: true,
+          },
+          { file: "/srv/inventory-api/src/app.ts", line: 57, function: "<anonymous>", inApp: true },
+        ],
       };
-    }
   }
 }

@@ -9,6 +9,14 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const has = (page: PageLine, fragment: string) => page.texts.some((t) => t.includes(fragment));
 const title = (page: PageLine) => page.texts[0] ?? "";
 const hint = (page: PageLine) => page.texts.at(-1) ?? "";
+/** The inbox's rows, top to bottom: two lines each, the first with the id and the status. */
+const rows = (page: PageLine) => page.texts.slice(3, -1);
+/** The row of `id` names it with its service and status, and says on its second line what broke. */
+const row = (page: PageLine, id: string, service: string, status: string, what: string) =>
+  rows(page).some((r) => {
+    const [first = "", second = ""] = r.split("\n");
+    return first.includes(`${id} · ${service}`) && first.includes(status) && second.includes(what);
+  });
 
 // One agent, so the second incident queues behind the first; a long re-test, so the lens can open
 // the other card while it runs; and a watch long enough to outlast the rest of the run: the
@@ -87,21 +95,29 @@ await runServerScenario("sim:e2e board", { port: SERVER_PORT, env }, async (rig)
   const a = first.incidentId;
   const b = second.incidentId;
   rig.pass(`checkout opened ${a}, inventory opened ${b}`);
-  await rig.waitForPage(
+  const counting = await rig.waitForPage(
     `${a}'s card counting ${b} as new`,
     crashMark,
-    (p) => p.screen === "diagnosing" && title(p).endsWith("+1 NEW"),
+    (p) => p.screen === "diagnosing" && title(p).endsWith("+1 NEW · inventory-api"),
   );
-  rig.pass(`the lens stayed on ${a}, its title counting one new incident`);
+  rig.pass(
+    `the lens stayed on ${a}, its title naming the new one: ${JSON.stringify(title(counting))}`,
+  );
 
   // With one agent the second waits for it: the inbox says so, and so does its card.
   const queuedMark = await rig.mark();
   await rig.input("double_click");
-  await rig.waitForPage(
+  const waiting = await rig.waitForPage(
     "the inbox with one diagnosing and one waiting",
     queuedMark,
-    (p) => p.screen === "inbox" && has(p, "Diagnosing ▶\nWaiting for agent"),
+    (p) =>
+      p.screen === "inbox" &&
+      row(p, a, "checkout-api", "Diagnosing ▶", "(reading 'price')") &&
+      row(p, b, "inventory-api", "Waiting for agent", "RangeError: Invalid array length"),
   );
+  rig.pass(`before the diagnosis each row names its alert: ${JSON.stringify(rows(waiting))}`);
+  await sleep(300);
+  rig.pass(`saved ${await rig.screenshot("board-0-inbox-alerts")}`);
   await rig.input("down");
   await rig.input("click");
   const queued = await rig.waitForPage(
@@ -110,9 +126,11 @@ await runServerScenario("sim:e2e board", { port: SERVER_PORT, env }, async (rig)
     (p) =>
       p.screen === "queued" &&
       title(p).includes("SENTRY ALERT") &&
-      has(p, `1 of 1 agents busy: ${a}`),
+      has(p, `1 of 1 agents busy: ${a} checkout-api`) &&
+      has(p, "RangeError: Invalid array length · POST /inventory/reserve"),
   );
   rig.pass(`${b} waits for the agent ${a} holds: ${JSON.stringify(queued.texts.slice(3, 5))}`);
+  await sleep(300);
   rig.pass(`saved ${await rig.screenshot("board-0-queued")}`);
   const backToA = await rig.mark();
   await rig.input("double_click");
@@ -153,22 +171,25 @@ await runServerScenario("sim:e2e board", { port: SERVER_PORT, env }, async (rig)
   await sleep(300);
   rig.pass(`saved ${await rig.screenshot("board-1-cockpit-joined")}`);
 
-  // The inbox: both incidents decide-ready, the older first; the joined one shows ×2.
+  // The inbox: both incidents decide-ready, the older first; the joined one shows ×2, and each
+  // row says what broke.
   const inboxMark = await rig.mark();
   await rig.input("double_click");
   const inbox = await rig.waitForPage("the inbox", inboxMark, (p) => p.screen === "inbox");
-  const rows = (inbox.texts.find((t) => t.includes("P1")) ?? "").split("\n");
-  const services = inbox.texts.find((t) => t.includes("checkout-api ×2")) ?? "";
   if (title(inbox) !== "INBOX · 2 OPEN · 2 NEED YOU") {
     throw new Error(`inbox title ${JSON.stringify(title(inbox))}`);
   }
-  if (rows.length !== 2 || !rows[0]?.startsWith("▶") || !services.startsWith("checkout-api ×2")) {
+  const [rowA = "", rowB = ""] = rows(inbox);
+  if (
+    rows(inbox).length !== 2 ||
+    !rowA.startsWith(`▶ P1  ${a} · checkout-api ×2`) ||
+    !row(inbox, a, "checkout-api ×2", "Fix + revert √", "Null cart.items in v2.14.3") ||
+    !rowB.startsWith(`     P1  ${b} · inventory-api`) ||
+    !row(inbox, b, "inventory-api", "Fix + revert √", "Negative qty reaches reserveStock")
+  ) {
     throw new Error(`inbox rows ${JSON.stringify(inbox.texts)}`);
   }
-  if (!has(inbox, "Fix + revert √\nFix + revert √")) {
-    throw new Error(`inbox statuses ${JSON.stringify(inbox.texts)}`);
-  }
-  rig.pass(`the inbox lists ${a} (×2) above ${b}, both "Fix + revert √", cursor on ${a}`);
+  rig.pass(`the inbox lists ${a} above ${b}, each with its cause: ${JSON.stringify(rows(inbox))}`);
   await sleep(300);
   rig.pass(`saved ${await rig.screenshot("board-2-inbox")}`);
 
@@ -214,10 +235,15 @@ await runServerScenario("sim:e2e board", { port: SERVER_PORT, env }, async (rig)
   const retestInbox = await rig.waitForPage(
     "the inbox with the re-test",
     retestInboxMark,
-    (p) => p.screen === "inbox" && has(p, "Re-testing\nWatching"),
+    (p) =>
+      p.screen === "inbox" &&
+      (rows(p)[0] ?? "").includes(b) &&
+      row(p, b, "inventory-api", "Re-testing", "Negative qty reaches reserveStock") &&
+      (rows(p)[1] ?? "").includes(a) &&
+      row(p, a, "checkout-api ×2", "Watching", "Guard empty cart → return 400"),
   );
   rig.pass(
-    `the inbox puts ${b} re-testing above ${a} watching: ${JSON.stringify(retestInbox.texts[0])}`,
+    `the inbox puts ${b} re-testing above ${a} watching: ${JSON.stringify(rows(retestInbox))}`,
   );
   await sleep(300);
   rig.pass(`saved ${await rig.screenshot("board-5-inbox-retesting")}`);
@@ -253,7 +279,7 @@ await runServerScenario("sim:e2e board", { port: SERVER_PORT, env }, async (rig)
       p.screen === "cockpit" &&
       title(p).includes(b) &&
       has(p, "Fix #") &&
-      has(p, "18/18 √") &&
+      has(p, "24/24 √") &&
       !hint(p).includes("Re-testing"),
   );
   const acceptB = await rig.mark();
@@ -275,11 +301,12 @@ await runServerScenario("sim:e2e board", { port: SERVER_PORT, env }, async (rig)
     "the inbox with the regression on top",
     regressMark,
     (p) =>
-      p.screen === "inbox" && p.texts.some((t) => /^(Errors back ×|Rollback ready √)\n/.test(t)),
+      p.screen === "inbox" &&
+      (rows(p)[0] ?? "").includes(a) &&
+      (row(p, a, "checkout-api ×2", "Errors back ×", "Guard empty cart → return 400") ||
+        row(p, a, "checkout-api ×2", "Rollback ready √", "Guard empty cart → return 400")),
   );
-  rig.pass(
-    `${a} regressed and leads the inbox: ${JSON.stringify(regressedInbox.texts.slice(4, 6))}`,
-  );
+  rig.pass(`${a} regressed and leads the inbox: ${JSON.stringify(rows(regressedInbox))}`);
   const openRegressed = await rig.mark();
   await rig.input("up");
   await rig.input("click");

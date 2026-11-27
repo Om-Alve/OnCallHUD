@@ -123,10 +123,27 @@ async function acceptHold(rig: Rig, proposal: string, headSha: string): Promise<
 
 const ready = incident(stages.ready);
 const readyTwo = incident(stages.readyTwo);
-const revertPreparing = incident({
-  ...stages.readyTwo,
-  revert: { status: "preparing", commit: SUSPECT },
-});
+// A second incident whose revert is still being made, in a service of its own.
+const ORDERS = incident(
+  {
+    ...stages.readyTwo,
+    rootCause: "Order total skips the gift card",
+    revert: { status: "preparing", commit: SUSPECT },
+  },
+  {
+    incidentId: "INC-219",
+    service: "orders-api",
+    issues: [
+      {
+        ...(ready.issues[0] as Incident["issues"][number]),
+        issueId: "7867364205",
+        title: "AssertionError: total 4999 != charged 2499",
+        culprit: "POST /orders",
+      },
+    ],
+    errorRateSeries: [1, 4, 12],
+  },
+);
 
 await runScenario("sim:screens", { snapshot: STANDBY }, async (rig) => {
   await rig.waitForPage(
@@ -307,14 +324,10 @@ await runScenario("sim:screens", { snapshot: STANDBY }, async (rig) => {
   const inboxPage = await input(rig, "double_click", "inbox", "the inbox", (p) =>
     title(p).startsWith("INBOX · 2 OPEN"),
   );
-  rig.pass(`double tap opened ${JSON.stringify(inboxPage.texts.slice(3, 7))}`);
+  rig.pass(`double tap opened ${JSON.stringify(inboxPage.texts.slice(3, -1))}`);
   await shot(rig, "9-inbox-two", "inbox with two incidents");
-  await input(
-    rig,
-    "down",
-    "inbox",
-    "cursor on INC-216",
-    (p) => (p.texts[3] ?? "").split("\n")[1]?.startsWith("▶") === true,
+  await input(rig, "down", "inbox", "cursor on INC-216", (p) =>
+    (p.texts[4] ?? "").startsWith("▶ P1  INC-216 · search-api"),
   );
   await input(rig, "click", "queued", "the queued card", (p) => has(p, "Waiting for a free agent"));
   await shot(rig, "9-queued", "queued card, waiting for an agent");
@@ -325,34 +338,45 @@ await runScenario("sim:screens", { snapshot: STANDBY }, async (rig) => {
   rig.pass(`back on INC-212, the title reads ${JSON.stringify(title(back))}`);
 
   // 10. A busy inbox in the server's order, from the six incidents of the golden board's shape.
-  const busy = inbox(
-    [
-      incident(stages.readyTwo, {
-        issues: [
-          ...ready.issues,
-          { ...(ready.issues[0] as Incident["issues"][number]), issueId: "2" },
-        ],
-        errorRateSeries: [0, 3, 18, 42, 61, 58],
-      }),
-      revertPreparing,
-      OTHERS.billing,
-      OTHERS.cart,
-      OTHERS.diagnosing,
-      OTHERS.search,
-      OTHERS.watching,
-    ].map((i, n) => (n === 1 ? { ...i, incidentId: "INC-219", service: "orders-api" } : i)),
-  );
+  const busy = inbox([
+    incident(stages.readyTwo, {
+      issues: [
+        ...ready.issues,
+        { ...(ready.issues[0] as Incident["issues"][number]), issueId: "2" },
+      ],
+      errorRateSeries: [0, 3, 18, 42, 61, 58],
+    }),
+    ORDERS,
+    OTHERS.billing,
+    OTHERS.cart,
+    OTHERS.diagnosing,
+    OTHERS.search,
+    OTHERS.watching,
+  ]);
   await input(rig, "double_click", "inbox", "the inbox again");
-  await show(rig, board(busy), "inbox", "the busy inbox", (p) =>
-    title(p).startsWith("INBOX · 7 OPEN"),
+  const busyPage = await show(rig, board(busy), "inbox", "the busy inbox", (p) =>
+    /^INBOX · 7 OPEN · 3 NEED YOU {2,}▼ 4 below$/.test(title(p)),
   );
+  const firstRows = busyPage.texts.slice(3, -1);
+  if (
+    firstRows.length !== 3 ||
+    !firstRows[0]?.startsWith("▶ P1  INC-212 · checkout-api ×2") ||
+    !firstRows[1]?.includes("INC-219 · orders-api") ||
+    !firstRows[1]?.includes("Order total skips the gift card")
+  )
+    fail(`the busy inbox's first page ${JSON.stringify(firstRows)}`);
+  rig.pass(`the busy inbox shows three rows and four below: ${JSON.stringify(firstRows)}`);
   await shot(rig, "10-inbox-busy", "inbox with seven incidents, cursor on the first");
   for (let i = 0; i < 6; i++) await rig.input("down");
-  await rig.waitForPage(
+  const scrolled = await rig.waitForPage(
     "the inbox scrolled to the seventh row",
     -1,
-    (p) => p.screen === "inbox" && (p.texts[3] ?? "").split("\n").at(-1)?.startsWith("▶") === true,
+    (p) =>
+      p.screen === "inbox" &&
+      (p.texts.at(-2) ?? "").startsWith("▶ P1  INC-218") &&
+      / {2,}▲ 4 above$/.test(title(p)),
   );
+  rig.pass(`the last page: ${JSON.stringify(scrolled.texts.slice(3, -1))}`);
   await shot(rig, "10-inbox-scrolled", "inbox scrolled to the last row");
   for (let i = 0; i < 6; i++) await rig.input("up");
   await input(rig, "click", "cockpit", "INC-212 from the busy inbox", (p) => has(p, "2 errors"));

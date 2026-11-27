@@ -173,7 +173,7 @@ describe("alert intake", () => {
       { kind: "diagnose", incidentId: "INC-205", detail: INVENTORY.issueId },
     ]);
     expect(incident("INC-205")).toMatchObject({
-      service: "checkout-api",
+      service: "inventory-api",
       repository: REPOSITORY,
       issues: [{ issueId: INVENTORY.issueId, events: 1 }],
       main: { sha: ports.repository.main },
@@ -463,7 +463,7 @@ describe("accept, undo and merge", () => {
     expect(refused).toMatchObject({ message: "The PR changed since the lens showed it" });
     expect(accept("INC-205")).toEqual({ ok: true });
     expect(ports.workshop.calls.filter((call) => call.kind === "retest")).toEqual([
-      { kind: "retest", incidentId: "INC-205", detail: "Guard empty cart -> return 400" },
+      { kind: "retest", incidentId: "INC-205", detail: "Reject qty < 1 with 400 before reserving" },
     ]);
   });
 
