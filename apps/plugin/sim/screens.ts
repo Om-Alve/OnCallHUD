@@ -324,7 +324,7 @@ await runScenario("sim:screens", { snapshot: STANDBY }, async (rig) => {
   const inboxPage = await input(rig, "double_click", "inbox", "the inbox", (p) =>
     title(p).startsWith("INBOX · 2 OPEN"),
   );
-  rig.pass(`double tap opened ${JSON.stringify(inboxPage.texts.slice(3, 7))}`);
+  rig.pass(`double tap opened ${JSON.stringify(inboxPage.texts.slice(3, -1))}`);
   await shot(rig, "9-inbox-two", "inbox with two incidents");
   await input(rig, "down", "inbox", "cursor on INC-216", (p) =>
     (p.texts[4] ?? "").startsWith("▶ P1  INC-216 · search-api"),
