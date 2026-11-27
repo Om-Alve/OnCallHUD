@@ -105,6 +105,8 @@ async function holdFor(rig: Rig, ms: number): Promise<number> {
 
 /** Holds 2.3 s on the confirm and checks that exactly one ACCEPT for `proposal` went out. */
 async function acceptHold(rig: Rig, proposal: string, headSha: string): Promise<void> {
+  // A screenshot just before can hold up the simulator's input for a few hundred ms.
+  await sleep(400);
   const before = rig.hub.log.length;
   const pressedAt = await holdFor(rig, 2300);
   await sleep(600);
@@ -495,12 +497,9 @@ await runScenario("sim:screens", { snapshot: STANDBY }, async (rig) => {
     "back to the cockpit on RUNBOOK",
     cursorOn("RUNBOOK"),
   );
-  await show(
-    rig,
-    board([incident(stages.ready, { runbook: LONG_RUNBOOK })]),
-    "cockpit",
-    "the cockpit with a long runbook",
-  );
+  // The cockpit does not draw the runbook, so this board changes nothing on the lens.
+  rig.hub.show(board([incident(stages.ready, { runbook: LONG_RUNBOOK })]));
+  await sleep(400);
   await input(rig, "click", "runbook", "the long runbook");
   for (let i = 0; i < 6; i++) await rig.input("down");
   await rig.waitForPage(
@@ -509,6 +508,7 @@ await runScenario("sim:screens", { snapshot: STANDBY }, async (rig) => {
     (p) => p.screen === "runbook" && has(p, "7. Watch"),
   );
   await shot(rig, "14-runbook-long", "an 8-step runbook scrolled to step 7");
+  await input(rig, "double_click", "cockpit", "back to the cockpit");
 
   // 15. Variants: a notice, the longest lines, no runbook.
   await show(
