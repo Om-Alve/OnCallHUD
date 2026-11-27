@@ -1,5 +1,5 @@
 import { FIX_MAX_CHARS, ROOT_CAUSE_MAX_CHARS } from "@oncall-hud/protocol";
-import type { Alert, RunbookMatch, StackFrame } from "../ports";
+import type { AlertFacts, StackFrame } from "@oncall-hud/protocol/v2";
 
 export const SYSTEM_PROMPT = `You are the OnCall HUD remediation agent. A production error fired. You fix it in a checked-out copy of the service's repository and a human approves the result on smart glasses.
 
@@ -21,6 +21,10 @@ submit fields (code counts the characters and rejects an overlong line, costing 
 
 Keep any text outside tool calls to a minimum.`;
 
+export const DIAGNOSE_SYSTEM_PROMPT = `${SYSTEM_PROMPT}
+
+The commit that introduced the bug: if git_log, the blame of the crash lines and the latest commit touching the crash file show which commit brought in the faulty lines your fix changes, also pass its sha as suspectCommit. The on-call engineer is then offered a revert of that commit beside your fix. Name a commit only when the blame shows it wrote the lines you change and its diff shows it introduced the faulty behaviour. If you are not sure, leave suspectCommit out: a wrong revert offered with confidence is worse than none.`;
+
 export const TWEAK_SYSTEM_PROMPT = `${SYSTEM_PROMPT}
 
 This is a revision of a fix you already pushed. The on-call engineer asked for a change by voice. Apply their request to the current branch with the smallest edit, keep every existing test, run_tests and submit with updated one-liners that describe the fix as it now stands.
@@ -31,6 +35,8 @@ export interface RepoContext {
   files: string[];
   gitLog: string;
   latestCrashCommitDiff: string | undefined;
+  /** Who last changed the lines around the crash, one line per source line. */
+  crashBlame?: string;
   /** Repo-relative path and content of each file to show in full. */
   shownFiles: { path: string; content: string }[];
   testFiles: string[];
@@ -59,11 +65,11 @@ function shown(file: { path: string; content: string }): string {
 }
 
 export function diagnoseMessage(input: {
-  alert: Alert;
+  alert: AlertFacts;
   crash: { path: string; line: number } | undefined;
   repoPathOf: (frame: StackFrame) => string | undefined;
   context: RepoContext;
-  runbook: RunbookMatch | undefined;
+  runbook: { title: string; steps: string[] } | undefined;
   /** What runs and what is protected in this repository, from its policy file. */
   rules: string;
 }): string {
@@ -94,6 +100,15 @@ export function diagnoseMessage(input: {
     ...(context.latestCrashCommitDiff
       ? [untrusted("latest_commit_touching_crash_file", context.latestCrashCommitDiff.trim())]
       : []),
+    ...(context.crashBlame
+      ? [
+          untrusted(
+            "blame_of_crash_lines",
+            context.crashBlame,
+            ' note="commit, subject | line: code"',
+          ),
+        ]
+      : []),
     `Test files: ${context.testFiles.join(", ") || "(none)"}`,
     input.rules,
     ...context.shownFiles.map(shown),
@@ -110,10 +125,17 @@ export function tweakMessage(input: {
   shownFiles: { path: string; content: string }[];
   testFiles: string[];
   rules: string;
+  /** Files where merging main into the fix branch left conflict markers. */
+  conflicts?: string[];
 }): string {
   return [
     `Revision requested by the on-call engineer: "${input.instruction}"`,
     `Current one-liners: cause "${input.rootCause}", fix "${input.fix}".`,
+    ...(input.conflicts?.length
+      ? [
+          `Main was merged into the fix branch first and conflicted in ${input.conflicts.join(", ")}. Those files hold git conflict markers: resolve them, keeping main's changes and the fix, as part of this revision.`,
+        ]
+      : []),
     untrusted("current_diff_against_main", input.diff.trim()),
     `Test files: ${input.testFiles.join(", ") || "(none)"}`,
     input.rules,

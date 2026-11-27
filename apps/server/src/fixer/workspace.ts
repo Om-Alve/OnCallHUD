@@ -131,14 +131,22 @@ export interface WorkspaceOptions {
 }
 
 export class Workspace {
+  private rules: { policy: RepoPolicy; commandFiles: Set<string> };
+
   private constructor(
     readonly root: string,
     private readonly options: WorkspaceOptions,
-    /** Read from the base branch on the remote, never from files the agent can edit. */
-    readonly policy: RepoPolicy,
-    /** The policy file and repository files its commands name, which the agent may not edit. */
-    private readonly commandFiles: Set<string>,
-  ) {}
+    readonly base: string,
+    private readonly depth: number,
+    rules: { policy: RepoPolicy; commandFiles: Set<string> },
+  ) {
+    this.rules = rules;
+  }
+
+  /** Read from the base branch on the remote, never from files the agent can edit. */
+  get policy(): RepoPolicy {
+    return this.rules.policy;
+  }
 
   /**
    * Shallow-clones `branch` into a new temp directory, also fetches `base` when it differs,
@@ -149,8 +157,11 @@ export class Workspace {
     branch: string;
     base: string;
     options: WorkspaceOptions;
+    /** Commits of history to fetch per branch; 20 by default. */
+    depth?: number;
     signal?: AbortSignal;
   }): Promise<Workspace> {
+    const depth = input.depth ?? 20;
     const root = await realpath(
       await mkdtemp(join(input.options.parentDir ?? tmpdir(), "oncall-fix-")),
     );
@@ -158,31 +169,193 @@ export class Workspace {
       runGit(args, { cwd, gitEnv: input.options.gitEnv, signal: input.signal });
     try {
       await git(
-        ["clone", "-q", "--depth", "20", "--branch", input.branch, input.remoteUrl, root],
+        ["clone", "-q", "--depth", String(depth), "--branch", input.branch, input.remoteUrl, root],
         tmpdir(),
       );
-      if (input.branch !== input.base) {
-        await git([
-          "fetch",
-          "-q",
-          "--depth",
-          "20",
-          "origin",
-          `${input.base}:refs/remotes/origin/${input.base}`,
-        ]);
-      }
-      const policy = await readPolicy(git, input.base);
-      const tracked = new Set((await git(["ls-files"])).split("\n"));
-      const commandFiles = new Set([REPO_POLICY_FILE]);
-      for (const arg of [...(policy.install?.command ?? []), ...policy.test.command]) {
-        const path = posix.normalize(arg);
-        if (tracked.has(path)) commandFiles.add(path);
-      }
-      return new Workspace(root, input.options, policy, commandFiles);
+      if (input.branch !== input.base) await git(fetchBaseArgs(input.base, depth));
+      const rules = await readRules(git, input.base);
+      return new Workspace(root, input.options, input.base, depth, rules);
     } catch (error) {
       await rm(root, { recursive: true, force: true });
       throw error;
     }
+  }
+
+  /** Fetches the base branch again and reads its policy file anew, for a checkout kept a while. */
+  async refreshBase(signal?: AbortSignal): Promise<void> {
+    const git = (args: string[]) => this.git(args, { signal });
+    await git(fetchBaseArgs(this.base, this.depth));
+    this.rules = await readRules(git, this.base);
+  }
+
+  /** The commit the remote's base branch pointed at when it was last fetched. */
+  baseTip(): Promise<string> {
+    return this.revParse(`refs/remotes/origin/${this.base}`);
+  }
+
+  async revParse(ref: string): Promise<string> {
+    return (await this.git(["rev-parse", "--verify", "--quiet", `${ref}^{commit}`])).trim();
+  }
+
+  /** Whether `commit` is `of` or one of its ancestors in the fetched history. */
+  async isAncestor(commit: string, of: string): Promise<boolean> {
+    return (await this.tryGit(["merge-base", "--is-ancestor", commit, of])).code === 0;
+  }
+
+  /** Reverts `commit` with one new commit; a conflict or an empty result throws one line. */
+  async revert(
+    commit: string,
+    author: { name: string; email: string },
+    signal?: AbortSignal,
+  ): Promise<void> {
+    const short = commit.slice(0, 7);
+    const parents = (await this.git(["rev-list", "--parents", "-n", "1", commit]))
+      .trim()
+      .split(" ");
+    // A merge commit is reverted against its first parent, the branch it was merged into.
+    const mainline = parents.length > 2 ? ["-m", "1"] : [];
+    const result = await this.tryGit(
+      [...identity(author), "revert", "--no-edit", ...mainline, commit],
+      { signal },
+    );
+    if (signal?.aborted) throw signal.reason;
+    if (result.code === 0) return;
+    const conflicts = await this.conflictedFiles();
+    if (conflicts.length > 0) {
+      throw new Error(`Reverting ${short} conflicts with main in ${listPaths(conflicts)}`);
+    }
+    if ((await this.git(["status", "--porcelain"])).trim() === "") {
+      throw new Error(`Reverting ${short} changes nothing on main`);
+    }
+    throw new Error(`git revert failed: ${lastLine(result.output)}`);
+  }
+
+  /**
+   * Merges `commit` into the checked-out branch with a merge commit. A conflicted merge is left
+   * in progress and its files are returned.
+   */
+  async merge(
+    commit: string,
+    author: { name: string; email: string },
+    signal?: AbortSignal,
+  ): Promise<{ conflicts: string[] }> {
+    const result = await this.tryGit(
+      [...identity(author), "merge", "--no-edit", "--no-ff", commit],
+      { signal },
+    );
+    if (signal?.aborted) throw signal.reason;
+    if (result.code === 0) return { conflicts: [] };
+    const conflicts = await this.conflictedFiles();
+    if (conflicts.length === 0) throw new Error(`git merge failed: ${lastLine(result.output)}`);
+    return { conflicts };
+  }
+
+  /**
+   * Drops uncommitted changes and files git neither tracks nor ignores, such as test output.
+   * Returns whether it removed any file, which may have been installed dependencies.
+   */
+  async clean(): Promise<boolean> {
+    await this.git(["reset", "-q", "--hard", "HEAD"]);
+    return (await this.git(["clean", "-fd"])).trim() !== "";
+  }
+
+  private async conflictedFiles(): Promise<string[]> {
+    const output = await this.git(["diff", "--name-only", "--diff-filter=U"]);
+    return output.split("\n").filter((line) => line.length > 0);
+  }
+
+  /**
+   * Pushes HEAD to `branch`. `replacing` is the commit the branch must still be at, so a push
+   * never overwrites someone else's; without it the branch must be new. An aborted push puts
+   * the branch back where it was, so a later call finds it as it left it.
+   */
+  async push(branch: string, options: { replacing?: string; signal?: AbortSignal }): Promise<void> {
+    const ref = `refs/heads/${branch}`;
+    const head = await this.revParse("HEAD");
+    try {
+      await this.git(
+        [
+          "push",
+          "-q",
+          `--force-with-lease=${ref}:${options.replacing ?? ""}`,
+          "origin",
+          `HEAD:${ref}`,
+        ],
+        { signal: options.signal },
+      );
+      if (options.signal?.aborted) throw options.signal.reason;
+    } catch (error) {
+      if (options.signal?.aborted) await this.undoPush(branch, head, options.replacing);
+      throw error;
+    }
+  }
+
+  /** Puts `branch` back to `previous` (or deletes it) if it is still at `pushed`; best effort. */
+  async undoPush(branch: string, pushed: string, previous: string | undefined): Promise<void> {
+    const ref = `refs/heads/${branch}`;
+    await this.tryGit([
+      "push",
+      "-q",
+      `--force-with-lease=${ref}:${pushed}`,
+      "origin",
+      previous ? `${previous}:${ref}` : `:${ref}`,
+    ]);
+  }
+
+  /** The commit that last changed each line of `path` at `ref`, by line number from 1. */
+  async blame(ref: string, path: string): Promise<BlamedLine[]> {
+    const output = await this.git(["blame", "--line-porcelain", ref, "--", path]);
+    const lines: BlamedLine[] = [];
+    let current: Partial<BlamedLine> = {};
+    for (const row of output.split("\n")) {
+      const header = /^([0-9a-f]{40}) \d+ (\d+)/.exec(row);
+      if (header) {
+        current = { sha: header[1] ?? "", line: Number(header[2]), boundary: false, summary: "" };
+      } else if (row.startsWith("summary ")) {
+        current.summary = row.slice("summary ".length);
+      } else if (row === "boundary") {
+        current.boundary = true;
+      } else if (row.startsWith("\t")) {
+        lines.push({ ...(current as BlamedLine), content: row.slice(1) });
+      }
+    }
+    return lines;
+  }
+
+  /**
+   * What the repository's rules refuse in the change from `ref`: protected paths, and the
+   * policy file's file and line limits. Empty when the change may go ahead.
+   */
+  async changeProblems(ref: string): Promise<string[]> {
+    const problems: string[] = [];
+    for (const path of await this.changedFiles(ref)) {
+      try {
+        this.refuseProtected(path);
+      } catch (error) {
+        if (!(error instanceof PathRejected)) throw error;
+        problems.push(error.message);
+      }
+    }
+    return [...problems, ...(await this.limitProblems(ref))];
+  }
+
+  /** The policy file's file and line limits that the change from `ref` exceeds. */
+  async limitProblems(ref: string): Promise<string[]> {
+    const { maxFiles, maxLines } = this.policy.limits;
+    if (maxFiles === undefined && maxLines === undefined) return [];
+    const stat = await this.diffStat(ref);
+    const problems: string[] = [];
+    if (maxFiles !== undefined && stat.files > maxFiles) {
+      problems.push(
+        `the change touches ${stat.files} files; this repository allows at most ${maxFiles}`,
+      );
+    }
+    if (maxLines !== undefined && stat.lines > maxLines) {
+      problems.push(
+        `the change adds and removes ${stat.lines} lines; this repository allows at most ${maxLines}`,
+      );
+    }
+    return problems;
   }
 
   async install(signal?: AbortSignal): Promise<void> {
@@ -258,14 +431,15 @@ export class Workspace {
     return { absolute, relativePath: parts.join("/") };
   }
 
-  private refuseProtected(path: string): void {
+  /** Throws PathRejected when the rules forbid changing `path`. */
+  refuseProtected(path: string): void {
     const parts = path.split("/");
     if (parts.includes("node_modules")) throw new PathRejected(`${path} is inside node_modules`);
     const name = basename(path);
     if (isProtectedManifest(name)) {
       throw new PathRejected(`${name} may not be changed: no dependency or script changes`);
     }
-    if (this.commandFiles.has(path)) {
+    if (this.rules.commandFiles.has(path)) {
       throw new PathRejected(
         `${path} may not be changed: it holds the rules or commands the tests run with`,
       );
@@ -322,40 +496,80 @@ export class Workspace {
     return this.git(["diff", ref]);
   }
 
-  async commitAndPush(input: {
-    branch: string;
+  /** Commits every change in the checkout, concluding a merge in progress; returns the sha. */
+  async commit(input: {
     message: string;
     author: { name: string; email: string };
     signal?: AbortSignal;
   }): Promise<string> {
     await this.git(["add", "-A"]);
     await this.git(
-      [
-        "-c",
-        `user.name=${input.author.name}`,
-        "-c",
-        `user.email=${input.author.email}`,
-        "commit",
-        "-q",
-        "--no-verify",
-        "-m",
-        input.message,
-      ],
-      { signal: input.signal },
+      [...identity(input.author), "commit", "-q", "--no-verify", "-m", input.message],
+      {
+        signal: input.signal,
+      },
     );
+    return this.revParse("HEAD");
+  }
+
+  async commitAndPush(input: {
+    branch: string;
+    message: string;
+    author: { name: string; email: string };
+    signal?: AbortSignal;
+  }): Promise<string> {
+    const sha = await this.commit(input);
     await this.git(["push", "-q", "origin", `HEAD:refs/heads/${input.branch}`], {
       signal: input.signal,
     });
-    return (await this.git(["rev-parse", "HEAD"])).trim();
+    return sha;
   }
 
-  git(args: string[], options: { signal?: AbortSignal } = {}): Promise<string> {
+  git(args: string[], options: { signal?: AbortSignal | undefined } = {}): Promise<string> {
     return runGit(args, { cwd: this.root, gitEnv: this.options.gitEnv, signal: options.signal });
+  }
+
+  /** Runs git and returns its exit code and output instead of throwing on a non-zero exit. */
+  async tryGit(
+    args: string[],
+    options: { signal?: AbortSignal | undefined } = {},
+  ): Promise<RunResult> {
+    return run("git", args, {
+      cwd: this.root,
+      env: await gitEnv(this.options.gitEnv),
+      timeoutMs: GIT_TIMEOUT_MS,
+      ...(options.signal ? { signal: options.signal } : {}),
+    });
   }
 
   async remove(): Promise<void> {
     await rm(this.root, { recursive: true, force: true });
   }
+}
+
+export interface BlamedLine {
+  sha: string;
+  /** The commit's subject line. */
+  summary: string;
+  line: number;
+  content: string;
+  /** The oldest commit of a shallow clone, which git credits with every older line too. */
+  boundary: boolean;
+}
+
+const GIT_TIMEOUT_MS = 60_000;
+
+async function gitEnv(
+  extra: () => Promise<Record<string, string>>,
+): Promise<Record<string, string>> {
+  return {
+    ...sandboxEnv(),
+    // Isolated from user config so hooks, signing and templates cannot interfere.
+    GIT_CONFIG_GLOBAL: "/dev/null",
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_TERMINAL_PROMPT: "0",
+    ...(await extra()),
+  };
 }
 
 async function runGit(
@@ -368,21 +582,58 @@ async function runGit(
 ): Promise<string> {
   const result = await run("git", args, {
     cwd: options.cwd,
-    env: {
-      ...sandboxEnv(),
-      // Isolated from user config so hooks, signing and templates cannot interfere.
-      GIT_CONFIG_GLOBAL: "/dev/null",
-      GIT_CONFIG_NOSYSTEM: "1",
-      GIT_TERMINAL_PROMPT: "0",
-      ...(await options.gitEnv()),
-    },
-    timeoutMs: 60_000,
+    env: await gitEnv(options.gitEnv),
+    timeoutMs: GIT_TIMEOUT_MS,
     ...(options.signal ? { signal: options.signal } : {}),
   });
   if (result.code !== 0) {
     throw new Error(`git ${args[0]} failed: ${lastLine(result.output)}`);
   }
   return result.output;
+}
+
+function identity(author: { name: string; email: string }): string[] {
+  // No hooks run for commits the server makes: a fresh clone has none, and this makes sure.
+  return [
+    "-c",
+    `user.name=${author.name}`,
+    "-c",
+    `user.email=${author.email}`,
+    "-c",
+    "core.hooksPath=/dev/null",
+  ];
+}
+
+export function listPaths(paths: string[]): string {
+  return paths.length <= 2
+    ? paths.join(", ")
+    : `${paths.slice(0, 2).join(", ")} and ${paths.length - 2} more`;
+}
+
+function fetchBaseArgs(base: string, depth: number): string[] {
+  return [
+    "fetch",
+    "-q",
+    "--depth",
+    String(depth),
+    "origin",
+    `+${base}:refs/remotes/origin/${base}`,
+  ];
+}
+
+/** The policy from `base`, and the tracked files its commands name, which the agent may not edit. */
+async function readRules(
+  git: (args: string[]) => Promise<string>,
+  base: string,
+): Promise<{ policy: RepoPolicy; commandFiles: Set<string> }> {
+  const policy = await readPolicy(git, base);
+  const tracked = new Set((await git(["ls-files"])).split("\n"));
+  const commandFiles = new Set([REPO_POLICY_FILE]);
+  for (const arg of [...(policy.install?.command ?? []), ...policy.test.command]) {
+    const path = posix.normalize(arg);
+    if (tracked.has(path)) commandFiles.add(path);
+  }
+  return { policy, commandFiles };
 }
 
 /** The policy as the remote's `base` holds it: the default when absent, an error when malformed. */

@@ -59,6 +59,43 @@ export function pushBranch(bare: string, branch: string, files: Record<string, s
   git(["push", "-q", "origin", branch], work);
 }
 
+/**
+ * Commits `files` with `message` on `branch` of the bare repo, creating the branch from `from`
+ * (main by default) when it does not exist, and pushes it. Returns the new commit's sha.
+ */
+export function commitTo(
+  bare: string,
+  input: { branch?: string; from?: string; files: Record<string, string>; message: string },
+): string {
+  const branch = input.branch ?? "main";
+  const work = join(tempRoot("oncall-test-commit-"), "work");
+  git(["clone", "-q", bare, work], tmpdir());
+  const exists = git(["ls-remote", "--heads", "origin", branch], work).trim() !== "";
+  git(
+    ["checkout", "-q", ...(exists ? [branch] : ["-b", branch, `origin/${input.from ?? "main"}`])],
+    work,
+  );
+  for (const [path, content] of Object.entries(input.files)) {
+    mkdirSync(dirname(join(work, path)), { recursive: true });
+    writeFileSync(join(work, path), content);
+  }
+  git(["add", "-A"], work);
+  git(
+    ["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", input.message],
+    work,
+  );
+  git(["push", "-q", "origin", branch], work);
+  return git(["rev-parse", "HEAD"], work).trim();
+}
+
+/** Branch names of the bare repo, sorted. */
+export function branches(bare: string): string[] {
+  return git(["for-each-ref", "--format=%(refname:short)", "refs/heads"], bare)
+    .split("\n")
+    .filter(Boolean)
+    .sort();
+}
+
 /** A bare repo with the real checkout-api demo history, built by its build-history.sh. */
 export function demoBareRepo(): string {
   const root = tempRoot("oncall-test-demo-");
