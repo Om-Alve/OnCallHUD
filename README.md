@@ -1,5 +1,7 @@
 # OnCall HUD
 
+**Demo video:** [On Call HUD, Even Realities Heads Up Hackathon](https://youtu.be/a02BT1VoLOs)
+
 OnCall HUD turns a production crash into a reviewed fix that an on-call engineer approves from Even G2 glasses. A Sentry alert starts a Claude agent that finds the cause, edits the code, runs the tests and opens a GitHub Draft PR. The glasses show the error rate, the cause and the fix on one card, and the engineer accepts, revises by voice or rejects it with the ring.
 
 From crash to merged PR:
@@ -139,7 +141,7 @@ Not yet measured: any of these on G2 hardware, Bluetooth latency between phone a
 - Accept marks the Draft PR ready for review and merges it. It does not submit an approving review, because GitHub refuses an approval from the PR's own author. With `ACCEPT_MODE=ready` the server only marks it ready, says so in the incident's Slack thread, and keeps the incident merging (`Merging PR #41…` on the lens) until someone merges the PR on GitHub; the watch starts then. A PR closed on GitHub instead returns the incident to ready with that reason.
 - The lens names Slack without a channel name; the channels are configured on the server.
 - The accept screen leads to a PR screen with the diff (double tap). spec.md has no such screen. Its title line, a gutter with `■`, `+` and `-`, and three brightness levels (headings and added lines brightest, context dimmer, removed lines dimmest) mark the diff, because the lens has one colour.
-- The incident phases are `queued`, `diagnosing`, `ready`, `undo_window`, `merging`, `watching`, `regressed`, `resolved`, `escalated` and `failed` (PLAN-2.md section 2). PLAN.md's `confirming_accept` became `undo_window` and `merging`.
+- The incident phases are `queued`, `diagnosing`, `ready`, `undo_window`, `merging`, `watching`, `regressed`, `resolved`, `escalated` and `failed` (PLAN-2.md section 2). The first build plan's `confirming_accept` became `undo_window` and `merging`.
 
 ## Architecture
 
@@ -314,7 +316,7 @@ pnpm demo:restart-server [--down <s>] [--kill]      # restarts only the server, 
 With the stack up, `pnpm sim:live` drives the real plugin in the simulator against it (`--server <url>`, default `http://localhost:8787`). It reads only `OWNER_SECRET` from `.env` (or the environment), and with it pairs the glasses in the simulator as `Sim G2` and itself as `sim:live rig`, revoking the devices an earlier run paired under those names. It never starts, stops or resets the stack. It checks, with a screenshot per step in `artifacts/sim/live-<run>-<step>.png` and the seconds since the trigger:
 
 1. standby shows the live server's status;
-2. after `POST /api/demo/trigger-crash`, the lens reaches diagnosing and then the cockpit with a real PR number and a sparkline, both within one deadline counted from the trigger: 60 s, PLAN.md's definition of done, or `--cockpit-deadline <seconds>`. A late cockpit fails the run with the seconds that had passed. The sparkline's box must have more lit pixels than a bare baseline and fewer than half its area;
+2. after `POST /api/demo/trigger-crash`, the lens reaches diagnosing and then the cockpit with a real PR number and a sparkline, both within one deadline counted from the trigger: 60 s, the first build plan's definition of done, or `--cockpit-deadline <seconds>`. A late cockpit fails the run with the seconds that had passed. The sparkline's box must have more lit pixels than a bare baseline and fewer than half its area;
 3. a spoken tweak: the rig synthesizes the sentence with macOS `say` and sends it as a `VOICE_TWEAK` itself, because the simulator records from the Mac's microphone, which hears no speech in an automated run; the lens shows revising with the transcript and then the cockpit with a changed fix line;
 4. the accept screen, the PR screen and one page down, and back;
 5. a 2.3 s hold, the undo bar, resolved, and a tap back to standby.

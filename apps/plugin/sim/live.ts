@@ -7,7 +7,7 @@
 //                      [--accept-revert]                (accept the revert, not the fix)
 //                      [--restart]   (after the cockpit, wait for someone to restart the server,
 //                                     then check the lens and the board are as before)
-//                      [--cockpit-deadline <seconds>]   (crash to cockpit, default 60, PLAN.md)
+//                      [--cockpit-deadline <seconds>]   (crash to cockpit, default 60)
 import { readFileSync } from "node:fs";
 import {
   type BoardMessage,

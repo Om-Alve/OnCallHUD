@@ -7,7 +7,7 @@
   },
   "files": {
     "ignoreUnknown": true,
-    "includes": ["**", "!**/*.md", "!video/**"]
+    "includes": ["**", "!**/*.md"]
   },
   "formatter": {
     "enabled": true,
