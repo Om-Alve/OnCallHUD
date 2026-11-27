@@ -165,7 +165,7 @@ describe("diagnosing the demo app", () => {
     expect(diagnosed.fix).toMatchObject({
       summary: "No first item -> promotion 0",
       pullRequest: { number: 42, branch, status: "DRAFT" },
-      tests: { kind: "counted", command: "npm test", passed: 17, total: 17 },
+      tests: { kind: "counted", command: "npm test", passed: 18, total: 18 },
     });
     expect(diagnosed.fix?.pullRequest.headSha).toBe(git(["rev-parse", branch], remote).trim());
     expect(git(["rev-list", "--count", `main..${branch}`], remote).trim()).toBe("1");
@@ -183,6 +183,76 @@ describe("diagnosing the demo app", () => {
       ].join("\n"),
     );
   }, 60_000);
+
+  it("names the commit that wrote the empty-cart crash and reverts it, release untouched", async (test) => {
+    const remote = demoBareRepo();
+    expect(git(["log", "--format=%s", "main"], remote).trim().split("\n")).toEqual([
+      "Release 2.14.3",
+      "Add first-item promotion",
+      "Let clients change a line's quantity",
+      "Release 2.14.2",
+    ]);
+    const promotion = git(["rev-parse", "main~1"], remote).trim();
+    const model = new ScriptedModel([
+      [
+        call("replace_in_file", {
+          path: "src/checkout.ts",
+          old: "if (first.price < FIRST_ITEM_PROMO_MIN_PRICE) return 0;",
+          new: "if (!first || first.price < FIRST_ITEM_PROMO_MIN_PRICE) return 0;",
+        }),
+        call("write_file", {
+          path: "test/empty-cart.test.ts",
+          content:
+            'import assert from "node:assert/strict";\nimport { it } from "node:test";\nimport { priceCart } from "../src/checkout.ts";\n\nit("prices an empty cart", () => {\n  assert.equal(priceCart({ id: "c", items: [] }).promotion, 0);\n});\n',
+        }),
+        call("run_tests"),
+        call("submit", {
+          rootCauseOneLiner: "Empty cart read in checkout.ts:70",
+          proposedFixOneLiner: "No first item -> promotion 0",
+          prTitle: "Skip the first-item promotion for empty carts",
+          prSummary: "- guard the empty cart",
+          suspectCommit: promotion.slice(0, 7),
+        }),
+      ],
+    ]);
+    const { workshop, opener } = setup({ remote, model });
+    let diagnosed: Awaited<ReturnType<ClaudeWorkshop["diagnose"]>>;
+    try {
+      diagnosed = await workshop.diagnose({ incident: incident(), alert: ALERT }, context().ctx);
+    } catch (error) {
+      if (error instanceof Error && error.message.startsWith("npm ci failed")) {
+        console.warn(
+          `SKIPPED: the npm cache cannot install checkout-api offline (${error.message})`,
+        );
+        test.skip();
+      }
+      throw error;
+    }
+    expect(diagnosed.suspectCommit).toEqual({
+      sha: promotion,
+      subject: "Add first-item promotion",
+    });
+
+    // The revert takes out the promotion and its tests, and leaves the version bump alone.
+    const revert = await workshop.prepare(
+      { incident: incident(), proposal: "revert", revertOf: promotion },
+      context().ctx,
+    );
+    expect(revert).toMatchObject({
+      summary: `Revert ${promotion.slice(0, 7)} Add first-item promotion`,
+      tests: { kind: "counted", command: "npm test", passed: 15, total: 15 },
+    });
+    const branch = revert.pullRequest.branch;
+    expect(git(["diff", "--name-only", "main", branch], remote).trim().split("\n").sort()).toEqual([
+      "src/checkout.ts",
+      "test/checkout.test.ts",
+      "test/http.test.ts",
+    ]);
+    expect(opener.opened.map((pr) => pr.branch)).toEqual([
+      diagnosed.fix?.pullRequest.branch,
+      branch,
+    ]);
+  }, 90_000);
 
   it("refuses to touch the protected instrumentation file", async () => {
     const remote = demoBareRepo();
