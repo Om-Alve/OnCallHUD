@@ -5,6 +5,8 @@
 //
 // Usage: pnpm sim:live [--server http://localhost:8787] [--reject] [--skip-voice]
 //                      [--accept-revert]                (accept the revert, not the fix)
+//                      [--restart]   (after the cockpit, wait for someone to restart the server,
+//                                     then check the lens and the board are as before)
 //                      [--cockpit-deadline <seconds>]   (crash to cockpit, default 60, PLAN.md)
 import { readFileSync } from "node:fs";
 import {
@@ -31,6 +33,7 @@ const SERVER = (serverAt >= 0 ? args[serverAt + 1] : undefined) ?? "http://local
 const REJECT = args.includes("--reject");
 const SKIP_VOICE = REJECT || args.includes("--skip-voice");
 const ACCEPT_REVERT = args.includes("--accept-revert");
+const RESTART = args.includes("--restart");
 const deadlineAt = args.indexOf("--cockpit-deadline");
 const COCKPIT_DEADLINE_S = deadlineAt >= 0 ? Number(args[deadlineAt + 1]) : 60;
 if (!Number.isFinite(COCKPIT_DEADLINE_S) || COCKPIT_DEADLINE_S <= 0) {
@@ -193,6 +196,89 @@ await runLiveScenario(`sim:live${REJECT ? " --reject" : ""}`, SERVER, OWNER_SECR
     `2 the server opened ${incident.incidentId} ${((incident.openedAt - triggeredAt) / 1000).toFixed(1)} s after the trigger`,
   );
   const fixBefore = fix.summary;
+
+  if (RESTART) {
+    // The proposals as GitHub holds them once nothing is being prepared, then a restart.
+    const settled = await rig.waitFor(
+      "the incident with no proposal still being prepared",
+      async () => {
+        const stage = (await active()).incidents[0]?.stage;
+        return stage?.phase === "ready" && stage.revert?.status !== "preparing" ? stage : undefined;
+      },
+      { timeoutMs: 180_000, intervalMs: 1000 },
+    );
+    const proposals = (stage: typeof settled) =>
+      [stage.fix, stage.revert]
+        .map((slot) =>
+          slot && "proposal" in slot && slot.proposal
+            ? `${slot.status} #${slot.proposal.pullRequest.number}@${slot.proposal.pullRequest.headSha.slice(0, 7)}`
+            : (slot?.status ?? "-"),
+        )
+        .join(", ");
+    const before = proposals(settled);
+    step(`R ${incident.incidentId} before the restart: ${before}. Restart the server now.`);
+    await rig.waitFor(
+      "the server to stop",
+      async () =>
+        !(await fetch(`${SERVER}/healthz`).then(
+          (r) => r.ok,
+          () => false,
+        )),
+      { timeoutMs: 600_000, intervalMs: 250 },
+    );
+    const downAt = Date.now();
+    const downMark = await rig.mark();
+    step("R the server stopped");
+    await page(
+      rig,
+      "the lens offline",
+      downMark,
+      30_000,
+      (p) => p.screen === "cockpit" && !hint(p).endsWith(CONNECTION_MARK.online),
+    );
+    await shot("R-offline");
+    await rig.waitFor(
+      "the server to answer again",
+      async () =>
+        fetch(`${SERVER}/healthz`).then(
+          (r) => r.ok,
+          () => false,
+        ),
+      { timeoutMs: 600_000, intervalMs: 250 },
+    );
+    step(`R the server answers again after ${((Date.now() - downAt) / 1000).toFixed(1)} s`);
+    const back = await page(
+      rig,
+      "the same cockpit online again",
+      downMark,
+      60_000,
+      (p) =>
+        p.screen === "cockpit" &&
+        hint(p).endsWith(CONNECTION_MARK.online) &&
+        p.texts[0]?.includes(incident.incidentId) === true &&
+        PR_BADGE.exec(flat(p))?.[1] === String(prNumber),
+    );
+    step(
+      `R the lens shows ${incident.incidentId}'s cockpit again: ${JSON.stringify(back.texts[5])}`,
+    );
+    await shot("R-cockpit-after-restart");
+    const after = (await active()).incidents;
+    const restored = after[0]?.stage;
+    if (
+      after.length !== 1 ||
+      after[0]?.incidentId !== incident.incidentId ||
+      restored?.phase !== "ready"
+    ) {
+      fail(
+        `after the restart the board holds ${after.map((i) => `${i.incidentId} ${i.stage.phase}`).join(", ")}`,
+      );
+    }
+    if (proposals(restored) !== before)
+      fail(`the proposals changed: ${before} → ${proposals(restored)}`);
+    step(
+      `R the board after the restart: ${proposals(restored)}${restored.notice ? ` · notice "${restored.notice}"` : ""}`,
+    );
+  }
 
   if (REJECT) {
     // Cursor to REJECT, open the confirm, confirm.
