@@ -1,6 +1,7 @@
 import { z } from "zod";
 import {
   AlertFactsSchema,
+  EscalationReasonSchema,
   type Incident,
   IncidentIdSchema,
   IncidentSchema,
@@ -42,6 +43,37 @@ export const ClosedIssueSchema = z.strictObject({
   incidentId: IncidentIdSchema,
 });
 export type ClosedIssue = z.infer<typeof ClosedIssueSchema>;
+
+/**
+ * Something closing an incident owes the world: its last chat message (the resolved note, the
+ * page to the backup), the post-mortem, the needs-human mark. Kept until done, so a close the
+ * process did not outlive is finished at the next start.
+ */
+export const OwedEffectSchema = z.discriminatedUnion("kind", [
+  z.strictObject({
+    kind: z.literal("chat"),
+    incidentId: IncidentIdSchema,
+    audience: z.enum(["incidents", "incidents+status"]),
+    text: z.string().min(1),
+    /** The incident's thread on each channel when the message was owed; null where none. */
+    threads: z.array(z.string().min(1).nullable()),
+  }),
+  z.strictObject({
+    kind: z.literal("post_mortem"),
+    incident: IncidentSchema,
+    mttrMs: z.number().nonnegative(),
+    watchMs: z.number().nonnegative(),
+    firstSeenAt: z.number().optional(),
+    rootCause: z.string().min(1).optional(),
+  }),
+  z.strictObject({
+    kind: z.literal("needs_human"),
+    incident: IncidentSchema,
+    reason: z.union([EscalationReasonSchema, z.literal("agent_failed")]),
+    rootCause: z.string().min(1).optional(),
+  }),
+]);
+export type OwedEffect = z.infer<typeof OwedEffectSchema>;
 
 const v2Shape = {
   nextIncidentNumber: z.number().int().positive(),
@@ -87,6 +119,7 @@ export const PersistedStateSchema = z
     closedIssues: z.array(ClosedIssueSchema),
     /** One entry per branch, of open incidents and of closed ones whose branches remain. */
     branches: z.array(BranchRecordSchema),
+    owed: z.array(OwedEffectSchema),
   })
   .superRefine(openIncidentsHaveAlerts);
 export type PersistedState = z.infer<typeof PersistedStateSchema>;
@@ -108,7 +141,7 @@ export type ParsedState = { ok: true; state: PersistedState } | { ok: false; err
  * issues or branches; a version 1 file keeps its counter and has no incidents.
  */
 export function parsePersistedState(input: unknown): ParsedState {
-  const later = { notes: [], closedIssues: [], branches: [] };
+  const later = { notes: [], closedIssues: [], branches: [], owed: [] };
   const v1 = StateV1Schema.safeParse(input);
   if (v1.success) {
     return {

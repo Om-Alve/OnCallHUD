@@ -28,6 +28,7 @@ export function emptyState(): PersistedState {
     notes: [],
     closedIssues: [],
     branches: [],
+    owed: [],
   };
 }
 

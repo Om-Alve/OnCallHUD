@@ -20,6 +20,7 @@ import {
   isOpen,
   type MergedChange,
   mainMovedEvents,
+  type OwedEffect,
   type Proposal,
   type ProposalKind,
   type PullRequest,
@@ -106,6 +107,11 @@ interface Entry {
 
 export const NOT_UNDERSTOOD = "Didn't catch that. Hold and speak again.";
 const RECENT_LIMIT = 10;
+const OWED_LABEL: Record<OwedEffect["kind"], string> = {
+  chat: "Chat post",
+  post_mortem: "Post-mortem",
+  needs_human: "Marking needs-human",
+};
 // Sentry ingests with a delay, so the newest minute fills in after the alert arrives.
 export const SERIES_REFRESH_MS = 20_000;
 /** How often an accepted PR that a person merges on GitHub (ACCEPT_MODE=ready) is checked. */
@@ -215,6 +221,8 @@ export class IncidentService {
   private readonly closedIssues = new Map<string, string>();
   /** Every branch the workshop pushed, recorded before the push, until it is deleted. */
   private branches: BranchRecord[];
+  /** What closing incidents still owes: chat messages, post-mortems, needs-human marks. */
+  private owed: OwedEffect[];
   private readonly subscribers = new Set<(message: BoardMessage) => void>();
   /** Per repository: merges, and reads of main that may move incidents, run one at a time. */
   private readonly mainLocks = new Map<string, Promise<void>>();
@@ -230,6 +238,7 @@ export class IncidentService {
     this.nextNumber = state.nextIncidentNumber;
     this.recent = state.recent;
     this.branches = state.branches;
+    this.owed = state.owed;
     for (const closed of [...state.closedIssues].reverse()) {
       this.closedIssues.set(closed.issueId, closed.incidentId);
     }
@@ -275,6 +284,7 @@ export class IncidentService {
       this.refreshSeries(entry);
       this.options.log(`restored ${id} (${entry.incident.stage.phase})`);
     }
+    for (const effect of this.owed) void this.settle(effect);
     await this.discardLeftovers();
     const landed = await this.mergedWhileDown();
     const head = await this.readMain();
@@ -284,6 +294,13 @@ export class IncidentService {
       for (const entry of this.open.values()) this.reconcile(entry);
       this.startAgents();
     });
+    // A search the server did not outlive left no runbook. A diagnosis just started waits for it.
+    for (const entry of this.open.values()) {
+      const alert = this.alerts.get(entry.incident.issues[0]?.issueId ?? "");
+      if (alert && !entry.incident.runbook) {
+        entry.runbookSearched = this.searchRunbook(entry.incident.incidentId, alert);
+      }
+    }
   }
 
   /**
@@ -559,19 +576,21 @@ export class IncidentService {
       ({ pageId }) => this.dispatchLater(id, { type: "annotated", notionIncidentPageId: pageId }),
       (error) => this.options.log(`Incident log row failed for ${id}`, error),
     );
-    entry.runbookSearched = this.options.ports.runbooks
-      .search(`${alert.title} ${alert.culprit}`.trim())
-      .then(
-        ([match]) => {
-          if (!match || this.open.get(id)?.incident.runbook) return;
-          this.dispatchLater(id, {
-            type: "annotated",
-            runbook: { ...match, checkedSteps: [] },
-          });
-        },
-        (error) => this.options.log(`Runbook search failed for ${id}`, error),
-      );
+    entry.runbookSearched = this.searchRunbook(id, alert);
     this.refreshSeries(entry);
+  }
+
+  private searchRunbook(id: string, alert: AlertFacts): Promise<void> {
+    return this.options.ports.runbooks.search(`${alert.title} ${alert.culprit}`.trim()).then(
+      ([match]) => {
+        if (!match || this.open.get(id)?.incident.runbook) return;
+        this.dispatchLater(id, {
+          type: "annotated",
+          runbook: { ...match, checkedSteps: [] },
+        });
+      },
+      (error) => this.options.log(`Runbook search failed for ${id}`, error),
+    );
   }
 
   // --- Commands --------------------------------------------------------------------------
@@ -1250,29 +1269,45 @@ export class IncidentService {
       case "resolved": {
         const resolved = incident as IncidentIn<"resolved">;
         const watchMs = this.options.watch.ms;
-        this.postToChat(entry, "incidents+status", resolvedText(resolved, watchMs, handles));
         const firstSeenAt = this.alerts.get(incident.issues[0]?.issueId ?? "")?.firstSeenAt;
-        this.options.ports.incidentLog
-          .writePostMortem(resolved, {
-            mttrMs: resolved.stage.resolvedAt - incident.openedAt,
-            watchMs,
-            ...(firstSeenAt === undefined ? {} : { firstSeenAt }),
-            ...(entry.rootCause === undefined ? {} : { rootCause: entry.rootCause }),
-          })
-          .catch((error) =>
-            this.options.log(`Post-mortem failed for ${incident.incidentId}`, error),
-          );
+        this.owe(entry, {
+          kind: "chat",
+          incidentId: incident.incidentId,
+          audience: "incidents+status",
+          text: resolvedText(resolved, watchMs, handles),
+          threads: [],
+        });
+        this.owe(entry, {
+          kind: "post_mortem",
+          incident: resolved,
+          mttrMs: resolved.stage.resolvedAt - incident.openedAt,
+          watchMs,
+          ...(firstSeenAt === undefined ? {} : { firstSeenAt }),
+          ...(entry.rootCause === undefined ? {} : { rootCause: entry.rootCause }),
+        });
         return;
       }
       case "escalated": {
         const escalated = incident as IncidentIn<"escalated">;
-        this.postToChat(entry, "incidents", escalatedText(escalated, handles));
-        this.markNeedsHuman(entry, escalated.stage.reason);
+        this.owe(entry, {
+          kind: "chat",
+          incidentId: incident.incidentId,
+          audience: "incidents",
+          text: escalatedText(escalated, handles),
+          threads: [],
+        });
+        this.oweNeedsHuman(entry, escalated.stage.reason);
         return;
       }
       case "failed":
-        this.postToChat(entry, "incidents", failedText(incident as IncidentIn<"failed">, handles));
-        this.markNeedsHuman(entry, "agent_failed");
+        this.owe(entry, {
+          kind: "chat",
+          incidentId: incident.incidentId,
+          audience: "incidents",
+          text: failedText(incident as IncidentIn<"failed">, handles),
+          threads: [],
+        });
+        this.oweNeedsHuman(entry, "agent_failed");
         return;
       default:
         return;
@@ -1348,16 +1383,75 @@ export class IncidentService {
     ).then(() => {});
   }
 
-  private markNeedsHuman(entry: Entry, reason: NeedsHumanReason): void {
-    const { incident } = entry;
-    this.options.ports.incidentLog
-      .markNeedsHuman(incident, {
-        reason,
-        ...(entry.rootCause === undefined ? {} : { rootCause: entry.rootCause }),
-      })
-      .catch((error) =>
-        this.options.log(`Marking needs-human failed for ${incident.incidentId}`, error),
+  private oweNeedsHuman(entry: Entry, reason: NeedsHumanReason): void {
+    this.owe(entry, {
+      kind: "needs_human",
+      incident: entry.incident,
+      reason,
+      ...(entry.rootCause === undefined ? {} : { rootCause: entry.rootCause }),
+    });
+  }
+
+  /**
+   * An effect of closing an incident: kept in the state file, written with the close, until it is
+   * done. A chat message goes to the incident's thread as the first post answered it.
+   */
+  private owe(entry: Entry, effect: OwedEffect): void {
+    const owed =
+      effect.kind === "chat"
+        ? { ...effect, threads: (entry.threadRefs ?? []).map((ref) => ref ?? null) }
+        : effect;
+    this.owed = [...this.owed, owed];
+    void this.settle(owed, effect.kind === "chat" ? entry.threads : undefined);
+  }
+
+  /** Does what is owed and forgets it; on failure it stays owed until the next start. */
+  private async settle(
+    effect: OwedEffect,
+    threads?: Promise<(string | undefined)[]>,
+  ): Promise<void> {
+    const { chat, incidentLog } = this.options.ports;
+    const id = effect.kind === "chat" ? effect.incidentId : effect.incident.incidentId;
+    try {
+      switch (effect.kind) {
+        case "chat": {
+          const refs = threads ? await threads : effect.threads.map((ref) => ref ?? undefined);
+          const { audience, text } = effect;
+          const posted = await Promise.allSettled(
+            chat.map((channel, index) => {
+              const threadRef = refs[index];
+              return channel.post(
+                threadRef === undefined ? { audience, text } : { audience, text, threadRef },
+              );
+            }),
+          );
+          const failed = posted.find((result) => result.status === "rejected");
+          if (failed) throw failed.reason;
+          break;
+        }
+        case "post_mortem": {
+          const { kind: _kind, incident, ...details } = effect;
+          await incidentLog.writePostMortem(incident as IncidentIn<"resolved">, details);
+          break;
+        }
+        case "needs_human": {
+          const { incident, reason, rootCause } = effect;
+          await incidentLog.markNeedsHuman(incident, {
+            reason,
+            ...(rootCause === undefined ? {} : { rootCause }),
+          });
+          break;
+        }
+      }
+    } catch (error) {
+      this.options.log(
+        `${OWED_LABEL[effect.kind]} failed for ${id}; it is retried at the next start`,
+        error,
       );
+      return;
+    }
+    this.owed = this.owed.filter((known) => known !== effect);
+    if (!this.stopped) this.persist();
   }
 
   private refreshSeries(entry: Entry): void {
@@ -1444,6 +1538,7 @@ export class IncidentService {
         .slice(0, CLOSED_ISSUES_LIMIT)
         .map(([issueId, incidentId]) => ({ issueId, incidentId })),
       branches: this.branches,
+      owed: this.owed,
     });
   }
 

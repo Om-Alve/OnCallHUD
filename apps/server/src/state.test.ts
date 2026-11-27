@@ -31,6 +31,7 @@ describe("FileStateStore", () => {
       notes: [],
       closedIssues: [],
       branches: [],
+      owed: [],
     });
     const restarted = new FileStateStore(path, (message) => logged.push(message));
     expect(restarted.load().nextIncidentNumber).toBe(205);

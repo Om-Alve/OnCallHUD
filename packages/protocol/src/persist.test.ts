@@ -31,12 +31,24 @@ const state: PersistedState = {
       headSha: SHA.revertHead,
     },
   ],
+  owed: [
+    {
+      kind: "chat",
+      incidentId: "INC-203",
+      audience: "incidents+status",
+      text: "✅ INC-203 resolved",
+      threads: ["1764.5"],
+    },
+    { kind: "post_mortem", incident: samples.resolved, mttrMs: 360_000, watchMs: 300_000 },
+    { kind: "needs_human", incident: samples.escalated, reason: "rejected" },
+  ],
 };
 
 const {
   notes: _notes,
   closedIssues: _closed,
   branches: _branches,
+  owed: _owed,
   ...v2
 } = {
   ...state,
@@ -51,7 +63,7 @@ describe("parsePersistedState", () => {
   it("keeps the counter, the open incidents and the recent ones of a version 2 file", () => {
     expect(parsePersistedState(JSON.parse(JSON.stringify(v2)))).toEqual({
       ok: true,
-      state: { ...state, notes: [], closedIssues: [], branches: [] },
+      state: { ...state, notes: [], closedIssues: [], branches: [], owed: [] },
     });
   });
 
@@ -67,6 +79,7 @@ describe("parsePersistedState", () => {
         notes: [],
         closedIssues: [],
         branches: [],
+        owed: [],
       },
     });
   });

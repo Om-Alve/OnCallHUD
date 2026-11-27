@@ -1099,6 +1099,60 @@ describe("a restart", () => {
     expect(second.state.load().branches).toEqual([]);
   });
 
+  it("searches the runbook again when the search did not finish before the stop", async () => {
+    const first = await setup();
+    first.ports.runbooks.search = () => new Promise(() => {});
+    first.service.receiveAlert(CHECKOUT);
+    await flush();
+    expect(first.phaseOf("INC-204")).toBe("diagnosing");
+
+    const second = await restart(first);
+    await flush();
+    expect(second.ports.runbooks.queries).toHaveLength(1);
+    expect(second.incident("INC-204").runbook?.title).toBe("Null Cart Guard");
+    expect(second.phaseOf("INC-204")).toBe("ready");
+  });
+
+  it("pages the backup at the next start when Slack failed as the incident closed", async () => {
+    const first = await openReady();
+    await flush();
+    for (const channel of first.ports.chat) {
+      channel.post = async () => {
+        throw new Error("Slack is down");
+      };
+    }
+    first.service.command({ type: "REJECT", incidentId: "INC-204" });
+    await flush();
+    expect(first.state.load().owed.map((effect) => effect.kind)).toEqual(["chat"]);
+
+    const second = await restart(first);
+    await flush();
+    expect(second.ports.chat[0]?.posts).toEqual([
+      expect.objectContaining({
+        threadRef: "fake-chat-1",
+        text: "❌ @om rejected the AI proposals for INC-204 — paging @maya for manual triage.",
+      }),
+    ]);
+    expect(second.state.load().owed).toEqual([]);
+  });
+
+  it("writes the post-mortem at the next start when Notion failed as the watch ended", async () => {
+    const first = await openReady();
+    await merge(first, "INC-204");
+    first.ports.incidentLog.writePostMortem = async () => {
+      throw new Error("Notion is down");
+    };
+    await first.clock.advance(WATCH.ms);
+    expect(first.phaseOf("INC-204")).toBe("resolved");
+
+    const second = await restart(first);
+    await flush();
+    expect(second.ports.incidentLog.postMortems.map((written) => written.details)).toEqual([
+      { mttrMs: 3000 + WATCH.ms, watchMs: WATCH.ms, rootCause: "Null cart.items in v2.14.3" },
+    ]);
+    expect(second.state.load().owed).toEqual([]);
+  });
+
   it("names the closed incident a repeat came from after a restart", async () => {
     const first = await openReady();
     first.service.command({ type: "REJECT", incidentId: "INC-204" });
@@ -1233,6 +1287,7 @@ describe("a state file from before version 3", () => {
         notes: _n,
         closedIssues: _c,
         branches: _b,
+        owed: _o,
         ...rest
       } = JSON.parse(readFileSync(path, "utf8"));
       writeFileSync(path, JSON.stringify({ ...rest, version: 2 }));
