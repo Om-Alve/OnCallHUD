@@ -79,7 +79,7 @@ export interface Lens {
   focus: Card | null;
   /** The incident under the inbox cursor; null means the first row. */
   inboxCursor: string | null;
-  /** Incidents that have appeared on the inbox screen. */
+  /** Open incidents that have appeared on the inbox screen. */
   seen: ReadonlySet<string>;
 }
 
@@ -264,7 +264,11 @@ export function lensAfterBoard(
   if (focus === null && only !== undefined && !lens.seen.has(only.incidentId)) {
     focus = openCard(only, null);
   }
-  return { ...lens, focus, inboxCursor: cursorAfter(lens.inboxCursor, previous, board) };
+  return {
+    focus,
+    inboxCursor: cursorAfter(lens.inboxCursor, previous, board),
+    seen: new Set([...lens.seen].filter((id) => board.incidents.some((i) => i.incidentId === id))),
+  };
 }
 
 /** Rows the inbox shows at once; with more, the window scrolls with the cursor. */

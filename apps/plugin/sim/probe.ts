@@ -22,7 +22,14 @@ const commandRoute: ExtraRoute = (req, res) => {
   return true;
 };
 
-const snapshot: Snapshot = { type: "STANDBY", serverTime: Date.now(), services: [], recent: [] };
+const snapshot: Snapshot = {
+  type: "BOARD",
+  serverTime: Date.now(),
+  services: [],
+  agents: { running: 0, max: 2 },
+  incidents: [],
+  recent: [],
+};
 const results: Record<string, unknown> = {};
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 

@@ -5,7 +5,7 @@
 // a 2x nearest-neighbour copy in 2x/, a contact sheet on black and captures.json with the text and
 // the capture time of every file. Nothing is written unless every expectation holds.
 //
-// The incident runs in real time, so the clock on the lens, "opened HH:MM" and "Resolved in" agree
+// The incident runs in real time, so the clock on the lens and "opened HH:MM" agree
 // with each other. The alert goes out at second :40 of a minute, which puts the minute change in
 // the pause while the agent drafts the fix and not in the middle of a sequence.
 //
@@ -13,18 +13,18 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { crc32, deflateSync } from "node:zlib";
+import { GLASS_HEIGHT, GLASS_WIDTH } from "@oncall-hud/protocol";
 import {
-  type Diagnosis,
-  GLASS_HEIGHT,
-  GLASS_WIDTH,
   HOLD_TO_ACCEPT_MS,
   type Incident,
-  type ProgressStep,
+  type Proposal,
   parseServerMessage,
+  type Stage,
   UNDO_WINDOW_MS,
-} from "@oncall-hud/protocol";
+} from "@oncall-hud/protocol/v2";
 import { BODY_TOP, CONNECTION_MARK, FULL_WIDTH, LEFT, linesHeight } from "../src/screens/chrome";
-import { menuLine, SPARK } from "../src/screens/cockpit";
+import { SPARK } from "../src/screens/cockpit";
+import { fixtures } from "../src/test-fixtures";
 import { PR_DETAIL } from "./fixtures";
 import { type Snapshot, voiceMs } from "./hub";
 import { decodePng, litPixels, type Rgba } from "./png";
@@ -96,36 +96,38 @@ function must(condition: boolean, message: string): asserts condition {
 // The incident
 // ---------------------------------------------------------------------------------------------
 
-function diagnosis(tests: number, fix: string, headSha: string): Diagnosis {
+function proposal(tests: number, summary: string, headSha: string): Proposal {
   return {
-    rootCauseOneLiner: CAUSE,
-    proposedFixOneLiner: fix,
+    summary,
     pullRequest: {
       number: PR_NUMBER,
       url: `https://github.com/acme/checkout-api/pull/${PR_NUMBER}`,
       branch: "oncall/fix-7212-a41c",
-      testsPassed: tests,
-      testsTotal: tests,
       status: "DRAFT",
       headSha,
       detail: PR_DETAIL,
     },
-    matchedRunbook: {
-      title: "Null Cart Guard",
-      notionPageId: "runbook-4",
-      steps: [
-        "Confirm errors started with the last deploy",
-        "Guard the empty cart before the promotion",
-        "Add a test that prices an empty cart",
-        "Watch the error rate return to baseline",
-      ],
-      checkedSteps: [],
-    },
+    tests: { kind: "counted", command: "npm test", passed: tests, total: tests },
+    testedOn: "1111111111111111111111111111111111111111",
   };
 }
 
-const FIRST_FIX = diagnosis(17, FIX, "9c1e4b7a2d5f8036b1c4e7a0d3f6295b8c1e4a70");
-const REVISED_FIX = diagnosis(18, FIX_TWEAKED, "3b7f0a2c5e8d1b4f7a0c3e6d9b2f5a8c1e4d7b03");
+const RUNBOOK: NonNullable<Incident["runbook"]> = {
+  title: "Null Cart Guard",
+  notionPageId: "runbook-4",
+  steps: [
+    "Confirm errors started with the last deploy",
+    "Guard the empty cart before the promotion",
+    "Add a test that prices an empty cart",
+    "Watch the error rate return to baseline",
+  ],
+  checkedSteps: [],
+};
+
+const FIRST_FIX = proposal(17, FIX, "9c1e4b7a2d5f8036b1c4e7a0d3f6295b8c1e4a70");
+const REVISED_FIX = proposal(18, FIX_TWEAKED, "3b7f0a2c5e8d1b4f7a0c3e6d9b2f5a8c1e4d7b03");
+
+type ProgressStep = Extract<Stage, { phase: "diagnosing" }>["steps"][number];
 
 // The labels apps/server's fixer reports, in the order it reports them.
 const STEPS: ProgressStep[][] = [
@@ -141,68 +143,84 @@ const STEPS: ProgressStep[][] = [
   ],
 ];
 
-const STANDBY: Snapshot = {
-  type: "STANDBY",
-  serverTime: Date.now(),
-  services: [SERVICE, "auth-api", "worker"],
-  recent: [],
-};
-
 function story(openedAt: number) {
-  const common = {
-    incidentId: INCIDENT_ID,
-    service: SERVICE,
-    severity: "P1" as const,
-    sentryIssueUrl: "https://sentry.io/organizations/acme/issues/7212/",
-    errorRateSeries: SERIES,
-    openedAt,
-  };
-  const tweak = (appliedAt: number) => ({
-    instruction: INSTRUCTION,
-    via: "voice" as const,
-    appliedAt,
+  const f = fixtures(openedAt);
+  const board = (incidents: Incident[], recent: Snapshot["recent"] = []): Snapshot => ({
+    ...f.board(incidents, { serverTime: Date.now(), recent }),
+    services: [SERVICE, "auth-api", "worker"],
+  });
+  const at = (stage: Stage): Incident =>
+    f.incident(stage, {
+      incidentId: INCIDENT_ID,
+      service: SERVICE,
+      errorRateSeries: SERIES,
+      runbook: RUNBOOK,
+    });
+  const ready = (fix: Proposal) =>
+    ({ phase: "ready", rootCause: CAUSE, fix: { status: "tested", proposal: fix } }) as const;
+  const revised = (appliedAt: number): Proposal => ({
+    ...REVISED_FIX,
+    appliedTweaks: [{ instruction: INSTRUCTION, via: "voice", appliedAt }],
+  });
+  const merged = (appliedAt: number, mergedAt: number) => ({
+    kind: "fix" as const,
+    proposal: {
+      ...revised(appliedAt),
+      pullRequest: { ...REVISED_FIX.pullRequest, status: "MERGED" as const },
+    },
+    mergeSha: "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e",
+    mergedAt,
   });
   return {
-    triaging: (steps: ProgressStep[]): Incident => ({ ...common, phase: "triaging", steps }),
-    ready: (): Incident => ({ ...common, phase: "ready", diagnosis: FIRST_FIX }),
-    tweaking: (): Incident => ({
-      ...common,
-      phase: "tweaking",
-      diagnosis: FIRST_FIX,
-      instruction: INSTRUCTION,
-      via: "voice",
-    }),
-    revised: (appliedAt: number): Incident => ({
-      ...common,
-      phase: "ready",
-      diagnosis: REVISED_FIX,
-      appliedTweaks: [tweak(appliedAt)],
-    }),
-    undoWindow: (appliedAt: number, undoDeadline: number): Incident => ({
-      ...common,
-      phase: "undo_window",
-      diagnosis: REVISED_FIX,
-      appliedTweaks: [tweak(appliedAt)],
-      undoDeadline,
-    }),
-    executing: (appliedAt: number): Incident => ({
-      ...common,
-      phase: "executing",
-      diagnosis: REVISED_FIX,
-      appliedTweaks: [tweak(appliedAt)],
-    }),
-    resolved: (appliedAt: number, resolvedAt: number): Incident => ({
-      ...common,
-      phase: "resolved",
-      diagnosis: {
-        ...REVISED_FIX,
-        pullRequest: { ...REVISED_FIX.pullRequest, status: "MERGED" },
-      },
-      appliedTweaks: [tweak(appliedAt)],
-      resolvedAt,
-    }),
+    standby: () => board([]),
+    diagnosing: (steps: ProgressStep[]) =>
+      board([at({ phase: "diagnosing", startedAt: openedAt, steps })]),
+    ready: () => board([at(ready(FIRST_FIX))]),
+    revising: () =>
+      board([
+        at({
+          phase: "ready",
+          rootCause: CAUSE,
+          fix: { status: "revising", proposal: FIRST_FIX, instruction: INSTRUCTION, via: "voice" },
+        }),
+      ]),
+    revised: (appliedAt: number) => board([at(ready(revised(appliedAt)))]),
+    undoWindow: (appliedAt: number, undoDeadline: number) =>
+      board([
+        at({
+          phase: "undo_window",
+          accepted: { kind: "fix", before: ready(revised(appliedAt)) },
+          undoDeadline,
+        }),
+      ]),
+    merging: (appliedAt: number) =>
+      board([
+        at({ phase: "merging", accepted: { kind: "fix", before: ready(revised(appliedAt)) } }),
+      ]),
+    watching: (appliedAt: number, mergedAt: number) =>
+      board([
+        at({
+          phase: "watching",
+          merged: merged(appliedAt, mergedAt),
+          watchUntil: mergedAt + 5 * 60_000,
+          eventsSinceMerge: 0,
+        }),
+      ]),
+    resolved: (appliedAt: number, mergedAt: number, resolvedAt: number) =>
+      board(
+        [],
+        [
+          {
+            incidentId: INCIDENT_ID,
+            service: SERVICE,
+            stage: { phase: "resolved", merged: merged(appliedAt, mergedAt), resolvedAt },
+          },
+        ],
+      ),
   };
 }
+
+const STANDBY: Snapshot = story(Date.now()).standby();
 
 // ---------------------------------------------------------------------------------------------
 // Capturing
@@ -249,17 +267,16 @@ async function burst(from: number, offsetsMs: number[], pressedAt: number | null
 
 const has = (texts: string[], fragment: string) => texts.some((t) => t.includes(fragment));
 
-/** Shows the incident on the lens and returns when the hub sent it. */
+/** Shows the board on the lens and returns when the hub sent it. */
 async function push(
   rig: Rig,
-  incident: Incident,
+  snapshot: Snapshot,
   screen: string,
   fragment?: string,
 ): Promise<number> {
-  const snapshot = { type: "INCIDENT_UPDATE", serverTime: Date.now(), incident };
-  // The hub sends whatever it is given; the plugin would drop an invalid snapshot without a word.
+  // The hub sends whatever it is given; the plugin would drop an invalid board without a word.
   const parsed = parseServerMessage(snapshot);
-  if (!parsed.ok) fail(`the ${incident.phase} snapshot is not a valid message: ${parsed.error}`);
+  if (!parsed.ok) fail(`the ${screen} board is not a valid message: ${parsed.error}`);
   const mark = await rig.mark();
   const shownAt = Date.now();
   rig.hub.show(parsed.message as Snapshot);
@@ -425,7 +442,8 @@ function verify(all: Capture[], rig: Rig, holdPressedAt: number, bar: [number, n
     }
     must(flat(s).endsWith(CONNECTION_MARK.online), `${name} is not marked online`);
   };
-  const cursorOnAccept = menuLine(["accept", "voice", "reject", "runbook"], "accept");
+  const cursorOnAccept = (name: string) =>
+    shot(name).texts.some((t) => t.startsWith("▶ ACCEPT") && t.endsWith("RUNBOOK"));
 
   shows("lens-standby", "standby", "● ALL SYSTEMS NOMINAL", `Services: ${SERVICE}`);
   for (const [index, steps] of STEPS.entries()) {
@@ -440,7 +458,7 @@ function verify(all: Capture[], rig: Rig, holdPressedAt: number, bar: [number, n
   ] as const) {
     shows(name, "cockpit", `[P1] ${SERVICE} · ${INCIDENT_ID}`, CAUSE, fix);
     shows(name, "cockpit", `PR #${PR_NUMBER} · Tests ${tests}/${tests} √`, "peak 12/min ▲");
-    must(shot(name).texts.includes(cursorOnAccept), `${name}: the cursor is not on ACCEPT`);
+    must(cursorOnAccept(name), `${name}: the cursor is not on ACCEPT`);
     const lit = litPixels(shot(name).image, SPARK);
     must(lit > 300, `${name}: the sparkline is missing (${lit} lit pixels in its box)`);
   }
@@ -463,7 +481,7 @@ function verify(all: Capture[], rig: Rig, holdPressedAt: number, bar: [number, n
   const voices = sent(rig, "VOICE_TWEAK");
   must(voices.length === 1, `the hub got ${voices.length} VOICE_TWEAK messages, expected 1`);
   shows("extra-voice-sending", "voice", "▶ Sending", "Transcribing…");
-  shows("lens-revising", "revising", `REVISING FIX · PR #${PR_NUMBER}`, `"${INSTRUCTION}"`);
+  shows("lens-revising", "cockpit", `PR #${PR_NUMBER} · revising…`, `"${INSTRUCTION.slice(0, 20)}`);
 
   shows("lens-confirm", "accept_confirm", `CONFIRM MERGE · PR #${PR_NUMBER}`, "Tests 18/18 √");
   must(cells(shot("lens-confirm")) === 0, "lens-confirm: the bar is not empty");
@@ -480,23 +498,26 @@ function verify(all: Capture[], rig: Rig, holdPressedAt: number, bar: [number, n
       `${frame.name} shows ${shown} cells, expected ${k} or ${k + 1}`,
     );
   }
-  const accepts = sent(rig, "ACCEPT_FIX");
-  must(accepts.length === 1, `the hub got ${accepts.length} ACCEPT_FIX messages, expected 1`);
+  const accepts = sent(rig, "ACCEPT");
+  must(accepts.length === 1, `the hub got ${accepts.length} ACCEPT messages, expected 1`);
   const accept = accepts[0]?.message;
   must(
-    accept?.type === "ACCEPT_FIX" && accept.incidentId === INCIDENT_ID,
+    accept?.type === "ACCEPT" &&
+      accept.incidentId === INCIDENT_ID &&
+      accept.proposal === "fix" &&
+      accept.headSha === REVISED_FIX.pullRequest.headSha,
     `the hub got ${JSON.stringify(accept)}`,
   );
   const acceptAfter = (accepts[0]?.at ?? 0) - holdPressedAt;
   must(
     acceptAfter >= HOLD_TO_ACCEPT_MS && acceptAfter < HOLD_TO_ACCEPT_MS + 100,
-    `ACCEPT_FIX arrived ${acceptAfter} ms after the press`,
+    `ACCEPT arrived ${acceptAfter} ms after the press`,
   );
 
   shows("extra-undo", "undo", `ACCEPTED · PR #${PR_NUMBER}`, `Merging PR #${PR_NUMBER} in 3…`);
   shows("extra-merging", "merging", `▶ Merging PR #${PR_NUMBER}…`);
-  shows("lens-merged", "resolved", `RESOLVED · ${INCIDENT_ID}`, `√ PR #${PR_NUMBER} merged`);
-  shows("lens-merged", "resolved", "Resolved in 1 min 2 s");
+  shows("extra-watching", "watching", `WATCHING · ${INCIDENT_ID}`, `Merged fix PR #${PR_NUMBER}`);
+  shows("lens-merged", "resolved", `RESOLVED · ${INCIDENT_ID}`, `√ Fix PR #${PR_NUMBER} merged`);
   must(rig.hub.rejected.length === 0, `the hub rejected ${rig.hub.rejected.length} frames`);
   return {
     acceptAfter,
@@ -704,7 +725,7 @@ await runScenario("sim:film-lens", { snapshot: STANDBY }, async (rig) => {
   for (const [index, steps] of STEPS.entries()) {
     if (index === 1) await at(AT.secondStep);
     if (index === 2) await at(AT.thirdStep);
-    await push(rig, incident.triaging(steps), "diagnosing", steps.at(-1)?.label.slice(0, 20));
+    await push(rig, incident.diagnosing(steps), "diagnosing", steps.at(-1)?.label.slice(0, 20));
     const count = ["one agent step", "two agent steps", "three agent steps"][index];
     await still(`lens-alert-${index + 1}`, `Alert with ${count}`);
   }
@@ -730,7 +751,7 @@ await runScenario("sim:film-lens", { snapshot: STANDBY }, async (rig) => {
   await rig.waitFor("VOICE_TWEAK at the hub", () => sent(rig, "VOICE_TWEAK").length > 0, {
     timeoutMs: 5000,
   });
-  await push(rig, incident.tweaking(), "revising", "Also log a warning");
+  await push(rig, incident.revising(), "cockpit", "revising…");
   await still("lens-revising", "Revising, with the quoted instruction");
 
   await at(AT.fixRevised);
@@ -744,7 +765,7 @@ await runScenario("sim:film-lens", { snapshot: STANDBY }, async (rig) => {
   await rig.waitForPage("the accept confirm", confirmMark, (p) => p.screen === "accept_confirm");
   await still("lens-confirm", "Confirm merge, bar empty");
 
-  // The hub answers ACCEPT_FIX only after the last frame, so the full bar stays on the lens.
+  // The hub answers ACCEPT only after the last frame, so the full bar stays on the lens.
   await at(AT.hold);
   const holdPressedAt = Date.now();
   await rig.input("long_press");
@@ -761,11 +782,20 @@ await runScenario("sim:film-lens", { snapshot: STANDBY }, async (rig) => {
   const undoAt = await push(rig, incident.undoWindow(revisedAt, undoDeadline), "undo", "in 3…");
   const undoBurst = await burst(undoAt, UNDO_BURST_MS, null);
   await sleep(undoDeadline - Date.now());
-  await push(rig, incident.executing(revisedAt), "merging");
+  await push(rig, incident.merging(revisedAt), "merging");
   await still("extra-merging", "Merging (not in the shot list)");
+  const mergedAt = Date.now();
+  await push(rig, incident.watching(revisedAt, mergedAt), "watching");
+  await still("extra-watching", "Watching after the merge (not in the shot list)");
 
+  // The film's clock: the watch is cut short here, where the server would wait it out.
   await at(AT.resolved);
-  await push(rig, incident.resolved(revisedAt, openedAt + AT.resolved), "resolved", "merged");
+  await push(
+    rig,
+    incident.resolved(revisedAt, mergedAt, openedAt + AT.resolved),
+    "resolved",
+    "merged",
+  );
   await still("lens-merged", "Resolved");
 
   const pages = await appliedPages(rig);
@@ -809,7 +839,7 @@ await runScenario("sim:film-lens", { snapshot: STANDBY }, async (rig) => {
 
   const result = verify(all, rig, holdPressedAt, bar);
   rig.pass(`${all.length} captures show what the shot list asks for`);
-  rig.pass(`the hold sent one ACCEPT_FIX ${result.acceptAfter} ms after the press`);
+  rig.pass(`the hold sent one ACCEPT ${result.acceptAfter} ms after the press`);
   rig.pass(`cells in the hold frames: ${result.holdCells.join(" ")}`);
   const skipped = result.holdCells.findIndex((shown, k) => shown !== k);
   if (skipped >= 0) {

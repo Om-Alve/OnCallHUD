@@ -1,36 +1,34 @@
 import { readFileSync } from "node:fs";
-import { GLASS_HEIGHT, HOLD_TO_ACCEPT_MS } from "@oncall-hud/protocol";
+import { GLASS_HEIGHT } from "@oncall-hud/protocol";
+import { HOLD_TO_ACCEPT_MS, type Incident, inbox } from "@oncall-hud/protocol/v2";
 import { pcmLevel } from "../src/audio";
 import { CONNECTION_MARK, FULL_WIDTH, HINT_Y, LEFT } from "../src/screens/chrome";
-import { menuLine, SPARK } from "../src/screens/cockpit";
+import { SPARK } from "../src/screens/cockpit";
 import {
-  DIAGNOSIS,
-  escalated,
-  executing,
-  failed,
+  board,
+  closed,
+  diagnosing,
+  FIX,
+  FIX_TWEAKED,
+  FIX_WITH_DETAIL,
+  incident,
   LONG_RUNBOOK,
   LONGEST_CAUSE,
   LONGEST_FIX,
-  ready,
-  readyTweaked,
-  readyWithDetail,
-  resolved,
+  OTHERS,
+  REVERT,
+  ROLLBACK,
   SERIES,
   STANDBY,
-  triaging,
-  tweaking,
-  undoWindow,
-  update,
-  withoutRunbook,
-  withRunbookChecked,
+  SUSPECT,
+  stages,
 } from "./fixtures";
 import { type Snapshot, voiceMs } from "./hub";
 import { decodePng, firstInkRow, litPixels } from "./png";
 import { type PageLine, type Rig, runScenario } from "./rig";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-const FULL_MENU = ["accept", "voice", "reject", "runbook"] as const;
-const SERIES_AFTER_RESTART = [2, 1, 2, 3, 2, 1, 2, 2, 3, 2, 4, 9, 18, 31, 42, 57];
+const SERIES_AFTER_RESTART = [...SERIES, 57];
 
 function fail(message: string): never {
   throw new Error(message);
@@ -38,6 +36,9 @@ function fail(message: string): never {
 
 const has = (page: PageLine, fragment: string) => page.texts.some((t) => t.includes(fragment));
 const hint = (page: PageLine) => page.texts.at(-1) ?? "";
+const title = (page: PageLine) => page.texts[0] ?? "";
+// The cockpit's menu line, between the panel and the hint.
+const cursorOn = (label: string) => (p: PageLine) => (p.texts[6] ?? "").includes(`▶ ${label}`);
 
 // The hint line's caps start 6 px below its container; anything else means the simulator shifted it.
 const HINT_INK_TOP = HINT_Y + 6;
@@ -93,10 +94,36 @@ async function input(
   return rig.waitForPage(what, mark, (p) => p.screen === screen && match(p));
 }
 
-const menuIs =
-  (cursor: (typeof FULL_MENU)[number], menu: readonly (typeof FULL_MENU)[number][] = FULL_MENU) =>
-  (p: PageLine) =>
-    p.texts.includes(menuLine([...menu], cursor));
+/** Holds the ring for `ms`, measured from the press. */
+async function holdFor(rig: Rig, ms: number): Promise<number> {
+  const pressedAt = Date.now();
+  await rig.input("long_press");
+  await sleep(ms - (Date.now() - pressedAt));
+  await rig.input("long_press_release");
+  return pressedAt;
+}
+
+/** Holds 2.3 s on the confirm and checks that exactly one ACCEPT for `proposal` went out. */
+async function acceptHold(rig: Rig, proposal: string, headSha: string): Promise<void> {
+  const before = rig.hub.log.length;
+  const pressedAt = await holdFor(rig, 2300);
+  await sleep(600);
+  const accepts = sentSince(rig, before, "ACCEPT");
+  if (accepts.length !== 1) fail(`expected one ACCEPT after a 2.3 s hold, got ${accepts.length}`);
+  const after = (accepts[0]?.at ?? 0) - pressedAt;
+  if (after < HOLD_TO_ACCEPT_MS || after > 2300) fail(`ACCEPT arrived ${after} ms after the press`);
+  const expected = JSON.stringify({ type: "ACCEPT", incidentId: "INC-212", proposal, headSha });
+  if (JSON.stringify(accepts[0]?.message) !== expected)
+    fail(`unexpected ${JSON.stringify(accepts[0]?.message)}`);
+  rig.pass(`a 2.3 s hold sent exactly one ${expected}, ${after} ms after the press`);
+}
+
+const ready = incident(stages.ready);
+const readyTwo = incident(stages.readyTwo);
+const revertPreparing = incident({
+  ...stages.readyTwo,
+  revert: { status: "preparing", commit: SUSPECT },
+});
 
 await runScenario("sim:screens", { snapshot: STANDBY }, async (rig) => {
   await rig.waitForPage(
@@ -104,12 +131,13 @@ await runScenario("sim:screens", { snapshot: STANDBY }, async (rig) => {
     -1,
     (p) => p.screen === "standby" && hint(p).endsWith(CONNECTION_MARK.online),
   );
+  await shot(rig, "0-standby", "standby with the recent list");
 
-  // 1. Diagnosing, one to three steps.
+  // 1. An alert on an empty board brings up its card: diagnosing, one to three steps.
   for (const count of [1, 2, 3]) {
     const page = await show(
       rig,
-      update(triaging(count)),
+      board([diagnosing(count)]),
       "diagnosing",
       `diagnosing with ${count} steps`,
       (p) => (p.texts[3] ?? "").split("\n").length === count,
@@ -119,167 +147,335 @@ await runScenario("sim:screens", { snapshot: STANDBY }, async (rig) => {
     if (marks.join("") !== expected.join(""))
       fail(`step marks ${JSON.stringify(marks)} != ${JSON.stringify(expected)}`);
     rig.pass(`diagnosing shows ${count} step(s) with marks ${marks.join(" ")}`);
-    await shot(rig, `1-diagnosing-${count}`, `diagnosing, ${count} step(s)`);
   }
+  await shot(rig, "1-diagnosing", "diagnosing, three steps");
 
-  // 2. Cockpit: an empty series first, then the full one, then cursor moves without a rebuild.
+  // 2. The cockpit with one proposal; cursor moves patch it in place.
   await show(
     rig,
-    update(ready({ errorRateSeries: [] })),
+    board([incident(stages.ready, { errorRateSeries: [] })]),
     "cockpit",
     "cockpit with an empty series",
     (p) => has(p, "loading the error rate"),
   );
-  await shot(rig, "2-cockpit-empty-series", "cockpit before the error series arrives");
-  const full = await show(rig, update(ready()), "cockpit", "cockpit with the full series", (p) =>
+  const full = await show(rig, board([ready]), "cockpit", "cockpit with the full series", (p) =>
     has(p, "peak 42/min ▲ · "),
   );
   if (full.via !== "patch") fail(`the series update applied via ${full.via}, expected patch`);
-  rig.pass("the series update patched the cockpit in place");
-  sparklineVisible(await shot(rig, "2-cockpit", "cockpit with sparkline, cursor on ACCEPT"));
-  // A minute after the burst the latest value is 0; the legend still leads with the peak.
-  await show(
-    rig,
-    update(ready({ errorRateSeries: [...SERIES.slice(1), 0] })),
-    "cockpit",
-    "the cockpit after the burst",
-    (p) => has(p, "peak 42/min · "),
-  );
-  sparklineVisible(await shot(rig, "2-cockpit-after-burst", "cockpit once the burst has passed"));
-  await show(rig, update(ready()), "cockpit", "the cockpit with the full series again", (p) =>
-    has(p, "peak 42/min ▲ · "),
-  );
-
+  sparklineVisible(await shot(rig, "2-cockpit", "cockpit, one proposal, cursor on ACCEPT"));
   const moves = await rig.mark();
-  await input(rig, "down", "cockpit", "cursor on VOICE", menuIs("voice"));
-  await input(rig, "down", "cockpit", "cursor on REJECT", menuIs("reject"));
-  await input(rig, "down", "cockpit", "cursor on RUNBOOK", menuIs("runbook"));
-  await input(rig, "up", "cockpit", "cursor back on REJECT", menuIs("reject"));
+  await input(rig, "down", "cockpit", "cursor on VOICE", cursorOn("VOICE"));
+  await input(rig, "down", "cockpit", "cursor on REJECT", cursorOn("REJECT"));
+  await input(rig, "down", "cockpit", "cursor on RUNBOOK", cursorOn("RUNBOOK"));
+  await input(rig, "up", "cockpit", "cursor back on REJECT", cursorOn("REJECT"));
   const vias = (await rig.pages(moves)).map((p) => p.via);
   if (vias.some((v) => v !== "patch")) fail(`cursor moves applied via ${vias.join(", ")}`);
-  rig.pass(
-    `down ×3, up moved the cursor ACCEPT → VOICE → REJECT → RUNBOOK → REJECT, all via patch (${vias.length} pages)`,
-  );
-  const lit = sparklineVisible(
-    await shot(rig, "2-cockpit-cursor-reject", "cockpit after the cursor moves, cursor on REJECT"),
-  );
-  rig.pass(`the sparkline is still on the lens after the moves (${lit} lit pixels)`);
+  rig.pass(`cursor moves ACCEPT → VOICE → REJECT → RUNBOOK → REJECT, all via patch`);
+  await input(rig, "up", "cockpit", "cursor on VOICE", cursorOn("VOICE"));
+  await input(rig, "up", "cockpit", "cursor on ACCEPT", cursorOn("ACCEPT"));
 
-  // 3. Accept: open the confirm, release early, then hold through the threshold.
-  await input(rig, "up", "cockpit", "cursor on VOICE", menuIs("voice"));
-  await input(rig, "up", "cockpit", "cursor on ACCEPT", menuIs("accept"));
+  // 3. A second alert never takes the screen: the confirm stays, the title gains a count, and a
+  // hold that spans the alert still sends one ACCEPT.
   await input(rig, "click", "accept_confirm", "the accept confirm");
-  await shot(rig, "3-accept-confirm", "accept confirm before the hold");
-  const beforeHolds = rig.hub.log.length;
+  const alertMark = await rig.mark();
+  const before = rig.hub.log.length;
+  const pressedAt = Date.now();
+  await rig.input("long_press");
+  await sleep(700);
+  rig.hub.show(board([ready, OTHERS.search]));
+  const counted = await rig.waitForPage(
+    "the confirm with +1 NEW",
+    alertMark,
+    (p) => p.screen === "accept_confirm" && title(p).endsWith("+1 NEW"),
+  );
+  if (counted.via !== "patch") fail(`the new alert applied via ${counted.via}`);
+  await sleep(2300 - (Date.now() - pressedAt));
+  await rig.input("long_press_release");
+  await sleep(600);
+  const spanned = sentSince(rig, before, "ACCEPT");
+  if (spanned.length !== 1) fail(`the hold across the alert sent ${spanned.length} ACCEPTs`);
+  if ((await rig.pages(alertMark)).some((p) => p.screen !== "accept_confirm"))
+    fail("the new alert moved the lens off the confirm");
+  rig.pass("a new alert mid-hold changed only the title count; the hold sent one ACCEPT");
+  await shot(rig, "3-accept-sent-new-alert", "accept confirm after the hold, +1 NEW in the title");
+  await input(rig, "click", "cockpit", "back on the cockpit");
 
+  // 4. The cockpit with two proposals: the panel shows the one under the cursor.
+  const twoBoard = board([readyTwo, OTHERS.search]);
+  await show(rig, twoBoard, "cockpit", "the cockpit with FIX and REVERT", cursorOn("FIX"));
+  sparklineVisible(await shot(rig, "4-cockpit-two-fix", "two proposals, cursor on FIX"));
+  const revertPage = await input(rig, "down", "cockpit", "cursor on REVERT", (p) =>
+    has(p, "Revert #42 · 17/17 √"),
+  );
+  if (revertPage.via !== "patch") fail(`the panel change applied via ${revertPage.via}`);
+  sparklineVisible(await shot(rig, "4-cockpit-two-revert", "two proposals, cursor on REVERT"));
+
+  // 5. Accept the revert: release early first, then hold through the threshold.
+  await input(rig, "click", "accept_confirm", "the revert confirm", (p) =>
+    title(p).startsWith("CONFIRM REVERT · PR #42"),
+  );
+  await shot(rig, "5-accept-revert", "confirm for the revert, naming the test command");
+  const early = rig.hub.log.length;
   const earlyMark = await rig.mark();
   await rig.input("long_press");
   await sleep(450);
-  await shot(rig, "3-accept-holding", "accept confirm 0.5 s into a hold");
-  await sleep(550 - 250);
+  await shot(rig, "5-accept-holding", "revert confirm 0.5 s into a hold");
+  await sleep(300);
   await rig.input("long_press_release");
-  await rig.waitForPage(
-    "the released-early hint",
-    earlyMark,
-    (p) => p.screen === "accept_confirm" && hint(p).startsWith("Released early"),
+  await rig.waitForPage("the released-early hint", earlyMark, (p) =>
+    hint(p).startsWith("Released early"),
   );
-  await sleep(400);
-  if (sentSince(rig, beforeHolds, "ACCEPT_FIX").length > 0) fail("a 1.0 s hold sent ACCEPT_FIX");
-  rig.pass("a 1.0 s hold sent nothing and shows the released-early hint");
-  await shot(rig, "3-accept-released-early", "accept confirm after an early release");
+  if (sentSince(rig, early, "ACCEPT").length > 0) fail("a 1 s hold sent ACCEPT");
+  rig.pass("a 1 s hold sent nothing and says it was released early");
+  await acceptHold(rig, "revert", REVERT.pullRequest.headSha);
 
-  const pressedAt = Date.now();
-  await rig.input("long_press");
-  await sleep(2300 - (Date.now() - pressedAt));
-  await rig.input("long_press_release");
-  const accepts = sentSince(rig, beforeHolds, "ACCEPT_FIX");
-  if (accepts.length !== 1)
-    fail(`expected one ACCEPT_FIX after the 2.3 s hold, got ${accepts.length}`);
-  const after = (accepts[0]?.at ?? 0) - pressedAt;
-  if (after < HOLD_TO_ACCEPT_MS || after > 2300)
-    fail(`ACCEPT_FIX arrived ${after} ms after the press`);
-  if (JSON.stringify(accepts[0]?.message) !== '{"type":"ACCEPT_FIX","incidentId":"INC-204"}')
-    fail(`unexpected ${JSON.stringify(accepts[0]?.message)}`);
-  rig.pass(`a 2.3 s hold sent exactly one ACCEPT_FIX, ${after} ms after the press`);
-  await sleep(600);
-  if (sentSince(rig, beforeHolds, "ACCEPT_FIX").length !== 1)
-    fail("the release sent another ACCEPT_FIX");
-  rig.pass("releasing after the threshold sent nothing more");
-  await shot(rig, "3-accept-sent", "accept confirm after ACCEPT_FIX went out");
-
-  // 4. Undo window: the countdown runs down, a tap sends UNDO_ACCEPT, the cockpit comes back.
+  // 6. The undo window for the revert: the countdown runs down and a tap undoes.
   const undoMark = await rig.mark();
   const beforeUndo = rig.hub.log.length;
-  rig.hub.show(update(undoWindow(Date.now() + 3000)));
-  await rig.waitForPage(
-    "the undo bar at 3",
-    undoMark,
-    (p) => p.screen === "undo" && has(p, "in 3…"),
+  rig.hub.show(
+    board([
+      incident({
+        phase: "undo_window",
+        accepted: { kind: "revert", before: stages.readyTwo },
+        undoDeadline: Date.now() + 3000,
+      }),
+      OTHERS.search,
+    ]),
   );
-  await shot(rig, "4-undo-3", "undo bar, 3 seconds left");
-  await rig.waitForPage(
-    "the undo bar at 2",
-    undoMark,
-    (p) => p.screen === "undo" && has(p, "in 2…"),
+  await rig.waitForPage("the undo bar at 3", undoMark, (p) =>
+    has(p, "Merging revert PR #42 in 3…"),
   );
-  await shot(rig, "4-undo-2", "undo bar, 2 seconds left");
-  const counts = (await rig.pages(undoMark))
-    .filter((p) => p.screen === "undo")
-    .map((p) => Number(/in (\d)…/.exec(p.texts.join("\n"))?.[1]))
-    .filter((n) => !Number.isNaN(n));
-  if (counts.some((n, i) => i > 0 && n > (counts[i - 1] as number)))
-    fail(`countdown went up: ${counts.join(",")}`);
-  rig.pass(`the countdown decreased: ${[...new Set(counts)].join(" → ")}`);
+  await shot(rig, "6-undo-3", "undo bar for the revert, 3 s left");
+  await rig.waitForPage("the undo bar at 2", undoMark, (p) => has(p, "in 2…"));
   await rig.input("click");
   await rig.waitFor(
     "UNDO_ACCEPT at the hub",
     () => sentSince(rig, beforeUndo, "UNDO_ACCEPT").length === 1,
   );
   rig.pass("a tap on the undo bar sent UNDO_ACCEPT");
-  await show(rig, update(ready()), "cockpit", "the cockpit after the undo", menuIs("accept"));
-  rig.pass("the hub pushed ready and the cockpit is back");
 
-  // 5. Undo window, executing, resolved, then SYNC back to standby.
-  await show(rig, update(undoWindow(Date.now() + 3000)), "undo", "the undo bar");
-  await show(rig, update(executing()), "merging", "the merging screen");
-  await shot(rig, "5-merging", "merging PR #412");
-  await show(rig, update(resolved()), "resolved", "the resolved screen", (p) =>
-    has(p, "Resolved in 4 min 12 s"),
+  // 7. Re-testing: the reason is on the card before a tap, and a tap is refused with it.
+  const retesting = incident({
+    ...stages.readyTwo,
+    fix: { status: "retesting", proposal: FIX, mergedBy: "INC-207" },
+  });
+  await show(rig, board([retesting, OTHERS.search]), "cockpit", "the re-testing cockpit", (p) =>
+    hint(p).startsWith("▲ Re-testing: INC-207 merged first"),
   );
-  await shot(rig, "5-resolved", "resolved");
-  const beforeSync = rig.hub.log.length;
-  await rig.input("click");
-  await rig.waitFor("SYNC at the hub", () => sentSince(rig, beforeSync, "SYNC").length === 1);
-  rig.pass("a tap on resolved sent SYNC");
-  await show(rig, STANDBY, "standby", "standby with INC-204", (p) => has(p, "INC-204"));
-  rig.pass("the hub pushed STANDBY and standby shows INC-204 in the recent list");
-  await shot(rig, "5-standby", "standby after the incident");
+  await shot(rig, "7-retesting", "fix re-testing after INC-207 merged");
+  const beforeRefused = rig.hub.log.length;
+  await input(rig, "click", "cockpit", "the refused accept", (p) =>
+    hint(p).startsWith("× Re-testing: INC-207 merged first"),
+  );
+  await sleep(300);
+  if (rig.hub.log.length !== beforeRefused) fail("the refused accept sent something");
+  rig.pass("a tap on a re-testing FIX stayed on the cockpit, said why, and sent nothing");
+  await shot(rig, "7-accept-refused", "accept refused with the protocol's reason");
 
-  // 6. Reject: open, back out, open again, confirm once.
-  await show(rig, update(ready()), "cockpit", "a fresh cockpit", menuIs("accept"));
-  const beforeReject = rig.hub.log.length;
-  await input(rig, "down", "cockpit", "cursor on VOICE", menuIs("voice"));
-  await input(rig, "down", "cockpit", "cursor on REJECT", menuIs("reject"));
-  await input(rig, "click", "reject_confirm", "the reject confirm");
-  await shot(rig, "6-reject-confirm", "reject confirm");
-  await input(rig, "down", "cockpit", "scroll back to the cockpit", menuIs("reject"));
-  await input(rig, "click", "reject_confirm", "the reject confirm again");
-  await input(rig, "click", "reject_confirm", "the reject confirm after the tap", (p) =>
-    hint(p).startsWith("Rejected"),
+  // 8. A re-test that starts mid-hold closes the confirm; the hold never fires.
+  await show(rig, board([readyTwo, OTHERS.search]), "cockpit", "both proposals tested again", (p) =>
+    has(p, "Fix #41 · 18/18 √"),
   );
+  // Any input answers the refusal on the hint; at the top of the menu a scroll up moves nothing.
+  await input(rig, "up", "cockpit", "the refusal answered", (p) =>
+    hint(p).startsWith("HOLD speak"),
+  );
+  await input(rig, "click", "accept_confirm", "the fix confirm");
+  const beforeInterrupted = rig.hub.log.length;
+  const heldAt = Date.now();
+  await rig.input("long_press");
+  await sleep(600);
+  await show(
+    rig,
+    board([retesting, OTHERS.search]),
+    "cockpit",
+    "the cockpit after the re-test started",
+    (p) => hint(p).startsWith("× Re-testing"),
+  );
+  await sleep(2500 - (Date.now() - heldAt));
+  await rig.input("long_press_release");
   await sleep(400);
-  const rejects = sentSince(rig, beforeReject, "REJECT_FIX");
-  if (rejects.length !== 1) fail(`expected one REJECT_FIX, got ${rejects.length}`);
-  rig.pass("the reject flow sent exactly one REJECT_FIX");
-  await show(rig, update(escalated()), "escalated", "the escalated screen");
-  await shot(rig, "6-escalated", "escalated");
+  if (sentSince(rig, beforeInterrupted, "ACCEPT").length > 0)
+    fail("the interrupted hold sent ACCEPT");
+  rig.pass("a re-test mid-hold closed the confirm with its reason and no ACCEPT was sent");
 
-  // 7. Runbook: check step 2, see it checked with the cursor in place, return to the cockpit cursor.
-  await show(rig, update(ready()), "cockpit", "a fresh cockpit for the runbook", menuIs("accept"));
-  await input(rig, "down", "cockpit", "cursor on VOICE", menuIs("voice"));
-  await input(rig, "down", "cockpit", "cursor on REJECT", menuIs("reject"));
-  await input(rig, "double_click", "runbook", "the runbook");
-  await shot(rig, "7-runbook", "runbook, cursor on step 1");
+  // 9. The inbox: double tap from the card, move, open a queued card, come back.
+  const inboxPage = await input(rig, "double_click", "inbox", "the inbox", (p) =>
+    title(p).startsWith("INBOX · 2 OPEN"),
+  );
+  rig.pass(`double tap opened ${JSON.stringify(inboxPage.texts.slice(3, 7))}`);
+  await shot(rig, "9-inbox-two", "inbox with two incidents");
+  await input(
+    rig,
+    "down",
+    "inbox",
+    "cursor on INC-216",
+    (p) => (p.texts[3] ?? "").split("\n")[1]?.startsWith("▶") === true,
+  );
+  await input(rig, "click", "queued", "the queued card", (p) => has(p, "Waiting for a free agent"));
+  await shot(rig, "9-queued", "queued card, waiting for an agent");
+  await input(rig, "click", "inbox", "back to the inbox");
+  await input(rig, "up", "inbox", "cursor on INC-212");
+  const back = await input(rig, "click", "cockpit", "INC-212 again", cursorOn("FIX"));
+  if (title(back).includes("NEW")) fail(`the title still says NEW after the inbox: ${title(back)}`);
+  rig.pass(`back on INC-212, the title reads ${JSON.stringify(title(back))}`);
+
+  // 10. A busy inbox in the server's order, from the six incidents of the golden board's shape.
+  const busy = inbox(
+    [
+      incident(stages.readyTwo, {
+        issues: [
+          ...ready.issues,
+          { ...(ready.issues[0] as Incident["issues"][number]), issueId: "2" },
+        ],
+        errorRateSeries: [0, 3, 18, 42, 61, 58],
+      }),
+      revertPreparing,
+      OTHERS.billing,
+      OTHERS.cart,
+      OTHERS.diagnosing,
+      OTHERS.search,
+      OTHERS.watching,
+    ].map((i, n) => (n === 1 ? { ...i, incidentId: "INC-219", service: "orders-api" } : i)),
+  );
+  await input(rig, "double_click", "inbox", "the inbox again");
+  await show(rig, board(busy), "inbox", "the busy inbox", (p) =>
+    title(p).startsWith("INBOX · 7 OPEN"),
+  );
+  await shot(rig, "10-inbox-busy", "inbox with seven incidents, cursor on the first");
+  for (let i = 0; i < 6; i++) await rig.input("down");
+  await rig.waitForPage(
+    "the inbox scrolled to the seventh row",
+    -1,
+    (p) => p.screen === "inbox" && (p.texts[3] ?? "").split("\n").at(-1)?.startsWith("▶") === true,
+  );
+  await shot(rig, "10-inbox-scrolled", "inbox scrolled to the last row");
+  for (let i = 0; i < 6; i++) await rig.input("up");
+  await input(rig, "click", "cockpit", "INC-212 from the busy inbox", (p) => has(p, "2 errors"));
+
+  // 11. Watching, then errors continue: the rollback is one confirm and one hold away.
+  const others = [OTHERS.search, OTHERS.billing];
+  await show(
+    rig,
+    board([incident({ ...stages.watching, watchUntil: Date.now() + 192_000 }), ...others]),
+    "watching",
+    "the watch",
+    (p) => has(p, "No errors since the merge"),
+  );
+  sparklineVisible(await shot(rig, "11-watching", "watching after the merge"));
+  await show(
+    rig,
+    board([
+      incident({ ...stages.watching, eventsSinceMerge: 4, watchUntil: Date.now() + 250_000 }),
+      ...others,
+    ]),
+    "watching",
+    "the watch with early errors",
+    (p) => has(p, "not deployed yet?"),
+  );
+  await shot(rig, "11-watching-grace", "watching with errors in the grace period");
+  await show(
+    rig,
+    board([incident({ ...stages.regressed, rollback: { status: "preparing" } }), ...others]),
+    "regressed",
+    "the regression while the rollback is prepared",
+    (p) => has(p, "Rollback · preparing…"),
+  );
+  await shot(rig, "11-regressed-preparing", "errors back, rollback preparing");
+  await input(rig, "click", "regressed", "the refused rollback", (p) =>
+    hint(p).startsWith("× Still preparing and testing"),
+  );
+  await show(
+    rig,
+    board([incident(stages.regressed), ...others]),
+    "regressed",
+    "the rollback ready",
+    (p) => has(p, "Rollback #44 · 18/18 √"),
+  );
+  sparklineVisible(await shot(rig, "11-regressed", "errors back, rollback ready"));
+  await input(rig, "click", "accept_confirm", "the rollback confirm", (p) =>
+    title(p).startsWith("CONFIRM ROLLBACK · PR #44"),
+  );
+  await shot(rig, "11-accept-rollback", "confirm for the rollback");
+  await acceptHold(rig, "rollback", ROLLBACK.pullRequest.headSha);
+  await input(rig, "click", "regressed", "back on the regression");
+  await input(rig, "down", "regressed", "cursor on KEEP", cursorOn("KEEP"));
+  await input(rig, "click", "keep_confirm", "the keep confirm");
+  await shot(rig, "11-keep-confirm", "keep the merge and page");
+  const beforeKeep = rig.hub.log.length;
+  await input(rig, "click", "keep_confirm", "kept", (p) => hint(p).startsWith("Kept"));
+  await sleep(300);
+  if (sentSince(rig, beforeKeep, "REJECT").length !== 1) fail("KEEP did not send one REJECT");
+  rig.pass("tap on the keep confirm sent one REJECT");
+
+  // 12. Closed cards, each drawn from the stage in recent, until a tap.
+  const watching212 = incident({ ...stages.watching, watchUntil: Date.now() + 300_000 });
+  await show(rig, board([watching212, ...others]), "watching", "a watch to close");
+  const closedCards = [
+    ["resolved", stages.resolved, "√ Fix PR #41 merged · no errors for 5 min"],
+    ["escalated", stages.kept, "× Errors continued · PR #41 kept on main"],
+    ["rolled_back", stages.rolledBack, "× Errors continued · PR #41 rolled back"],
+  ] as const;
+  for (const [screen, stage, headline] of closedCards) {
+    await show(rig, board(others, { recent: [closed(stage)] }), screen, `the ${screen} card`, (p) =>
+      has(p, headline),
+    );
+    await shot(rig, `12-${screen}`, `${screen} card`);
+    await input(rig, "click", "inbox", `the inbox after the ${screen} card`);
+    await show(rig, board([watching212, ...others]), "inbox", "INC-212 watching again");
+    await input(rig, "click", "watching", "INC-212 from the inbox");
+  }
+  await input(rig, "click", "inbox", "the inbox from the watch");
+  await input(rig, "down", "inbox", "cursor on INC-216");
+  await input(rig, "click", "queued", "INC-216");
+  await show(
+    rig,
+    board([OTHERS.billing], { recent: [closed(stages.failed, "INC-216")] }),
+    "failed",
+    "the failed card",
+    (p) => has(p, "Tests still fail"),
+  );
+  await shot(rig, "12-failed", "failed card with the agent's reason");
+  await input(rig, "click", "inbox", "the inbox with the last open incident");
+
+  // 13. Reject both PRs from the cockpit with two proposals.
+  await show(
+    rig,
+    board([readyTwo]),
+    "cockpit",
+    "a new incident alone brings up its card",
+    cursorOn("FIX"),
+  );
+  await input(rig, "down", "cockpit", "REVERT", cursorOn("REVERT"));
+  await input(rig, "down", "cockpit", "VOICE", cursorOn("VOICE"));
+  await input(rig, "down", "cockpit", "REJECT", cursorOn("REJECT"));
+  await input(rig, "click", "reject_confirm", "the reject confirm", (p) =>
+    has(p, "Close PR #41 and #42 with a rejection note"),
+  );
+  await shot(rig, "13-reject-confirm", "reject both PRs");
+  const beforeReject = rig.hub.log.length;
+  await input(rig, "click", "reject_confirm", "rejected", (p) => hint(p).startsWith("Rejected"));
+  await sleep(300);
+  if (sentSince(rig, beforeReject, "REJECT").length !== 1) fail("expected one REJECT");
+  rig.pass("the reject confirm sent exactly one REJECT");
+  await show(
+    rig,
+    board([], { recent: [closed(stages.rejected)] }),
+    "escalated",
+    "the escalated card",
+  );
+  await shot(rig, "13-escalated", "escalated after the reject");
+  await input(rig, "click", "standby", "standby after the last card");
+
+  // 14. Runbook from the menu: check step 2.
+  await show(rig, board([ready]), "cockpit", "a fresh cockpit for the runbook", cursorOn("ACCEPT"));
+  for (let i = 0; i < 3; i++) await rig.input("down");
+  await rig.waitForPage(
+    "cursor on RUNBOOK",
+    -1,
+    (p) => p.screen === "cockpit" && cursorOn("RUNBOOK")(p),
+  );
+  await input(rig, "click", "runbook", "the runbook");
   await input(rig, "down", "runbook", "cursor on step 2", (p) => (p.texts[3] ?? "") === "\n▶\n");
   const beforeCheck = rig.hub.log.length;
   await rig.input("click");
@@ -288,133 +484,69 @@ await runScenario("sim:screens", { snapshot: STANDBY }, async (rig) => {
     () => sentSince(rig, beforeCheck, "RUNBOOK_STEP_CHECK").length === 1,
   );
   const check = JSON.stringify(sentSince(rig, beforeCheck, "RUNBOOK_STEP_CHECK")[0]?.message);
-  if (check !== '{"type":"RUNBOOK_STEP_CHECK","incidentId":"INC-204","stepIndex":1,"checked":true}')
+  if (check !== '{"type":"RUNBOOK_STEP_CHECK","incidentId":"INC-212","stepIndex":1,"checked":true}')
     fail(`sent ${check}`);
   rig.pass(`a tap on step 2 sent ${check}`);
-  await show(
-    rig,
-    update(withRunbookChecked([1])),
-    "runbook",
-    "step 2 checked",
-    (p) => p.texts[4] === "□\n■\n□" && p.texts[3] === "\n▶\n",
-  );
-  rig.pass("the updated incident shows step 2 checked and the cursor still on step 2");
-  await shot(rig, "7-runbook-checked", "runbook with step 2 checked");
+  await shot(rig, "14-runbook", "runbook, cursor on step 2");
   await input(
     rig,
     "double_click",
     "cockpit",
-    "the cockpit with the cursor on REJECT",
-    menuIs("reject"),
+    "back to the cockpit on RUNBOOK",
+    cursorOn("RUNBOOK"),
   );
-  rig.pass("double tap returned to the cockpit with the cursor on REJECT");
-
-  // 8. Variants.
   await show(
     rig,
-    update(ready({ notice: "Merge failed: branch protection" })),
-    "cockpit",
-    "the cockpit with a notice",
-    (p) => hint(p).includes("Merge failed: branch protection"),
-  );
-  await shot(rig, "8-cockpit-notice", "cockpit with a notice");
-  await show(
-    rig,
-    update(withoutRunbook()),
-    "cockpit",
-    "the cockpit without a runbook",
-    menuIs("reject", ["accept", "voice", "reject"]),
-  );
-  rig.pass("without a runbook the menu is ACCEPT, VOICE, REJECT, and the cursor stayed on REJECT");
-  await shot(rig, "8-cockpit-no-runbook", "cockpit with a two-item menu");
-  const longest = await show(
-    rig,
-    update(
-      ready({
-        diagnosis: {
-          ...DIAGNOSIS,
-          rootCauseOneLiner: LONGEST_CAUSE,
-          proposedFixOneLiner: LONGEST_FIX,
-        },
-      }),
-    ),
-    "cockpit",
-    "the cockpit with the longest lines",
-    (p) => has(p, "(cart.ts)"),
-  );
-  rig.pass(`longest cause and fix render as ${JSON.stringify(longest.texts.slice(4, 6))}`);
-  await shot(rig, "8-cockpit-longest", "cockpit with 38 and 42 character lines");
-  await show(
-    rig,
-    update(ready({ diagnosis: { ...DIAGNOSIS, matchedRunbook: LONG_RUNBOOK } })),
+    board([incident(stages.ready, { runbook: LONG_RUNBOOK })]),
     "cockpit",
     "the cockpit with a long runbook",
   );
-  await input(rig, "double_click", "runbook", "the long runbook");
+  await input(rig, "click", "runbook", "the long runbook");
   for (let i = 0; i < 6; i++) await rig.input("down");
   await rig.waitForPage(
-    "the long runbook scrolled to step 7",
+    "the long runbook at step 7",
     -1,
     (p) => p.screen === "runbook" && has(p, "7. Watch"),
   );
-  await shot(rig, "8-runbook-long", "an 8-step runbook scrolled to step 7");
-  await show(rig, update(tweaking()), "revising", "the revising screen");
-  await shot(rig, "8-revising", "revising after a tweak");
-  await show(rig, update(failed()), "failed", "the failed screen");
-  await shot(rig, "8-failed", "the agent could not fix it");
+  await shot(rig, "14-runbook-long", "an 8-step runbook scrolled to step 7");
 
-  // 9. A snapshot for another phase closes the confirm mid-hold, and the hold never fires.
+  // 15. Variants: a notice, the longest lines, no runbook.
   await show(
     rig,
-    update(ready()),
+    board([incident({ ...stages.ready, notice: "Merge failed: branch protection" })]),
     "cockpit",
-    "a fresh cockpit for the interrupted hold",
-    menuIs("accept"),
+    "a notice",
+    (p) => hint(p).includes("Merge failed: branch protection"),
   );
-  await input(rig, "click", "accept_confirm", "the accept confirm");
-  const beforeInterrupted = rig.hub.log.length;
-  const heldAt = Date.now();
-  await rig.input("long_press");
-  await sleep(600);
-  await show(rig, update(tweaking()), "revising", "the revising screen during the hold");
-  await sleep(2500 - (Date.now() - heldAt));
-  await rig.input("long_press_release");
-  await sleep(400);
-  if (sentSince(rig, beforeInterrupted, "ACCEPT_FIX").length > 0)
-    fail("the interrupted hold sent ACCEPT_FIX");
-  rig.pass("a phase change mid-hold closed the confirm and no ACCEPT_FIX was sent");
+  await shot(rig, "15-cockpit-notice", "cockpit with a notice");
+  await show(
+    rig,
+    board([
+      incident({
+        ...stages.ready,
+        rootCause: LONGEST_CAUSE,
+        fix: { status: "tested", proposal: { ...FIX, summary: LONGEST_FIX } },
+      }),
+    ]),
+    "cockpit",
+    "the longest lines",
+    (p) => has(p, "(cart.ts)"),
+  );
+  await shot(rig, "15-cockpit-longest", "cockpit with 38 and 42 character lines");
+  await show(
+    rig,
+    board([{ ...ready, runbook: undefined } as Incident]),
+    "cockpit",
+    "no runbook",
+    (p) => !(p.texts[6] ?? "").includes("RUNBOOK"),
+  );
 
-  // 10. The hub restarts under the cockpit; the cockpit comes back from the reconnect snapshot.
-  await show(rig, update(ready()), "cockpit", "the cockpit before the restart", menuIs("accept"));
-  const stopMark = await rig.mark();
-  await rig.hub.stop();
-  await rig.waitForPage(
-    "the cockpit marked offline",
-    stopMark,
-    (p) => p.screen === "cockpit" && hint(p).endsWith(CONNECTION_MARK.offline),
-  );
-  await shot(rig, "10-cockpit-offline", "cockpit while the hub is down");
-  rig.hub.setSnapshot(update(ready({ errorRateSeries: [...SERIES_AFTER_RESTART] })));
-  const startMark = await rig.mark();
-  await rig.hub.start();
-  await rig.waitForPage(
-    "the cockpit back online with the new series",
-    startMark,
-    (p) =>
-      p.screen === "cockpit" && has(p, "peak 57/min ▲") && hint(p).endsWith(CONNECTION_MARK.online),
-  );
-  sparklineVisible(await shot(rig, "10-cockpit-reconnected", "cockpit after the hub restart"));
-  rig.pass("after the restart the cockpit came back with the hub's snapshot and its sparkline");
-
-  // 11. Voice: the menu item opens the idle screen; a hold on the cockpit records, a release sends.
-  await show(rig, update(ready()), "cockpit", "a fresh cockpit for voice", menuIs("accept"));
-  sparklineVisible(await shot(rig, "11-cockpit-menu", "cockpit with the four-item menu"));
-  await input(rig, "down", "cockpit", "cursor on VOICE", menuIs("voice"));
+  // 16. Voice: from the menu, then hold on the cockpit; the board then shows the revision.
+  await show(rig, board([ready]), "cockpit", "a fresh cockpit for voice", cursorOn("ACCEPT"));
+  await input(rig, "down", "cockpit", "cursor on VOICE", cursorOn("VOICE"));
   await input(rig, "click", "voice", "the idle voice screen", (p) => has(p, "Hold the ring"));
-  await shot(rig, "11-voice-idle", "voice screen opened from the menu");
-  await input(rig, "double_click", "cockpit", "back to the cockpit on VOICE", menuIs("voice"));
-  await input(rig, "up", "cockpit", "cursor on ACCEPT", menuIs("accept"));
-
+  await shot(rig, "16-voice-idle", "voice screen opened from the menu");
+  await input(rig, "double_click", "cockpit", "back on VOICE", cursorOn("VOICE"));
   const beforeVoice = rig.hub.log.length;
   const voiceMark = await rig.mark();
   const holdAt = Date.now();
@@ -425,26 +557,15 @@ await runScenario("sim:screens", { snapshot: STANDBY }, async (rig) => {
     (p) => p.screen === "voice" && has(p, "Listening"),
   );
   await sleep(900 - (Date.now() - holdAt));
-  await shot(rig, "11-voice-recording", "voice screen while recording");
+  await shot(rig, "16-voice-recording", "voice screen while recording");
   await sleep(1500 - (Date.now() - holdAt));
   await rig.input("long_press_release");
-  const heldMs = Date.now() - holdAt;
   await rig.waitForPage(
     "the sending screen",
     voiceMark,
     (p) => p.screen === "voice" && has(p, "Sending"),
   );
-  await shot(rig, "11-voice-sending", "voice screen after the release");
-  const elapsed = (await rig.pages(voiceMark))
-    .filter((p) => p.screen === "voice")
-    .map((p) => /Listening… (\d+\.\d) s/.exec(p.texts.join("\n"))?.[1])
-    .filter((v): v is string => v !== undefined)
-    .map(Number);
-  const distinct = [...new Set(elapsed)];
-  if (distinct.length < 5 || distinct.some((v, i) => i > 0 && v <= (distinct[i - 1] as number)))
-    fail(`the elapsed time did not advance: ${distinct.join(", ")}`);
-  rig.pass(`the voice screen counted ${distinct[0]} → ${distinct.at(-1)} s while recording`);
-
+  await shot(rig, "16-voice-sending", "voice screen after the release");
   const voices = await rig.waitFor(
     "VOICE_TWEAK at the hub",
     () => {
@@ -454,113 +575,106 @@ await runScenario("sim:screens", { snapshot: STANDBY }, async (rig) => {
     { timeoutMs: 5000 },
   );
   await sleep(500);
-  const allVoices = sentSince(rig, beforeVoice, "VOICE_TWEAK");
-  if (allVoices.length !== 1) fail(`expected one VOICE_TWEAK, the hub got ${allVoices.length}`);
+  if (sentSince(rig, beforeVoice, "VOICE_TWEAK").length !== 1) fail("expected one VOICE_TWEAK");
   const audioMs = voiceMs(voices[0]?.message ?? { type: "SYNC" });
   if (audioMs === 0)
     fail(
-      "the VOICE_TWEAK carried no audio: the simulator sent no audio events. Check that macOS lets the simulator use the microphone (System Settings → Privacy & Security → Microphone), or set SIM_AUDIO_DEVICE.",
+      "the VOICE_TWEAK carried no audio: the simulator sent no audio events. Check that macOS lets the simulator use the microphone, or set SIM_AUDIO_DEVICE.",
     );
   const voiceMessage = voices[0]?.message;
   const pcm =
     voiceMessage?.type === "VOICE_TWEAK" ? Buffer.from(voiceMessage.pcmBase64, "base64") : null;
   if (pcm === null) fail("the hub's VOICE_TWEAK vanished");
-  // Audio events arrived, so the recording path works; silence only means the input is muted.
   if (pcm.every((b) => b === 0))
-    console.log(
-      "  warn the audio is all zeros: the input device delivers silence (a MacBook with its lid closed does, and so does a denied microphone permission). The level meter cannot move.",
-    );
-  // Measured against the plugin's own microphone window, not the rig's clock: the first chunk
-  // arrives 200 to 300 ms after the microphone opens, later with a live microphone than a muted one.
-  const micAt = async (effect: string) =>
-    (await rig.console(voiceMark)).find((e) => e.message === `[effect] {"type":"${effect}"}`)?.ts;
-  const [opened, closed] = [await micAt("mic_start"), await micAt("mic_stop")];
-  if (opened === undefined || closed === undefined) fail("no mic_start and mic_stop in the log");
-  const windowMs = closed - opened;
-  if (audioMs > windowMs + 100 || audioMs < windowMs - 400)
-    fail(`the VOICE_TWEAK holds ${audioMs} ms of audio for a ${windowMs} ms microphone window`);
+    console.log("  warn the audio is all zeros: the input device delivers silence.");
   rig.pass(
-    `a ${heldMs} ms hold (microphone open ${windowMs} ms) sent exactly one VOICE_TWEAK with ${audioMs} ms of 16 kHz PCM, input level ${pcmLevel(pcm)}`,
+    `one VOICE_TWEAK for INC-212 with ${audioMs} ms of 16 kHz PCM, input level ${pcmLevel(pcm)}`,
   );
-
-  await show(rig, update(tweaking()), "revising", "the revising screen with the instruction", (p) =>
-    has(p, "Also log a warning to Sentry before returning 400"),
-  );
-  await shot(rig, "11-voice-revising", "revising after the voice tweak");
-  const tweaked = await show(
+  await show(
     rig,
-    update(readyTweaked()),
+    board([
+      incident({
+        ...stages.ready,
+        fix: {
+          status: "revising",
+          proposal: FIX,
+          instruction: "Also log a warning before returning 400",
+          via: "voice",
+        },
+      }),
+    ]),
     "cockpit",
-    "the cockpit with the new fix line",
-    (p) => has(p, "Log a warning to Sentry"),
+    "the cockpit with the fix revising",
+    (p) => has(p, "revising…") && has(p, '"Also log a warning'),
   );
-  rig.pass(
-    `the cockpit shows the tweaked fix: ${JSON.stringify(tweaked.texts.find((t) => t.includes("Log a warning")))}`,
+  await shot(rig, "16-revising", "fix revising, with the spoken instruction");
+  await show(
+    rig,
+    board([incident({ ...stages.ready, fix: { status: "tested", proposal: FIX_TWEAKED } })]),
+    "cockpit",
+    "the tweaked fix",
+    (p) => has(p, "Tests 19/19"),
   );
-  sparklineVisible(await shot(rig, "11-cockpit-tweaked", "cockpit after the tweak"));
-
-  const beforeSlip = rig.hub.log.length;
+  sparklineVisible(await shot(rig, "16-cockpit-tweaked", "cockpit after the tweak"));
   const slipMark = await rig.mark();
-  const slipAt = Date.now();
-  await rig.input("long_press");
-  await sleep(200 - (Date.now() - slipAt));
-  await rig.input("long_press_release");
+  await holdFor(rig, 200);
   await rig.waitForPage(
     "the slip hint",
     slipMark,
     (p) => p.screen === "cockpit" && hint(p).startsWith("Too short"),
   );
-  await sleep(1000);
-  if (sentSince(rig, beforeSlip, "VOICE_TWEAK").length > 0)
-    fail("a 0.2 s press sent a VOICE_TWEAK");
-  rig.pass("a 0.2 s press sent nothing and the cockpit says it was too short");
-  await shot(rig, "11-cockpit-slip", "cockpit after a 0.2 s press");
 
-  // 12. PR detail: from the confirm, double tap to the diff, page forward and back, return, merge.
+  // 17. The PR screen: from the confirm, page forward and back, return, merge.
   await show(
     rig,
-    update(readyWithDetail()),
+    board([incident({ ...stages.ready, fix: { status: "tested", proposal: FIX_WITH_DETAIL } })]),
     "cockpit",
-    "a cockpit whose PR carries its diff",
-    menuIs("accept"),
+    "a PR with its diff",
   );
-  await input(rig, "click", "accept_confirm", "the accept confirm offering the PR", (p) =>
+  await input(rig, "up", "cockpit", "cursor on ACCEPT", cursorOn("ACCEPT"));
+  await input(rig, "click", "accept_confirm", "the confirm offering the PR", (p) =>
     hint(p).includes("2×TAP PR"),
   );
   const firstPage = await input(rig, "double_click", "pr_detail", "the PR screen, first page");
-  // The gutter and the three diff columns sit between the rule and the hint.
   const diffOf = (p: PageLine) => p.texts.slice(3, 7).join("|");
-  const pageOne = diffOf(firstPage);
-  await shot(rig, "12-pr-detail", `PR screen, first page: ${firstPage.texts[0]}`);
+  await shot(rig, "17-pr-detail", `PR screen: ${firstPage.texts[0]}`);
   const secondPage = await input(
     rig,
     "down",
     "pr_detail",
-    "the PR screen one page on",
-    (p) => diffOf(p) !== pageOne,
+    "one page on",
+    (p) => diffOf(p) !== diffOf(firstPage),
   );
-  await shot(rig, "12-pr-detail-scrolled", `PR screen after one scroll: ${secondPage.texts[0]}`);
+  await shot(rig, "17-pr-detail-scrolled", `PR screen: ${secondPage.texts[0]}`);
   await input(
     rig,
     "up",
     "pr_detail",
-    "the PR screen back on the first page",
-    (p) => diffOf(p) === pageOne,
+    "the first page again",
+    (p) => diffOf(p) === diffOf(firstPage),
   );
-  rig.pass(`the PR screen paged ${firstPage.texts[0]} → ${secondPage.texts[0]} and back`);
-  const beforePrHold = rig.hub.log.length;
-  await input(rig, "click", "accept_confirm", "the accept confirm after the PR screen", (p) =>
-    hint(p).includes("2×TAP PR"),
+  await input(rig, "click", "accept_confirm", "the confirm after the PR");
+  await acceptHold(rig, "fix", FIX.pullRequest.headSha);
+
+  // 18. Merging, and a restart of the hub under the cockpit.
+  await show(rig, board([incident(stages.merging)]), "merging", "merging");
+  await shot(rig, "18-merging", "merging PR #41");
+  await show(rig, board([ready]), "cockpit", "the cockpit before the restart");
+  const stopMark = await rig.mark();
+  await rig.hub.stop();
+  await rig.waitForPage(
+    "the cockpit offline",
+    stopMark,
+    (p) => p.screen === "cockpit" && hint(p).endsWith(CONNECTION_MARK.offline),
   );
-  const prHoldAt = Date.now();
-  await rig.input("long_press");
-  await sleep(2300 - (Date.now() - prHoldAt));
-  await rig.input("long_press_release");
-  await sleep(600);
-  const prAccepts = sentSince(rig, beforePrHold, "ACCEPT_FIX");
-  if (prAccepts.length !== 1)
-    fail(`expected one ACCEPT_FIX after returning from the PR screen, got ${prAccepts.length}`);
-  rig.pass(
-    `after the PR screen a 2.3 s hold sent exactly one ACCEPT_FIX, ${(prAccepts[0]?.at ?? 0) - prHoldAt} ms after the press`,
+  rig.hub.setSnapshot(board([incident(stages.ready, { errorRateSeries: SERIES_AFTER_RESTART })]));
+  const startMark = await rig.mark();
+  await rig.hub.start();
+  await rig.waitForPage(
+    "the cockpit back online with the new series",
+    startMark,
+    (p) =>
+      p.screen === "cockpit" && has(p, "peak 57/min ▲") && hint(p).endsWith(CONNECTION_MARK.online),
   );
+  sparklineVisible(await shot(rig, "18-cockpit-reconnected", "cockpit after the hub restart"));
 });

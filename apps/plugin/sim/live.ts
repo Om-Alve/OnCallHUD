@@ -6,19 +6,14 @@
 // Usage: pnpm sim:live [--server http://localhost:8787] [--reject] [--skip-voice]
 //                      [--cockpit-deadline <seconds>]   (crash to cockpit, default 60, PLAN.md)
 import { readFileSync } from "node:fs";
-import {
-  bearer,
-  hudSocketProtocols,
-  type Incident,
-  parseServerMessage,
-  type ServerMessage,
-  VOICE_SAMPLE_RATE,
-} from "@oncall-hud/protocol";
+import { bearer, hudSocketProtocols, VOICE_SAMPLE_RATE } from "@oncall-hud/protocol";
+import { type BoardMessage, type Incident, parseServerMessage } from "@oncall-hud/protocol/v2";
 import { WebSocket } from "ws";
 import { ENV_FILE, readEnvValue } from "../../server/scripts/env-file";
 import { SPOKEN_INSTRUCTION, spokenPcm } from "../../server/scripts/spoken-pcm";
 import { CONNECTION_MARK } from "../src/screens/chrome";
 import { SPARK } from "../src/screens/cockpit";
+import { menuFor } from "../src/view";
 import { decodePng, litPixels } from "./png";
 import { type BaseRig, type PageLine, runLiveScenario } from "./rig";
 
@@ -46,7 +41,8 @@ const now = new Date();
 const RUN = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
 
 const TWEAK_MS = 240_000;
-const TO_RESOLVED_MS = 90_000;
+// The merge, then the server's watch of the error rate (5 minutes unless WATCH_MS says otherwise).
+const TO_RESOLVED_MS = 8 * 60_000;
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const has = (page: PageLine, fragment: string) => page.texts.some((t) => t.includes(fragment));
@@ -57,12 +53,19 @@ function fail(message: string): never {
   throw new Error(message);
 }
 
-async function active(): Promise<ServerMessage> {
+async function active(): Promise<BoardMessage> {
   const parsed = parseServerMessage(
     await (await fetch(`${SERVER}/api/incidents/active`, { headers: AUTH })).json(),
   );
-  if (!parsed.ok) fail(`the server's snapshot does not parse: ${parsed.error}`);
+  if (!parsed.ok) fail(`the server's board does not parse: ${parsed.error}`);
+  if (parsed.message.type !== "BOARD") fail(`the server answered ${parsed.message.type}`);
   return parsed.message;
+}
+
+/** The fix on the only open incident, when it is tested. */
+function testedFix(incident: Incident | undefined) {
+  const stage = incident?.stage;
+  return stage?.phase === "ready" && stage.fix?.status === "tested" ? stage.fix.proposal : null;
 }
 
 /** Waits for a page like rig.waitForPage, with a timeout of its own. */
@@ -95,10 +98,9 @@ await runLiveScenario(`sim:live${REJECT ? " --reject" : ""}`, SERVER, HUD_TOKEN,
 
   // 1. Standby with the live server's status.
   const before = await active();
-  if (before.type !== "STANDBY") {
-    fail(
-      `the server has an open incident (${before.type === "INCIDENT_UPDATE" ? `${before.incident.incidentId} ${before.incident.phase}` : before.type}); run pnpm demo:reset and restart the stack`,
-    );
+  if (before.incidents.length > 0) {
+    const open = before.incidents.map((i) => `${i.incidentId} ${i.stage.phase}`).join(", ");
+    fail(`the server has open incidents (${open}); run pnpm demo:reset and restart the stack`);
   }
   const firstService = before.services[0] ?? "";
   await rig.waitForPage(
@@ -162,21 +164,23 @@ await runLiveScenario(`sim:live${REJECT ? " --reject" : ""}`, SERVER, HUD_TOKEN,
   if (lit < 500) fail(`no sparkline on the cockpit (${lit} lit pixels in its box)`);
   if (lit > box / 2) fail(`the sparkline box is mostly lit (${lit} of ${box} pixels)`);
   const opened = await active();
-  if (opened.type !== "INCIDENT_UPDATE" || opened.incident.phase !== "ready") {
+  const incident = opened.incidents[0];
+  const fix = testedFix(incident);
+  if (incident === undefined || fix === null || incident.stage.phase !== "ready") {
     fail(
-      `the server is not ready after the cockpit appeared: ${JSON.stringify(opened).slice(0, 200)}`,
+      `the server has no tested fix after the cockpit appeared: ${JSON.stringify(opened).slice(0, 200)}`,
     );
   }
-  const incident = opened.incident;
-  const prUrl = incident.diagnosis.pullRequest.url;
+  const prUrl = fix.pullRequest.url;
   step(
     `2 cockpit at ${cockpitAt} (deadline ${COCKPIT_DEADLINE_S} s): ${incident.incidentId} · PR #${prNumber} · sparkline ${lit} of ${box} pixels lit · ${prUrl}`,
   );
-  const fixBefore = incident.diagnosis.proposedFixOneLiner;
+  const fixBefore = fix.summary;
 
   if (REJECT) {
     // Cursor to REJECT, open the confirm, confirm.
-    for (const _ of [1, 2]) {
+    const downs = menuFor(incident as Parameters<typeof menuFor>[0]).indexOf("reject");
+    for (let i = 0; i < downs; i++) {
       await rig.input("down");
       await sleep(300);
     }
@@ -187,14 +191,11 @@ await runLiveScenario(`sim:live${REJECT ? " --reject" : ""}`, SERVER, HUD_TOKEN,
     const confirmMark = await rig.mark();
     await rig.input("click");
     const rejects = async () =>
-      (await rig.effects(confirmMark)).filter((e) =>
-        JSON.stringify(e.effect).includes("REJECT_FIX"),
-      );
-    await rig.waitFor("a REJECT_FIX from the plugin", async () => (await rejects()).length > 0);
+      (await rig.effects(confirmMark)).filter((e) => JSON.stringify(e.effect).includes('"REJECT"'));
+    await rig.waitFor("a REJECT from the plugin", async () => (await rejects()).length > 0);
     await sleep(500);
-    if ((await rejects()).length !== 1)
-      fail(`the plugin sent ${(await rejects()).length} REJECT_FIX`);
-    step("3 the reject confirm sent REJECT_FIX");
+    if ((await rejects()).length !== 1) fail(`the plugin sent ${(await rejects()).length} REJECT`);
+    step("3 the reject confirm sent REJECT");
     await page(rig, "the escalated screen", confirmMark, 60_000, (p) => p.screen === "escalated");
     step("3 the lens shows escalated");
     await shot("4-escalated");
@@ -227,29 +228,30 @@ await runLiveScenario(`sim:live${REJECT ? " --reject" : ""}`, SERVER, HUD_TOKEN,
     try {
       const revising = await page(
         rig,
-        "the revising screen with the transcript",
+        "the cockpit revising the fix, with the transcript",
         voiceMark,
         30_000,
-        (p) => p.screen === "revising" && /warning/i.test(flat(p)),
+        (p) => p.screen === "cockpit" && has(p, "revising…") && /warning/i.test(flat(p)),
       );
-      step(`3 the lens shows revising: ${JSON.stringify(revising.texts[3])}`);
+      step(`3 the lens shows the fix revising: ${JSON.stringify(revising.texts[5])}`);
       await shot("3-revising");
       await page(
         rig,
         "the cockpit after the tweak",
         revising.id,
         TWEAK_MS,
-        (p) => p.screen === "cockpit",
+        (p) => p.screen === "cockpit" && !has(p, "revising…"),
       );
-      const after = await active();
-      const revised: Incident | undefined =
-        after.type === "INCIDENT_UPDATE" ? after.incident : undefined;
-      if (revised?.phase !== "ready")
-        fail(`after the tweak the server is in ${revised?.phase ?? after.type}`);
-      if (revised.notice !== undefined) fail(`the tweak failed: ${revised.notice}`);
-      const fixAfter = revised.diagnosis.proposedFixOneLiner;
+      const revised = (await active()).incidents[0];
+      const stage = revised?.stage;
+      if (stage?.phase === "ready" && stage.notice !== undefined) {
+        fail(`the tweak failed: ${stage.notice}`);
+      }
+      const fixed = testedFix(revised);
+      if (fixed === null) fail(`after the tweak the fix is not tested: ${JSON.stringify(stage)}`);
+      const fixAfter = fixed.summary;
       if (fixAfter === fixBefore) fail(`the fix line did not change: "${fixAfter}"`);
-      if ((revised.appliedTweaks ?? []).length === 0) fail("the server recorded no applied tweak");
+      if ((fixed.appliedTweaks ?? []).length === 0) fail("the server recorded no applied tweak");
       step(`3 the cockpit shows the changed fix line: "${fixBefore}" → "${fixAfter}"`);
       await shot("3-cockpit-tweaked");
     } finally {
@@ -287,7 +289,7 @@ await runLiveScenario(`sim:live${REJECT ? " --reject" : ""}`, SERVER, HUD_TOKEN,
   await rig.waitForPage("the accept confirm again", backMark, (p) => p.screen === "accept_confirm");
   step("4 back on the accept confirm");
 
-  // 5. Hold, undo bar, resolved, standby.
+  // 5. Hold, undo bar, the watch, resolved, standby.
   const holdMark = await rig.mark();
   const pressedAt = Date.now();
   await rig.input("long_press");
@@ -295,11 +297,14 @@ await runLiveScenario(`sim:live${REJECT ? " --reject" : ""}`, SERVER, HUD_TOKEN,
   await rig.input("long_press_release");
   await rig.waitForPage("the undo bar", holdMark, (p) => p.screen === "undo");
   const accepts = (await rig.effects(holdMark)).filter((e) =>
-    JSON.stringify(e.effect).includes("ACCEPT_FIX"),
+    JSON.stringify(e.effect).includes('"ACCEPT"'),
   );
-  if (accepts.length !== 1) fail(`the 2.3 s hold sent ${accepts.length} ACCEPT_FIX`);
-  step("5 a 2.3 s hold sent one ACCEPT_FIX and the undo bar shows");
+  if (accepts.length !== 1) fail(`the 2.3 s hold sent ${accepts.length} ACCEPT`);
+  step("5 a 2.3 s hold sent one ACCEPT and the undo bar shows");
   await shot("5-undo");
+  await page(rig, "the watch", holdMark, 60_000, (p) => p.screen === "watching");
+  step("5 merged: the lens watches the error rate");
+  await shot("5-watching");
   const resolved = await page(
     rig,
     "the resolved screen",

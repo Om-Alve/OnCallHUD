@@ -1,175 +1,83 @@
-import type {
-  Diagnosis,
-  Incident,
-  IncidentIn,
-  ProgressStep,
-  PullRequestDetail,
-} from "@oncall-hud/protocol";
-import type { Snapshot } from "./hub";
+import type { Incident, Proposal } from "@oncall-hud/protocol/v2";
+import {
+  FIX,
+  fixtures,
+  LONG_RUNBOOK,
+  REVERT,
+  ROLLBACK,
+  SERIES,
+  SUSPECT,
+} from "../src/test-fixtures";
 
-export const SERIES = [2, 1, 2, 3, 2, 1, 2, 2, 3, 2, 4, 9, 18, 31, 42];
+export { FIX, LONG_RUNBOOK, REVERT, ROLLBACK, SERIES, SUSPECT };
 
+/** Opened four minutes ago, so the clock on the lens and the incident's times agree. */
 export const OPENED_AT = Date.now() - 4 * 60_000;
 
-export const DIAGNOSIS: Diagnosis = {
-  rootCauseOneLiner: "Null cart.items in v2.14.3",
-  proposedFixOneLiner: "Guard empty cart -> return 400",
-  pullRequest: {
-    number: 412,
-    url: "https://github.com/acme/checkout-api/pull/412",
-    branch: "fix/inc-204-null-cart-guard",
-    testsPassed: 18,
-    testsTotal: 18,
-    status: "DRAFT",
-    headSha: "4f6c2a1e9b0d3c5a7e8f9a0b1c2d3e4f5a6b7c8d",
-  },
-  matchedRunbook: {
-    title: "Null Cart Guard",
-    notionPageId: "runbook-4",
-    steps: [
-      "Confirm errors started with the last deploy",
-      "Guard empty cart and return 400",
-      "Watch the error rate return to baseline",
-    ],
-    checkedSteps: [],
-  },
-};
+const f = fixtures(OPENED_AT);
+export const { stages, closed } = f;
 
-const common = {
-  incidentId: "INC-204",
-  service: "checkout-api",
-  severity: "P1" as const,
-  sentryIssueUrl: "https://sentry.io/organizations/acme/issues/4711/",
-  errorRateSeries: SERIES,
-  openedAt: OPENED_AT,
-};
+/** A board as the hub sends it, built now. */
+export const board: typeof f.board = (incidents, options = {}) =>
+  f.board(incidents, { serverTime: Date.now(), ...options });
 
-export const update = (incident: Incident): Snapshot => ({
-  type: "INCIDENT_UPDATE",
-  serverTime: Date.now(),
-  incident,
+export const incident = f.incident;
+
+export const STANDBY = board([], {
+  recent: [closed(stages.resolved, "INC-203")],
 });
 
-const STEP_LABELS: Omit<ProgressStep, "status">[] = [
-  { id: "trace", label: "Pulled stack trace (checkout.ts:84)" },
-  { id: "runbook", label: "Matched Notion Runbook #4 (Null Cart Guard)" },
-  { id: "fix", label: "Claude drafting fix & running test suite..." },
-];
-
-/** Triaging with `count` steps, all done except the last, which is running. */
-export function triaging(count: number): IncidentIn<"triaging"> {
-  const steps = STEP_LABELS.slice(0, count).map(
-    (s, i): ProgressStep => ({ ...s, status: i === count - 1 ? "running" : "done" }),
-  );
-  return { ...common, phase: "triaging", steps };
+/** Diagnosing with `count` steps, all done except the last, which is running. */
+export function diagnosing(count: number): Incident {
+  const steps = stages.diagnosing.steps
+    .slice(0, count)
+    .map((s, i) => ({ ...s, status: i === count - 1 ? ("running" as const) : ("done" as const) }));
+  return incident({ ...stages.diagnosing, steps });
 }
 
-export function ready(
-  overrides: Partial<Omit<IncidentIn<"ready">, "phase">> = {},
-): IncidentIn<"ready"> {
-  return { ...common, phase: "ready", diagnosis: DIAGNOSIS, ...overrides };
-}
-
-export function withRunbookChecked(checkedSteps: number[]): IncidentIn<"ready"> {
-  const runbook = DIAGNOSIS.matchedRunbook;
-  if (runbook === undefined) throw new Error("fixture has no runbook");
-  return ready({ diagnosis: { ...DIAGNOSIS, matchedRunbook: { ...runbook, checkedSteps } } });
-}
-
-export function withoutRunbook(): IncidentIn<"ready"> {
-  const { matchedRunbook: _runbook, ...diagnosis } = DIAGNOSIS;
-  return ready({ diagnosis });
-}
+/** The other incidents of a busy board. */
+export const OTHERS = {
+  search: incident(stages.queued, {
+    incidentId: "INC-216",
+    service: "search-api",
+    errorRateSeries: [1, 3],
+  }),
+  billing: incident(stages.readyTwo, {
+    incidentId: "INC-213",
+    service: "billing-worker",
+    errorRateSeries: [2, 6, 9],
+  }),
+  cart: incident(
+    {
+      ...stages.readyTwo,
+      fix: { status: "retesting", proposal: FIX, mergedBy: "INC-207" },
+      revert: { status: "preparing", commit: SUSPECT },
+    },
+    { incidentId: "INC-210", service: "cart-api", errorRateSeries: [5, 9] },
+  ),
+  diagnosing: incident(stages.diagnosing, {
+    incidentId: "INC-215",
+    errorRateSeries: [0, 3, 18, 42],
+  }),
+  watching: incident(
+    { ...stages.watching, watchUntil: Date.now() + 192_000 },
+    { incidentId: "INC-218", errorRateSeries: [61, 12, 0] },
+  ),
+};
 
 /** The longest lines the protocol allows: 38 and 42 characters. */
 export const LONGEST_CAUSE = "Null cart.items from v2.14.3 (cart.ts)";
 export const LONGEST_FIX = "Guard empty cart.items -> return 400 (PR3)";
 
-export const LONG_RUNBOOK = {
-  title: "Checkout 5xx after a deploy",
-  notionPageId: "runbook-9",
-  steps: [
-    "Confirm the error spike lines up with the latest checkout-api deploy",
-    "Check the Sentry release health page for the new version",
-    "Compare the failing request payloads with yesterday's traffic",
-    "Roll back the deploy if more than five percent of checkouts fail",
-    "Guard the empty cart path and return a 400 instead of a 500",
-    "Add a regression test that posts an empty cart to /checkout",
-    "Watch the error rate return to baseline for fifteen minutes",
-    "Write up the timeline in the incident channel",
-  ],
-  checkedSteps: [0, 1],
+export const FIX_TWEAKED: Proposal = {
+  ...FIX,
+  summary: "Log a warning to Sentry, then return 400",
+  tests: { ...FIX.tests, kind: "counted", command: "npm test", passed: 19, total: 19 },
+  pullRequest: { ...FIX.pullRequest, headSha: "9d0e1f2a3b4c5d6e7f8091a2b3c4d5e6f7a8b9c0" },
 };
-
-export function tweaking(): IncidentIn<"tweaking"> {
-  return {
-    ...common,
-    phase: "tweaking",
-    diagnosis: DIAGNOSIS,
-    instruction: "Also log a warning to Sentry before returning 400",
-  };
-}
-
-export function undoWindow(deadline: number): IncidentIn<"undo_window"> {
-  return { ...common, phase: "undo_window", diagnosis: DIAGNOSIS, undoDeadline: deadline };
-}
-
-export function executing(): IncidentIn<"executing"> {
-  return { ...common, phase: "executing", diagnosis: DIAGNOSIS };
-}
-
-export function resolved(): IncidentIn<"resolved"> {
-  return {
-    ...common,
-    phase: "resolved",
-    diagnosis: { ...DIAGNOSIS, pullRequest: { ...DIAGNOSIS.pullRequest, status: "MERGED" } },
-    resolvedAt: OPENED_AT + 4 * 60_000 + 12_000,
-  };
-}
-
-export function escalated(): IncidentIn<"escalated"> {
-  return {
-    ...common,
-    phase: "escalated",
-    diagnosis: { ...DIAGNOSIS, pullRequest: { ...DIAGNOSIS.pullRequest, status: "CLOSED" } },
-    escalatedAt: OPENED_AT + 3 * 60_000 + 40_000,
-  };
-}
-
-export function failed(): IncidentIn<"failed"> {
-  return {
-    ...common,
-    phase: "failed",
-    reason: "Tests still fail after 3 attempts: cart.test.ts expects a 200 for an empty cart",
-  };
-}
-
-export const STANDBY: Snapshot = {
-  type: "STANDBY",
-  serverTime: Date.now(),
-  services: ["checkout-api", "auth-api", "worker"],
-  recent: [
-    {
-      incidentId: "INC-204",
-      service: "checkout-api",
-      outcome: "resolved",
-      closedAt: OPENED_AT + 4 * 60_000,
-    },
-  ],
-};
-
-export function readyTweaked(): IncidentIn<"ready"> {
-  return ready({
-    diagnosis: {
-      ...DIAGNOSIS,
-      proposedFixOneLiner: "Log a warning to Sentry, then return 400",
-      pullRequest: { ...DIAGNOSIS.pullRequest, testsPassed: 19, testsTotal: 19 },
-    },
-  });
-}
 
 /** The detail the real agent produced for the empty-cart fix, with its tabs and a wide test line. */
-export const PR_DETAIL: PullRequestDetail = {
+export const PR_DETAIL: NonNullable<Proposal["pullRequest"]["detail"]> = {
   title: "Skip the first-item promotion for empty carts",
   files: [
     { path: "src/checkout.ts", additions: 1, deletions: 1 },
@@ -197,8 +105,7 @@ export const PR_DETAIL: PullRequestDetail = {
   omittedLines: 0,
 };
 
-export function readyWithDetail(): IncidentIn<"ready"> {
-  return ready({
-    diagnosis: { ...DIAGNOSIS, pullRequest: { ...DIAGNOSIS.pullRequest, detail: PR_DETAIL } },
-  });
-}
+export const FIX_WITH_DETAIL: Proposal = {
+  ...FIX,
+  pullRequest: { ...FIX.pullRequest, detail: PR_DETAIL },
+};

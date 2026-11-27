@@ -1,22 +1,25 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import {
   base64DecodedLength,
-  type ClientMessage,
   HUD_SUBPROTOCOL,
-  parseClientMessage,
-  type ServerMessage,
   tokenFromAuthorization,
   tokenFromProtocols,
 } from "@oncall-hud/protocol";
+import {
+  type BoardMessage,
+  type ClientMessage,
+  parseClientMessage,
+  type ServerMessage,
+} from "@oncall-hud/protocol/v2";
 import { type WebSocket, WebSocketServer } from "ws";
 
-export type Snapshot = Extract<ServerMessage, { type: "STANDBY" | "INCIDENT_UPDATE" }>;
+export type Snapshot = BoardMessage;
 
 /** Handles a request the hub itself does not know, or returns false to let it 404. */
 export type ExtraRoute = (req: IncomingMessage, res: ServerResponse) => boolean;
 
 /**
- * Stands in for apps/server on the wire: /ws/hud sends the current snapshot on connect and on SYNC,
+ * Stands in for apps/server on the wire: /ws/hud sends the current BOARD on connect and on SYNC,
  * and GET /api/incidents/active returns it, the same way the real server answers. Like the server,
  * it refuses both without the HUD token, so a scenario that gets this far proves the plugin sent it.
  */
