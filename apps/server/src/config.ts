@@ -100,8 +100,8 @@ const EnvSchema = z.object({
     ),
   ANTHROPIC_BASE_URL: z.preprocess(unsetIfBlank, z.string().optional()),
   ANTHROPIC_EFFORT: z.enum(["low", "medium", "high"]).default("low"),
-  FIXER_MAX_TURNS: z.coerce.number().int().positive().default(8),
-  FIXER_BUDGET_MS: z.coerce.number().int().positive().default(90_000),
+  FIXER_MAX_TURNS: z.coerce.number().int().positive().default(80),
+  FIXER_BUDGET_MS: z.coerce.number().int().positive().default(900_000),
   GITHUB_REPO: z.preprocess(
     unsetIfBlank,
     z

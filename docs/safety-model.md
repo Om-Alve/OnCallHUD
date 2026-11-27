@@ -341,7 +341,7 @@ The policy file cannot change:
 - the stripped environment;
 - the path rules above;
 - the other `submit` rules;
-- the agent's turn limit and time budget (`FIXER_MAX_TURNS` and `FIXER_BUDGET_MS`, see [Setup](setup.md));
+- the agent's turn limit and time budget (`FIXER_MAX_TURNS`, default 80, and `FIXER_BUDGET_MS`, default 900000 or 15 minutes, see [Setup](setup.md));
 - the Draft PR;
 - the hold and the undo window.
 
