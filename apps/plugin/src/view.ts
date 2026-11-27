@@ -144,10 +144,16 @@ export function prLineCount(detail: PullRequestDetail): number {
   return detail.lines.length + (detail.omittedLines > 0 ? 1 : 0);
 }
 
-function carryCard(nav: CardNav, incident: DecisionIncident): CardNav {
+function carryCard(nav: CardNav, incident: DecisionIncident, before: DecisionIncident): CardNav {
   const menu = menuFor(incident);
   const cursor = menu.includes(nav.cursor) ? nav.cursor : (menu[0] ?? "reject");
   switch (nav.open) {
+    case "cockpit": {
+      // A hint answers the card as it was: once the card changes it may no longer be true (a
+      // refused accept whose re-test has since passed), and the card's own hint takes over.
+      if (nav.hint === undefined || sameStage(incident, before)) return { ...nav, cursor };
+      return { open: "cockpit", cursor };
+    }
     case "runbook": {
       const runbook = incident.runbook;
       if (runbook === undefined || runbook.steps.length === 0) return { open: "cockpit", cursor };
@@ -189,10 +195,15 @@ function freshCardNav(incident: DecisionIncident): CardNav {
   return { open: "cockpit", cursor: menuFor(incident)[0] ?? "reject" };
 }
 
+function sameStage(a: Incident, b: Incident): boolean {
+  return a.stage === b.stage || JSON.stringify(a.stage) === JSON.stringify(b.stage);
+}
+
 interface NavRule<P extends OpenPhase> {
   fresh(incident: IncidentIn<P>): NavByPhase[P];
-  /** The navigation to keep when a newer board has the same incident still in this phase. */
-  carry(nav: NavByPhase[P], incident: IncidentIn<P>): NavByPhase[P];
+  /** The navigation to keep when a newer board has the same incident still in this phase;
+   * `before` is the incident as the card showed it. */
+  carry(nav: NavByPhase[P], incident: IncidentIn<P>, before: IncidentIn<P>): NavByPhase[P];
 }
 
 const keep = <T>(nav: T): T => nav;
@@ -217,7 +228,11 @@ export function openCard(incident: Incident, previous: Card | null): OpenCard {
     previous.phase === phase &&
     previous.incident.incidentId === incident.incidentId;
   const nav = same
-    ? rule.carry(previous.nav as NavByPhase[OpenPhase], incident as IncidentIn<OpenPhase>)
+    ? rule.carry(
+        previous.nav as NavByPhase[OpenPhase],
+        incident as IncidentIn<OpenPhase>,
+        previous.incident as IncidentIn<OpenPhase>,
+      )
     : rule.fresh(incident as IncidentIn<OpenPhase>);
   // TypeScript cannot correlate the phase across the union members, so the variant is asserted.
   return { phase, incident, nav } as OpenCard;

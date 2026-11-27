@@ -187,6 +187,34 @@ describe("the cockpit with a fix and a revert", () => {
     expect(hintOf(revert.state)).toMatch(/^× Still preparing and testing /);
   });
 
+  it("drops a refusal once the card changes, so a passed re-test does not still read as re-testing", () => {
+    const retesting = incident({
+      ...stages.readyTwo,
+      fix: { status: "retesting", proposal: FIX, mergedBy: "INC-207" },
+    });
+    // The card as the server sent it, in lens glyphs, like every card the lens shows.
+    const shown = reduce(
+      onCard(board([retesting]), { open: "cockpit", cursor: "fix" }),
+      { type: "socket_message", message: board([retesting]) },
+      T0,
+    );
+    const refused = reduce(shown.state, { type: "tap" }, T0);
+    expect(hintOf(refused.state)).toMatch(/^× Re-testing: INC-207 merged first /);
+    const unrelated = reduce(
+      refused.state,
+      { type: "socket_message", message: board([{ ...retesting, errorRateSeries: [1, 2] }]) },
+      T0 + 1000,
+    );
+    expect(hintOf(unrelated.state)).toMatch(/^× Re-testing: INC-207 merged first /);
+    const retested = reduce(
+      unrelated.state,
+      { type: "socket_message", message: board([incident(stages.readyTwo)]) },
+      T0 + 2000,
+    );
+    expect(textContents(render(retested.state))[5]).toMatch(/^Fix #41 · 18\/18 √/);
+    expect(hintOf(retested.state)).toMatch(/^HOLD speak · TAP open · 2×TAP inbox /);
+  });
+
   it("says why voice cannot start while the fix is being revised", () => {
     const revising = board([
       incident({
