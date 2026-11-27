@@ -1,13 +1,14 @@
-// The voice-to-PR check without the lens: waits for the active incident on <server-url> to be ready,
+// The voice-to-PR check without the lens: waits for an incident on <server-url> with a tested fix,
 // sends the stt-smoke sentence as a VOICE_TWEAK, and reports what the server heard and did.
 // Usage: pnpm --filter @oncall-hud/server voice:live http://localhost:8787
+import { hudSocketProtocols, VOICE_SAMPLE_RATE } from "@oncall-hud/protocol";
 import {
-  hudSocketProtocols,
-  type IncidentIn,
+  type FixSlot,
+  type Incident,
   parseServerMessage,
   type ServerMessage,
-  VOICE_SAMPLE_RATE,
-} from "@oncall-hud/protocol";
+  type TestRun,
+} from "@oncall-hud/protocol/v2";
 import { WebSocket } from "ws";
 import { ENV_FILE, readEnvValue } from "./env-file";
 import { SPOKEN_INSTRUCTION, spokenPcm } from "./spoken-pcm";
@@ -28,8 +29,6 @@ if (!hudToken) {
 }
 const socketUrl = new URL("/ws/hud", serverUrl);
 socketUrl.protocol = socketUrl.protocol === "https:" ? "wss:" : "ws:";
-
-type Update = Extract<ServerMessage, { type: "INCIDENT_UPDATE" }>;
 
 const frames: ServerMessage[] = [];
 let wake: (() => void) | null = null;
@@ -78,56 +77,70 @@ async function next<T>(
   }
 }
 
-const inPhase =
-  <P extends Update["incident"]["phase"]>(phase: P) =>
-  (frame: ServerMessage): IncidentIn<P> | undefined =>
-    frame.type === "INCIDENT_UPDATE" && frame.incident.phase === phase
-      ? (frame.incident as IncidentIn<P>)
-      : undefined;
+/** The fix of one incident on a BOARD frame, when it is ready and its fix has this status. */
+const fixIn =
+  <S extends FixSlot["status"]>(status: S, incidentId?: string) =>
+  (
+    frame: ServerMessage,
+  ): { incident: Incident; fix: Extract<FixSlot, { status: S }>; notice?: string } | undefined => {
+    if (frame.type !== "BOARD") return undefined;
+    for (const incident of frame.incidents) {
+      if (incidentId !== undefined && incident.incidentId !== incidentId) continue;
+      const stage = incident.stage;
+      if (stage.phase === "ready" && stage.fix?.status === status) {
+        const fix = stage.fix as Extract<FixSlot, { status: S }>;
+        return { incident, fix, ...(stage.notice === undefined ? {} : { notice: stage.notice }) };
+      }
+    }
+    return undefined;
+  };
+
+function tests(run: TestRun): string {
+  return run.kind === "counted" ? `${run.passed}/${run.total}` : `${run.command} passed`;
+}
 
 try {
   const pcm = spokenPcm();
-  console.log(`Connected to ${socketUrl}; waiting for the active incident to be ready…`);
-  const ready = await next("a ready incident", 0, WAIT_FOR_READY_MS, inPhase("ready"));
-  const before = ready.value.diagnosis;
+  console.log(`Connected to ${socketUrl}; waiting for an incident with a tested fix…`);
+  const ready = await next("a tested fix", 0, WAIT_FOR_READY_MS, fixIn("tested"));
+  const incidentId = ready.value.incident.incidentId;
+  const before = ready.value.fix.proposal;
   console.log(
-    `${ready.value.incidentId} is ready: "${before.proposedFixOneLiner}" · tests ${before.pullRequest.testsPassed}/${before.pullRequest.testsTotal} · ${before.pullRequest.url}`,
+    `${incidentId} is ready: "${before.summary}" · tests ${tests(before.tests)} · ${before.pullRequest.url}`,
   );
 
   const sentAt = performance.now();
   socket.send(
     JSON.stringify({
       type: "VOICE_TWEAK",
-      incidentId: ready.value.incidentId,
+      incidentId,
       sampleRate: VOICE_SAMPLE_RATE,
       pcmBase64: Buffer.from(pcm).toString("base64"),
     }),
   );
   console.log(`Sent ${(pcm.length / 32 / 1000).toFixed(2)} s of speech: "${SPOKEN_INSTRUCTION}"`);
 
-  const heard = await next("the tweaking snapshot", ready.index, 30_000, (frame) => {
+  const heard = await next("the revising fix", ready.index, 30_000, (frame) => {
     if (frame.type === "ERROR")
       throw new Error(`The server answered ${frame.code}: ${frame.message}`);
-    return inPhase("tweaking")(frame);
+    return fixIn("revising", incidentId)(frame);
   });
   const heardS = ((performance.now() - sentAt) / 1000).toFixed(1);
-  console.log(`Instruction on the tweaking snapshot (${heardS} s): "${heard.value.instruction}"`);
+  console.log(`Instruction on the revising fix (${heardS} s): "${heard.value.fix.instruction}"`);
 
   const done = await next(
-    "ready after the tweak",
+    "the fix after the revision",
     heard.index,
     WAIT_FOR_TWEAK_MS,
-    inPhase("ready"),
+    fixIn("tested", incidentId),
   );
   const seconds = ((performance.now() - sentAt) / 1000).toFixed(1);
-  const after = done.value.diagnosis;
+  const after = done.value.fix.proposal;
   if (done.value.notice !== undefined) {
     throw new Error(`The tweak failed after ${seconds} s: ${done.value.notice}`);
   }
-  console.log(
-    `New fix line (${after.proposedFixOneLiner.length} chars): "${after.proposedFixOneLiner}"`,
-  );
-  console.log(`Tests: ${after.pullRequest.testsPassed}/${after.pullRequest.testsTotal}`);
+  console.log(`New fix line (${after.summary.length} chars): "${after.summary}"`);
+  console.log(`Tests: ${tests(after.tests)}`);
   console.log(`PR: ${after.pullRequest.url}`);
   console.log(`Send to ready: ${seconds} s`);
   socket.removeAllListeners("close");

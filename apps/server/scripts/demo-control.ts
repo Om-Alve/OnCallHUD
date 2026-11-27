@@ -6,7 +6,8 @@
 import { spawn } from "node:child_process";
 import { closeSync, mkdirSync, openSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { CrashTimeline } from "../src/demo-control";
+import { type BoardPhases, CrashTimeline } from "../src/demo-control";
+import { DEFAULT_STATE_FILE, FileStateStore } from "../src/state";
 import { PAGE } from "./demo-control-page";
 import {
   healthy,
@@ -37,7 +38,8 @@ const POLL_MS = 1_000;
 const timeline = new CrashTimeline();
 let busy: string | null = null;
 let lastAction: { action: string; ok: boolean; message: string; at: number } | null = null;
-let snapshot: unknown = null;
+/** The server's last BOARD, as /api/incidents/active answered it. */
+let snapshot: BoardPhases | null = null;
 
 async function startIfStopped(name: MemberName): Promise<void> {
   const stack = runningStack(cfg);
@@ -87,12 +89,20 @@ function runReset(): Promise<number> {
 }
 
 async function resetDemo(): Promise<string> {
-  // The server forgets an incident only when it closes; one still open would swallow the next
-  // crash as a duplicate, so the server restarts around the reset only then.
+  // An open incident would count the next crash as a repeat of its issue, and the server keeps
+  // open incidents across restarts in its state file, so with one open the server stops, the
+  // file forgets its open incidents (the counter and recent ones stay), and it starts again.
   const open =
-    (snapshot as { type?: string } | null)?.type === "INCIDENT_UPDATE" &&
+    (snapshot?.incidents.length ?? 0) > 0 &&
     runningStack(cfg)?.members.some((m) => m.name === "server") === true;
-  if (open) await stopMember(cfg, "server");
+  if (open) {
+    await stopMember(cfg, "server");
+    const store = new FileStateStore(
+      process.env.STATE_FILE?.trim() || DEFAULT_STATE_FILE,
+      () => {},
+    );
+    store.save({ ...store.load(), incidents: [], alerts: [] });
+  }
   const code = await runReset();
   timeline.clear();
   if (open) {
@@ -101,22 +111,29 @@ async function resetDemo(): Promise<string> {
   }
   if (code !== 0) throw new Error(`demo:reset failed (exit ${code}); see the reset log`);
   return open
-    ? "Repo back at the buggy release, PRs closed, Sentry issue resolved, server restarted to drop the open incident."
+    ? "Repo back at the buggy release, PRs closed, Sentry issue resolved, server restarted without its open incidents."
     : "Repo back at the buggy release, PRs closed, Sentry issue resolved.";
 }
 
 async function triggerCrash(): Promise<string> {
   if (!(await healthy(`${SERVER}/healthz`)))
     throw new Error("the server is not running; start the demo first");
-  timeline.trigger(Date.now());
+  timeline.trigger(Date.now(), snapshot);
   const response = await fetch(`${SERVER}/api/demo/trigger-crash`, {
     method: "POST",
     headers: serverAuth(cfg),
   });
-  const body = (await response.json()) as { mode?: string; crashes?: number; error?: string };
+  const body = (await response.json()) as {
+    mode?: string;
+    crashes?: number;
+    error?: string;
+    incidentId?: string;
+    outcome?: string;
+  };
   if (!response.ok) throw new Error(body.error ?? `the server answered ${response.status}`);
-  if (body.mode === "fake")
-    return "The server has no demo app configured; it opened a fake incident.";
+  if (body.mode === "fake") {
+    return `The server has no demo app configured; the fake alert ${body.outcome} ${body.incidentId}.`;
+  }
   return `${body.crashes} crashing checkouts sent; Sentry's alert usually arrives in 16–25 s.`;
 }
 
@@ -130,9 +147,8 @@ async function poll(): Promise<void> {
       headers: serverAuth(cfg),
       signal: AbortSignal.timeout(1_000),
     });
-    snapshot = response.ok ? await response.json() : null;
-    const incident = (snapshot as { incident?: { incidentId: string; phase: string } }).incident;
-    timeline.observe(incident ?? null, Date.now());
+    snapshot = response.ok ? ((await response.json()) as BoardPhases) : null;
+    timeline.observe(snapshot, Date.now());
   } catch {
     snapshot = null;
   }

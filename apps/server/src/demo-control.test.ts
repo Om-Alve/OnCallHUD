@@ -25,34 +25,65 @@ describe("tunnelState", () => {
 });
 
 describe("CrashTimeline", () => {
-  it("records each phase of the first incident once, relative to the trigger", () => {
+  const board = (open: [string, string][], recent: [string, string][] = []) => ({
+    incidents: open.map(([incidentId, phase]) => ({ incidentId, stage: { phase } })),
+    recent: recent.map(([incidentId, phase]) => ({ incidentId, stage: { phase } })),
+  });
+
+  it("records each phase of the incident the crash opened once, relative to the trigger", () => {
     const timeline = new CrashTimeline();
-    timeline.observe({ incidentId: "INC-203", phase: "ready" }, 500);
-    timeline.trigger(1_000);
+    timeline.observe(board([["INC-203", "ready"]]), 500);
+    timeline.trigger(1_000, board([["INC-203", "ready"]]));
     timeline.observe(null, 2_000);
-    timeline.observe({ incidentId: "INC-204", phase: "triaging" }, 19_100);
-    timeline.observe({ incidentId: "INC-204", phase: "triaging" }, 20_000);
-    timeline.observe({ incidentId: "INC-205", phase: "triaging" }, 21_000);
-    timeline.observe({ incidentId: "INC-204", phase: "ready" }, 31_100);
+    timeline.observe(board([["INC-203", "ready"]]), 3_000);
+    timeline.observe(
+      board([
+        ["INC-203", "ready"],
+        ["INC-204", "diagnosing"],
+      ]),
+      19_100,
+    );
+    timeline.observe(
+      board([
+        ["INC-204", "diagnosing"],
+        ["INC-203", "ready"],
+      ]),
+      20_000,
+    );
+    timeline.observe(
+      board([
+        ["INC-204", "ready"],
+        ["INC-205", "diagnosing"],
+      ]),
+      31_100,
+    );
+    timeline.observe(board([], [["INC-204", "resolved"]]), 90_000);
     expect(timeline.snapshot()).toEqual({
       triggeredAt: 1_000,
       entries: [
         { label: "crash triggered", afterMs: 0 },
-        { label: "triaging", afterMs: 18_100 },
+        { label: "diagnosing", afterMs: 18_100 },
         { label: "ready", afterMs: 30_100 },
+        { label: "resolved", afterMs: 89_000 },
       ],
     });
   });
 
   it("starts over on the next trigger and empties on clear", () => {
     const timeline = new CrashTimeline();
-    timeline.trigger(0);
-    timeline.observe({ incidentId: "INC-204", phase: "ready" }, 30_000);
-    timeline.trigger(100_000);
-    timeline.observe({ incidentId: "INC-205", phase: "triaging" }, 120_000);
+    timeline.trigger(0, null);
+    timeline.observe(board([["INC-204", "ready"]]), 30_000);
+    timeline.trigger(100_000, board([["INC-204", "ready"]]));
+    timeline.observe(
+      board([
+        ["INC-204", "ready"],
+        ["INC-205", "queued"],
+      ]),
+      120_000,
+    );
     expect(timeline.snapshot().entries).toEqual([
       { label: "crash triggered", afterMs: 0 },
-      { label: "triaging", afterMs: 20_000 },
+      { label: "queued", afterMs: 20_000 },
     ]);
     timeline.clear();
     expect(timeline.snapshot()).toEqual({ triggeredAt: null, entries: [] });

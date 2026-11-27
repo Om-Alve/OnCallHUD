@@ -51,9 +51,11 @@ export const PAGE = `<!doctype html>
   .right { display: grid; gap: 20px; align-content: start; }
   .incident { display: grid; grid-template-columns: 1fr 260px; gap: 24px; }
   .phase { font-size: 30px; font-weight: 700; letter-spacing: .5px; margin: 2px 0 6px; }
-  .phase.standby { color: var(--dim); } .phase.triaging, .phase.tweaking, .phase.executing,
-  .phase.undo_window { color: var(--amber); } .phase.ready { color: var(--blue); }
+  .phase.standby { color: var(--dim); } .phase.queued, .phase.diagnosing, .phase.undo_window,
+  .phase.merging, .phase.regressed { color: var(--amber); }
+  .phase.ready, .phase.watching { color: var(--blue); }
   .phase.resolved { color: var(--green); } .phase.escalated, .phase.failed { color: var(--red); }
+  .board > div + div { border-top: 1px solid #2a3038; margin-top: 18px; padding-top: 14px; }
   .meta { color: var(--dim); font-size: 13.5px; }
   dl { display: grid; grid-template-columns: 96px 1fr; gap: 7px 12px; margin: 16px 0 0;
     font-size: 14px; }
@@ -120,9 +122,9 @@ export const PAGE = `<!doctype html>
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) =>
   ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
-const LABEL = { standby: "STANDBY", triaging: "DIAGNOSING", ready: "FIX READY", tweaking: "REVISING",
-  undo_window: "MERGING…", executing: "MERGING", resolved: "RESOLVED", escalated: "ESCALATED",
-  failed: "NEEDS A HUMAN" };
+const LABEL = { standby: "STANDBY", queued: "WAITING FOR AGENT", diagnosing: "DIAGNOSING",
+  ready: "READY", undo_window: "UNDO WINDOW", merging: "MERGING", watching: "WATCHING",
+  regressed: "ERRORS BACK", resolved: "RESOLVED", escalated: "ESCALATED", failed: "NEEDS A HUMAN" };
 let logTab = "server";
 let last = null;
 let stickToBottom = true;
@@ -158,6 +160,39 @@ function banner(text, kind) {
 
 function seconds(ms) { return (ms / 1000).toFixed(1) + " s"; }
 
+function slotText(name, slot) {
+  if (!slot) return null;
+  const p = slot.proposal;
+  const parts = p ? ['<a target="_blank" href="' + esc(p.pullRequest.url) + '">#' +
+    p.pullRequest.number + "</a>", esc(p.summary)] : [];
+  parts.push(slot.status);
+  if (p) parts.push("tests " + (p.tests.kind === "counted" ? p.tests.passed + "/" + p.tests.total : "passed"));
+  if (slot.reason) parts.push(esc(slot.reason));
+  return [name, parts.join(" · ")];
+}
+
+function incidentHtml(i) {
+  const stage = i.stage;
+  const under = stage.accepted ? stage.accepted.before : stage;
+  const rows = [];
+  if (under.rootCause) rows.push(["Root cause", esc(under.rootCause)]);
+  for (const row of [slotText("Fix", under.fix), slotText("Revert", under.revert),
+    slotText("Rollback", under.rollback)]) if (row) rows.push(row);
+  if (stage.merged) rows.push(["Merged", esc(stage.merged.kind) + ' <a target="_blank" href="' +
+    esc(stage.merged.proposal.pullRequest.url) + '">#' + stage.merged.proposal.pullRequest.number +
+    "</a>" + (stage.eventsSinceMerge !== undefined ? " · " + stage.eventsSinceMerge + " errors since" : "")]);
+  if (under.notice) rows.push(["Notice", esc(under.notice)]);
+  if (i.runbook) rows.push(["Runbook", esc(i.runbook.title)]);
+  if (stage.steps) rows.push(["Agent", stage.steps.map((st) =>
+    (st.status === "done" ? "√ " : st.status === "failed" ? "× " : "… ") + esc(st.label)).join("<br>")]);
+  rows.push(["Sentry", i.issues.map((issue) => '<a target="_blank" href="' + esc(issue.url) + '">' +
+    esc(issue.issueId) + "</a> ×" + issue.events).join(", ")]);
+  return '<div><div class="phase ' + stage.phase + '">' + (LABEL[stage.phase] || stage.phase) +
+    '</div><div class="meta">' + esc(i.incidentId) + " · " + esc(i.severity) + " · " +
+    esc(i.service) + "</div><dl>" + rows.map(([k, v]) => "<dt>" + k + "</dt><dd>" + v + "</dd>").join("") +
+    "</dl></div>";
+}
+
 function render(s) {
   last = s;
   const running = Object.fromEntries(s.processes.map((p) => [p.name, p.state]));
@@ -187,30 +222,14 @@ function render(s) {
   const snap = s.snapshot;
   if (!snap) {
     $("incident").innerHTML = '<div class="empty">Server not running.</div>';
-  } else if (snap.type === "STANDBY") {
+  } else if (snap.incidents.length === 0) {
     const recent = (snap.recent || [])[0];
     $("incident").innerHTML = '<div class="phase standby">STANDBY</div><div class="meta">' +
-      esc((snap.services || []).join(", ")) + " · no active incident" +
-      (recent ? " · last " + esc(recent.incidentId) + " " + esc(recent.outcome) : "") + "</div>";
+      esc((snap.services || []).join(", ")) + " · no open incident" +
+      (recent ? " · last " + esc(recent.incidentId) + " " + esc(recent.stage.phase) : "") + "</div>";
   } else {
-    const i = snap.incident;
-    const d = i.diagnosis;
-    const pr = d && d.pullRequest;
-    const rows = [];
-    if (d) {
-      rows.push(["Root cause", esc(d.rootCauseOneLiner)], ["Fix", esc(d.proposedFixOneLiner)]);
-      rows.push(["PR", '<a target="_blank" href="' + esc(pr.url) + '">#' + pr.number + "</a> · " +
-        pr.status.toLowerCase() + " · tests " + pr.testsPassed + "/" + pr.testsTotal]);
-      if (d.matchedRunbook) rows.push(["Runbook", esc(d.matchedRunbook.title)]);
-    }
-    if (i.steps) rows.push(["Agent", i.steps.map((st) =>
-      (st.status === "done" ? "√ " : st.status === "failed" ? "× " : "… ") + esc(st.label)).join("<br>")]);
-    if (i.reason) rows.push(["Reason", esc(i.reason)]);
-    rows.push(["Sentry", '<a target="_blank" href="' + esc(i.sentryIssueUrl) + '">issue</a>']);
-    $("incident").innerHTML = '<div class="phase ' + i.phase + '">' + (LABEL[i.phase] || i.phase) +
-      '</div><div class="meta">' + esc(i.incidentId) + " · " + esc(i.severity) + " · " +
-      esc(i.service) + "</div><dl>" + rows.map(([k, v]) => "<dt>" + k + "</dt><dd>" + v + "</dd>").join("") +
-      "</dl>";
+    $("incident").innerHTML = '<div class="board">' + snap.incidents.map(incidentHtml).join("") +
+      "</div>";
   }
 
   const tl = s.timeline;
