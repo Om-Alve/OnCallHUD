@@ -240,7 +240,7 @@ await runLiveScenario(`sim:live${REJECT ? " --reject" : ""}`, SERVER, OWNER_SECR
     step(
       offline
         ? `R the lens marks the connection lost: ${JSON.stringify(hint(offline).slice(-12))}`
-        : "R the lens drew no offline mark within 15 s",
+        : "R no offline page reached the rig's console within 15 s; the screenshot shows the lens",
     );
     await shot("R-offline");
     await rig.waitFor(
