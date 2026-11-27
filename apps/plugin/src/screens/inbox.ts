@@ -45,7 +45,7 @@ function readyStatus(incident: Incident, stage: ReadyStage): string {
 }
 
 /** What the incident is doing, or what it waits for. */
-export function inboxStatus(incident: Incident, now: number): string {
+function inboxStatus(incident: Incident, now: number): string {
   const stage = incident.stage;
   switch (stage.phase) {
     case "queued":
@@ -74,7 +74,7 @@ export function inboxStatus(incident: Incident, now: number): string {
  * middle is the runtime's boilerplate, so the error's class and the last whole words are kept:
  * "TypeError: …of null (reading 'zip')". A title without a class loses its end.
  */
-export function fitErrorTitle(title: string, maxWidth: number): string {
+function fitErrorTitle(title: string, maxWidth: number): string {
   if (textWidth(title) <= maxWidth) return title;
   const kind = /^[\w.$]+: /.exec(title)?.[0];
   if (kind === undefined) return fitWidth(title, maxWidth);
@@ -110,7 +110,7 @@ export function alertLine(incident: Incident, maxWidth: number): string {
  * the fix that was merged once that is what the incident is about, and before the diagnosis
  * what the alert said.
  */
-export function incidentWhat(incident: Incident, maxWidth: number): string {
+function incidentWhat(incident: Incident, maxWidth: number): string {
   const stage = incident.stage;
   switch (stage.phase) {
     case "ready":
@@ -135,7 +135,7 @@ export function incidentWhat(incident: Incident, maxWidth: number): string {
  * the first, the description on the second; the id, the issue count, the status and the rate are
  * never cut.
  */
-export function inboxRow(incident: Incident, cursor: boolean, now: number): [string, string] {
+function inboxRow(incident: Incident, cursor: boolean, now: number): [string, string] {
   const status = inboxStatus(incident, now);
   const count = incident.issues.length > 1 ? ` ×${incident.issues.length}` : "";
   const head = `${cursor ? CURSOR : NO_CURSOR}${incident.severity}  ${incident.incidentId} · `;
@@ -151,14 +151,14 @@ export function inboxRow(incident: Incident, cursor: boolean, now: number): [str
   return [first, second];
 }
 
-export function inboxTitle(board: BoardMessage): string {
+function inboxTitle(board: BoardMessage): string {
   const open = board.incidents.length;
   const need = board.incidents.filter(needsYou).length;
   return need === 0 ? `INBOX · ${open} OPEN` : `INBOX · ${open} OPEN · ${need} NEED YOU`;
 }
 
 /** "▲ 3 above · ▼ 1 below" when rows are out of view; null when every row is shown. */
-export function inboxMore(start: number, total: number): string | null {
+function inboxMore(start: number, total: number): string | null {
   const below = total - start - INBOX_ROWS;
   const parts = [
     ...(start > 0 ? [`▲ ${start} above`] : []),

@@ -5,7 +5,7 @@ export interface DeepgramConfig {
   model: string;
 }
 
-export const DEEPGRAM_LISTEN_URL = "https://api.deepgram.com/v1/listen";
+const DEEPGRAM_LISTEN_URL = "https://api.deepgram.com/v1/listen";
 const TIMEOUT_MS = 10_000;
 
 interface ListenResponse {

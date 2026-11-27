@@ -3,11 +3,11 @@ import type { Effect, InputEvent } from "./state";
 import type { CardNav, CardOf, Lens, Voice } from "./view";
 
 /** A release sooner than this is a slip of the finger, not speech. */
-export const VOICE_MIN_MS = 400;
+const VOICE_MIN_MS = 400;
 /** How long the lens waits for the board to show the revision, or an ERROR, after sending. */
-export const VOICE_ANSWER_TIMEOUT_MS = 8000;
+const VOICE_ANSWER_TIMEOUT_MS = 8000;
 
-export const VOICE_HINTS = {
+const VOICE_HINTS = {
   slip: "Too short · hold the ring while you speak",
   cancelled: "Voice tweak cancelled · nothing sent",
   noAnswer: "No answer from the server · hold and speak again",

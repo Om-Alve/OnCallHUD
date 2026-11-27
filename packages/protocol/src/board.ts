@@ -26,15 +26,8 @@ export const DEFAULT_WATCH_GRACE_MS = 60_000;
  * diagnosing, queued: no proposal yet;
  * watching: merged, nothing to do unless errors continue.
  */
-export const INBOX_TIERS = [
-  "acting",
-  "decide",
-  "waiting",
-  "diagnosing",
-  "queued",
-  "watching",
-] as const;
-export type InboxTier = (typeof INBOX_TIERS)[number];
+const INBOX_TIERS = ["acting", "decide", "waiting", "diagnosing", "queued", "watching"] as const;
+type InboxTier = (typeof INBOX_TIERS)[number];
 
 const BUSY: ReadonlySet<Slot["status"]> = new Set(["preparing", "revising", "retesting"]);
 
@@ -47,7 +40,7 @@ function readyTier(incident: Incident, stage: ReadyStage): InboxTier {
 }
 
 /** The tier of an open incident; null once it has closed. */
-export function inboxTier(incident: Incident): InboxTier | null {
+function inboxTier(incident: Incident): InboxTier | null {
   const stage = incident.stage;
   switch (stage.phase) {
     case "queued":
@@ -74,7 +67,7 @@ export function needsYou(incident: Incident): boolean {
 }
 
 /** The highest errors-per-minute in the incident's series, 0 before data arrives. */
-export function peakErrorRate(incident: Incident): number {
+function peakErrorRate(incident: Incident): number {
   return incident.errorRateSeries.reduce((peak, value) => Math.max(peak, value), 0);
 }
 
@@ -87,7 +80,7 @@ function tierRank(incident: Incident): number {
  * The inbox order: tier, then P1 before P2, then the higher peak error rate, then the older
  * incident, then the incident id so the order is total and never flickers.
  */
-export function compareInbox(a: Incident, b: Incident): number {
+function compareInbox(a: Incident, b: Incident): number {
   return (
     tierRank(a) - tierRank(b) ||
     (a.severity === b.severity ? 0 : a.severity === "P1" ? -1 : 1) ||

@@ -31,7 +31,7 @@ const TSX = join(SERVER_DIR, "node_modules/.bin/tsx");
 const STOP_GRACE_MS = 5_000;
 const OWNER_STOP_MS = 20_000;
 export const STARTUP_TIMEOUT_MS = 60_000;
-export const TUNNEL_TIMEOUT_MS = 90_000;
+const TUNNEL_TIMEOUT_MS = 90_000;
 
 export type MemberName = "app" | "server" | "tunnel" | "plugin" | "simulator";
 export type OwnerKind = "demo:up" | "demo:control";
@@ -79,7 +79,7 @@ const localOnly = (env: NodeJS.ProcessEnv) => ({ PATH: env.PATH, HOME: env.HOME 
 
 export const serverUrl = (cfg: StackConfig) => `http://localhost:${cfg.serverPort}`;
 export const appUrl = (cfg: StackConfig) => `http://localhost:${cfg.appPort}`;
-export const pluginUrl = (cfg: StackConfig) => `http://127.0.0.1:${cfg.pluginPort}/`;
+const pluginUrl = (cfg: StackConfig) => `http://127.0.0.1:${cfg.pluginPort}/`;
 let stackToken: { name: string; token: string } | undefined;
 
 /**
@@ -154,7 +154,7 @@ export function memberSpec(cfg: StackConfig, name: MemberName): MemberSpec {
   }
 }
 
-export const MEMBER_NAMES: MemberName[] = ["app", "server", "tunnel", "plugin", "simulator"];
+const MEMBER_NAMES: MemberName[] = ["app", "server", "tunnel", "plugin", "simulator"];
 
 export const logPath = (cfg: StackConfig, name: MemberName | "reset") =>
   join(cfg.logDir, `${name}.log`);
@@ -184,7 +184,7 @@ function recordMember(cfg: StackConfig, owner: OwnerKind, name: MemberName, pid:
 
 // ---- processes ----
 
-export function alive(pid: number): boolean {
+function alive(pid: number): boolean {
   try {
     process.kill(pid, 0);
     return true;
@@ -389,9 +389,9 @@ export function adaptersOf(cfg: StackConfig): string {
   return line?.slice("adapters: ".length) ?? "";
 }
 
-export type MemberState = "running" | "starting" | "stopped" | "external";
+type MemberState = "running" | "starting" | "stopped" | "external";
 
-export interface MemberStatus {
+interface MemberStatus {
   name: MemberName;
   label: string;
   port: number | null;
@@ -465,7 +465,7 @@ export async function waitFor(
 }
 
 /** Installs demo/checkout-api's dependencies when they are missing. */
-export async function installDemoApp(say: (line: string) => void): Promise<void> {
+async function installDemoApp(say: (line: string) => void): Promise<void> {
   if (existsSync(join(APP_DIR, "node_modules"))) return;
   say("Installing demo/checkout-api dependencies (npm ci).");
   const install = spawn("npm", ["ci", "--no-audit", "--no-fund"], {

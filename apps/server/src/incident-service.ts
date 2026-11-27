@@ -100,7 +100,7 @@ interface Entry {
   runbookSearched: Promise<void>;
 }
 
-export const NOT_UNDERSTOOD = "Didn't catch that. Hold and speak again.";
+const NOT_UNDERSTOOD = "Didn't catch that. Hold and speak again.";
 const RECENT_LIMIT = 10;
 const OWED_LABEL: Record<OwedEffect["kind"], string> = {
   chat: "Chat post",
@@ -114,11 +114,11 @@ const OWED_LABEL: Record<OwedEffect["kind"], string> = {
 export const RETRY_FIRST_MS = 5_000;
 const RETRY_MAX_MS = 300_000;
 // Sentry ingests with a delay, so the newest minute fills in after the alert arrives.
-export const SERIES_REFRESH_MS = 20_000;
+const SERIES_REFRESH_MS = 20_000;
 /** How often an accepted PR that a person merges on GitHub (ACCEPT_MODE=ready) is checked. */
 export const MERGE_POLL_MS = 10_000;
 /** How often the watch after a merge asks for the incident's events. */
-export const WATCH_POLL_MS = 5_000;
+const WATCH_POLL_MS = 5_000;
 
 /** A transcript worth sending to the agent: at least two words once punctuation is gone. */
 function isInstruction(transcript: string): boolean {

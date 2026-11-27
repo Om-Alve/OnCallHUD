@@ -42,13 +42,10 @@ export type SocketEvent =
   /** The board saved before the page last went away, read at startup. */
   | { type: "restored"; message: BoardMessage; savedAt: number };
 
-export type LifecycleEvent =
-  | { type: "foreground_enter" }
-  | { type: "foreground_exit" }
-  | { type: "exit" };
+type LifecycleEvent = { type: "foreground_enter" } | { type: "foreground_exit" } | { type: "exit" };
 
 /** What the voice screen needs from one microphone chunk; the PCM itself stays in the shell. */
-export type AudioLevelEvent = { type: "audio_level"; level: number };
+type AudioLevelEvent = { type: "audio_level"; level: number };
 
 export type AppEvent =
   | InputEvent

@@ -29,10 +29,10 @@ import { checkSuspect } from "./suspect";
 import type { TestRun } from "./test-report";
 import { isTestFile, listPaths, PathRejected, Workspace, type WorkspaceOptions } from "./workspace";
 
-export const PROGRESS_LABEL_MAX = 54;
+const PROGRESS_LABEL_MAX = 54;
 
 /** Commits of history each checkout fetches: what blame, a revert and a merge can reach. */
-export const HISTORY_DEPTH = 50;
+const HISTORY_DEPTH = 50;
 
 export type PullRequestOpener = Pick<GitHubSourceControl, "openDraftPullRequest">;
 

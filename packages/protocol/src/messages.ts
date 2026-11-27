@@ -15,18 +15,18 @@ export const VOICE_SAMPLE_RATE = 16000;
 export const VOICE_MAX_RECORDING_MS = 10_000;
 /** The schema's cap, with headroom over the recording limit for a late stop. */
 export const VOICE_MAX_PCM_BYTES = (VOICE_SAMPLE_RATE * 2 * 10_500) / 1000;
-export const VOICE_MAX_BASE64_CHARS = Math.ceil(VOICE_MAX_PCM_BYTES / 3) * 4;
+const VOICE_MAX_BASE64_CHARS = Math.ceil(VOICE_MAX_PCM_BYTES / 3) * 4;
 /** The largest client frame: a VOICE_TWEAK at the cap plus its JSON envelope. */
 export const CLIENT_FRAME_MAX_BYTES = VOICE_MAX_BASE64_CHARS + 1024;
 
 /** Bytes a standard base64 string decodes to. */
-export function base64DecodedLength(base64: string): number {
+function base64DecodedLength(base64: string): number {
   const padding = base64.endsWith("==") ? 2 : base64.endsWith("=") ? 1 : 0;
   return (base64.length / 4) * 3 - padding;
 }
 
 /** Base64 of signed 16-bit PCM, at most 10.5 s at VOICE_SAMPLE_RATE. */
-export const PcmBase64Schema = z
+const PcmBase64Schema = z
   .string()
   .max(VOICE_MAX_BASE64_CHARS, "pcmBase64 is longer than 10.5 s of audio")
   .regex(
@@ -43,7 +43,7 @@ export const RecentIncidentSchema = z.strictObject({
 });
 export type RecentIncident = z.infer<typeof RecentIncidentSchema>;
 
-export const ServerMessageSchema = z.discriminatedUnion("type", [
+const ServerMessageSchema = z.discriminatedUnion("type", [
   /**
    * The whole board, sent to every client on connect, on SYNC and after every change to any
    * incident. With no open incidents it is the standby status.
@@ -78,7 +78,7 @@ const incidentId = IncidentIdSchema;
  * replaced. */
 const device = DeviceIdentitySchema.optional();
 
-export const ClientMessageSchema = z.discriminatedUnion("type", [
+const ClientMessageSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("SYNC") }),
   z.object({
     type: z.literal("ACCEPT"),

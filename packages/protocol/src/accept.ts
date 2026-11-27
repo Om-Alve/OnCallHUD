@@ -9,7 +9,7 @@ import {
 export type Acceptability = { ok: true; proposal: Proposal } | { ok: false; reason: string };
 
 /** Lens-safe reasons, short enough for the cockpit's hint line. */
-export const NOT_ACCEPTABLE = {
+const NOT_ACCEPTABLE = {
   nothingYet: "Nothing to accept yet",
   alreadyAccepted: "Already accepted",
   closed: "This incident is closed",

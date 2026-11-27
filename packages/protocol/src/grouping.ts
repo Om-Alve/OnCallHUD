@@ -7,7 +7,7 @@ const SCHEMES = /^(?:file|app|webpack(?:-internal)?):\/{2,3}/;
  * query or hash. The path is otherwise kept whole, because within one release every host runs
  * the same build, and a basename alone would merge two files that share a name.
  */
-export function normalizeFramePath(file: string): string {
+function normalizeFramePath(file: string): string {
   return file
     .replace(/\\/g, "/")
     .replace(SCHEMES, "/")

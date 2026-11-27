@@ -6,7 +6,7 @@ export const REPO_POLICY_FILE = ".oncall-hud.json";
 
 export const POLICY_MAX_BYTES = 64 * 1024;
 
-export const TEST_REPORTS = ["tap", "unittest", "go-test", "vitest", "exit-code"] as const;
+const TEST_REPORTS = ["tap", "unittest", "go-test", "vitest", "exit-code"] as const;
 export type TestReport = (typeof TEST_REPORTS)[number];
 
 export interface CommandSpec {
@@ -26,7 +26,7 @@ export interface RepoPolicy {
   limits: { maxFiles?: number; maxLines?: number };
 }
 
-export const DEFAULT_INSTALL_ARGS = [
+const DEFAULT_INSTALL_ARGS = [
   "ci",
   "--ignore-scripts",
   "--no-audit",

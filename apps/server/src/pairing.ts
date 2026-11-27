@@ -8,7 +8,7 @@ import {
 import type { DeviceRegistry } from "./devices";
 
 export const PAIRING_TTL_MS = 10 * 60_000;
-export const PAIRING_POLL_MS = 1500;
+const PAIRING_POLL_MS = 1500;
 /** Pairings waiting at once, from anyone: an attacker cannot fill the code space. */
 export const MAX_PENDING_PAIRINGS = 8;
 /** Pairing starts per client address per minute. */

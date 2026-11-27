@@ -16,7 +16,7 @@ export { FIX, LONG_RUNBOOK, REVERT, ROLLBACK, SERIES, SUSPECT };
 
 /** Opened twelve minutes ago, so the merge (5 min in) and the end of its watch (10 min in) are in
  * the past and the clock on the lens agrees with every time a card shows. */
-export const OPENED_AT = Date.now() - 12 * 60_000;
+const OPENED_AT = Date.now() - 12 * 60_000;
 
 const f = fixtures(OPENED_AT);
 export const { stages, closed, incident } = f;
@@ -58,7 +58,7 @@ export const FIX_TWEAKED: Proposal = {
 };
 
 /** The detail the real agent produced for the empty-cart fix, with its tabs and a wide test line. */
-export const PR_DETAIL: NonNullable<Proposal["pullRequest"]["detail"]> = {
+const PR_DETAIL: NonNullable<Proposal["pullRequest"]["detail"]> = {
   title: "Skip the first-item promotion for empty carts",
   files: [
     { path: "src/checkout.ts", additions: 1, deletions: 1 },

@@ -19,7 +19,7 @@ import {
 import { peakRate } from "./cockpit";
 import { alertLine } from "./inbox";
 
-export const DIAGNOSIS_ROWS = 4;
+const DIAGNOSIS_ROWS = 4;
 const MARK_WIDTH = 30;
 const LABEL_X = LEFT + MARK_WIDTH;
 const LABEL_PX = RIGHT - LABEL_X - 12;
@@ -104,7 +104,7 @@ export function renderDiagnosing(state: AppState, incident: IncidentIn<"diagnosi
 }
 
 /** "Next in line", "2nd in line", "3rd in line": a 0-based place among the queued incidents. */
-export function placeInLine(place: number): string {
+function placeInLine(place: number): string {
   if (place === 0) return "Next in line";
   const n = place + 1;
   const suffix =

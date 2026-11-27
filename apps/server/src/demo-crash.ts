@@ -7,7 +7,7 @@ import { z } from "zod";
  *   CartStore.setQuantity (src/carts.ts).
  */
 export const LiveCrashSchema = z.enum(["checkout", "cart-quantity"]);
-export type LiveCrash = z.infer<typeof LiveCrashSchema>;
+type LiveCrash = z.infer<typeof LiveCrashSchema>;
 
 export interface CrashBurstOptions {
   url: string;

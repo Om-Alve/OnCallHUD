@@ -17,14 +17,14 @@ import { OWNER_PAGE, OWNER_PAGE_HEADERS } from "./owner-page";
 import { type PairingDesk, RateLimiter } from "./pairing";
 
 /** Wrong owner secrets per client address per minute before the owner routes answer 429. */
-export const OWNER_FAILURES_PER_MINUTE = 10;
+const OWNER_FAILURES_PER_MINUTE = 10;
 /** /pair/claim polls per client address per minute. */
 const CLAIMS_PER_MINUTE = 120;
 
 const digest = (value: string) => createHash("sha256").update(value).digest();
 
 /** Compares in constant time; hashing first makes the lengths equal. */
-export function secretMatches(offered: string | undefined, expected: string): boolean {
+function secretMatches(offered: string | undefined, expected: string): boolean {
   return offered !== undefined && timingSafeEqual(digest(offered), digest(expected));
 }
 

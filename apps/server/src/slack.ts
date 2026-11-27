@@ -9,7 +9,7 @@ export interface SlackConfig {
   statusChannel: string;
 }
 
-export class SlackError extends Error {
+class SlackError extends Error {
   constructor(
     readonly method: string,
     readonly code: string,

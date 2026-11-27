@@ -1,4 +1,4 @@
-export interface Box {
+interface Box {
   id: number;
   name: string;
   x: number;

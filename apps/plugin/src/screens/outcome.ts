@@ -27,7 +27,7 @@ import {
 } from "./chrome";
 import { KIND_NAME, testsBadge } from "./cockpit";
 
-export const UNDO_CELLS = 26;
+const UNDO_CELLS = 26;
 
 interface Block {
   lines: string[];

@@ -8,7 +8,7 @@ import {
 } from "@oncall-hud/protocol";
 
 /** How long to wait before asking again after the server could not be reached. */
-export const UNREACHABLE_RETRY_MS = 5000;
+const UNREACHABLE_RETRY_MS = 5000;
 
 /** What the pairing screen shows. Times are this device's clock. */
 export type PairView =

@@ -16,7 +16,7 @@ export interface DeviceAuth {
   apiHeaders: Record<string, string>;
 }
 
-export const DEFAULT_SERVER_URL = "http://localhost:8787";
+const DEFAULT_SERVER_URL = "http://localhost:8787";
 
 export function parseConfig(serverUrl: string | undefined): Config {
   const raw = serverUrl === undefined || serverUrl === "" ? DEFAULT_SERVER_URL : serverUrl;

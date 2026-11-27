@@ -59,7 +59,7 @@ export const FAKE_REPOSITORY = "acme/checkout-api";
 export const FAKE_ROOT_CAUSE = "Null cart.items in v2.14.3";
 export const FAKE_FIX_SUMMARY = "Guard empty cart -> return 400";
 /** The commit the fake agent blames: the release that added the promotion. */
-export const FAKE_SUSPECT: CommitRef = {
+const FAKE_SUSPECT: CommitRef = {
   sha: "3f2a1c9b8e7d6c5b4a39281706f5e4d3c2b1a090",
   subject: "Add first-item promotion",
 };
@@ -355,7 +355,7 @@ export class FakeRepository {
 type WorkKind = "diagnose" | "revise" | "prepare" | "retest";
 
 /** The diff after a revision: one more added line, after the first one, that quotes the instruction. */
-export function tweakedDetail(detail: PullRequestDetail, instruction: string): PullRequestDetail {
+function tweakedDetail(detail: PullRequestDetail, instruction: string): PullRequestDetail {
   const added = `+    console.warn(${JSON.stringify(instruction)});`;
   const lines = [...detail.lines];
   lines.splice(lines.findIndex((line) => line.startsWith("+")) + 1, 0, added);
@@ -370,7 +370,7 @@ export function tweakedDetail(detail: PullRequestDetail, instruction: string): P
 }
 
 /** A fix line that visibly follows the instruction, so fake runs show the tweak on the lens. */
-export function tweakedFixLine(instruction: string): string {
+function tweakedFixLine(instruction: string): string {
   const words = instruction
     .trim()
     .replace(/[.!]+$/, "")

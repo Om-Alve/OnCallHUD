@@ -28,7 +28,7 @@ export type Inline = string | RichText;
 
 const MAX_TEXT = 2000;
 
-export function text(content: string): RichText {
+function text(content: string): RichText {
   return { type: "text", text: { content: content.slice(0, MAX_TEXT) } };
 }
 

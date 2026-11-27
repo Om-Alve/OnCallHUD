@@ -16,7 +16,7 @@ import {
   text,
 } from "./chrome";
 
-export const LEVEL_CELLS = 20;
+const LEVEL_CELLS = 20;
 // The width of "● " and "▶ ", so the meter starts under the headline's words.
 const LAMP_WIDTH = 26;
 

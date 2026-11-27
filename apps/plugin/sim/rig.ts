@@ -22,10 +22,10 @@ import { CONNECTION_MARK } from "../src/screens/chrome";
 import { ScriptedHub, type Snapshot } from "./hub";
 
 const PLUGIN_DIR = resolve(import.meta.dirname, "..");
-export const ARTIFACTS_DIR = resolve(PLUGIN_DIR, "../../artifacts/sim");
+const ARTIFACTS_DIR = resolve(PLUGIN_DIR, "../../artifacts/sim");
 
-export const VITE_PORT = 5183;
-export const AUTOMATION_PORT = 9911;
+const VITE_PORT = 5183;
+const AUTOMATION_PORT = 9911;
 // 8791 is taken by a long-running bridge on the development machine (docs/even-hub-notes.md).
 const DEFAULT_HUB_PORT = 8795;
 
@@ -40,7 +40,7 @@ export type InputAction =
   | "long_press_release"
   | "context_menu";
 
-export interface ConsoleEntry {
+interface ConsoleEntry {
   id: number;
   level: string;
   message: string;
@@ -55,12 +55,12 @@ export interface PageLine {
   texts: string[];
 }
 
-export interface EffectLine {
+interface EffectLine {
   id: number;
   effect: { type: string; [key: string]: unknown };
 }
 
-export interface WaitOptions {
+interface WaitOptions {
   timeoutMs?: number;
   intervalMs?: number;
 }

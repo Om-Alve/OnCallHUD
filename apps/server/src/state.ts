@@ -3,7 +3,7 @@ import { basename, dirname, extname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { type PersistedState, parsePersistedState } from "@oncall-hud/protocol";
 
-export const FIRST_INCIDENT_NUMBER = 204;
+const FIRST_INCIDENT_NUMBER = 204;
 
 /** oncall-hud/.data/state.json, git-ignored. */
 export const DEFAULT_STATE_FILE = fileURLToPath(

@@ -39,13 +39,13 @@ const PANEL_WIDTH = RIGHT - PANEL_X;
 const PANEL_TEXT_PX = PANEL_WIDTH - 10;
 // The protocol sends the series without timestamps: one value a minute, the newest last, as of
 // the board the server last built.
-export const SERIES_STEP_MS = 60_000;
+const SERIES_STEP_MS = 60_000;
 
 const ITEM_GAP = "        ";
 // Five items fit the line only with a narrower gap.
 const TIGHT_GAP = "   ";
 
-export function menuLabel(item: MenuItem, incident: DecisionIncident): string {
+function menuLabel(item: MenuItem, incident: DecisionIncident): string {
   switch (item) {
     case "fix":
       return incident.stage.phase === "ready" && incident.stage.revert !== undefined
@@ -64,7 +64,7 @@ export function menuLabel(item: MenuItem, incident: DecisionIncident): string {
   }
 }
 
-export function menuLine(menu: MenuItem[], cursor: MenuItem, incident: DecisionIncident): string {
+function menuLine(menu: MenuItem[], cursor: MenuItem, incident: DecisionIncident): string {
   return menu
     .map((item) => `${item === cursor ? CURSOR : NO_CURSOR}${menuLabel(item, incident)}`)
     .join(menu.length > 4 ? TIGHT_GAP : ITEM_GAP);
@@ -100,7 +100,7 @@ const STATUS_WORD = {
  * tested. A lone fix reads as before ("PR #41 · Tests 18/18 √"); otherwise the kind leads
  * ("Revert #42 · 17/17 √", "Rollback · preparing…").
  */
-export function slotBadge(incident: DecisionIncident, kind: ProposalKind): string {
+function slotBadge(incident: DecisionIncident, kind: ProposalKind): string {
   const stage = incident.stage;
   const slot =
     stage.phase === "regressed" ? stage.rollback : kind === "fix" ? stage.fix : stage.revert;
@@ -157,7 +157,7 @@ export function rateWithTrend(series: number[]): string {
 }
 
 /** "peak 61/min ▲ · 13:59–14:05", the series ending at `end`. */
-export function rateLegend(series: number[], end: number): string {
+function rateLegend(series: number[], end: number): string {
   const rate = peakRate(series);
   if (rate === null) return "… loading the error rate";
   const start = end - (series.length - 1) * SERIES_STEP_MS;
@@ -176,7 +176,7 @@ function sparkline(series: number[]): Uint8Array {
 }
 
 /** The incident's title: severity, service, id, and how many Sentry issues it covers. */
-export function incidentTitle(incident: Incident): string {
+function incidentTitle(incident: Incident): string {
   const errors = incident.issues.length > 1 ? ` · ${incident.issues.length} errors` : "";
   return `[${incident.severity}] ${incident.service} · ${incident.incidentId}${errors}`;
 }

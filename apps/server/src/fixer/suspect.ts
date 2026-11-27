@@ -7,7 +7,7 @@ const SUBJECT_MAX_CHARS = 200;
  * Lines of `base`, by path, that the uncommitted change replaces or deletes. A hunk that only
  * adds lines counts the lines on either side of where it adds them.
  */
-export async function touchedLines(ws: Workspace, base: string): Promise<Map<string, Set<number>>> {
+async function touchedLines(ws: Workspace, base: string): Promise<Map<string, Set<number>>> {
   const diff = await ws.git(["diff", "-U0", "--no-color", "--no-ext-diff", base]);
   const touched = new Map<string, Set<number>>();
   let lines: Set<number> | undefined;

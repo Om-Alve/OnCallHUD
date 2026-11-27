@@ -1,7 +1,7 @@
 import Anthropic from "@anthropic-ai/sdk";
 import type { Model, ModelReply } from "./agent";
 
-export type Effort = "low" | "medium" | "high";
+type Effort = "low" | "medium" | "high";
 
 export interface AnthropicModelOptions {
   apiKey: string;

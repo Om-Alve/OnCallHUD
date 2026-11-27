@@ -17,7 +17,7 @@ import {
   fakeSha,
 } from "./fakes";
 
-export function sampleFix(overrides: Partial<Proposal> = {}): Proposal {
+function sampleFix(overrides: Partial<Proposal> = {}): Proposal {
   return {
     summary: FAKE_FIX_SUMMARY,
     pullRequest: {
@@ -75,7 +75,7 @@ export function sampleReady(alert: AlertFacts, openedAt: number): IncidentIn<"re
   };
 }
 
-export function sampleMerged(mergedAt: number, proposal: Proposal = sampleFix()): MergedChange {
+function sampleMerged(mergedAt: number, proposal: Proposal = sampleFix()): MergedChange {
   return {
     kind: "fix",
     proposal: { ...proposal, pullRequest: { ...proposal.pullRequest, status: "MERGED" } },

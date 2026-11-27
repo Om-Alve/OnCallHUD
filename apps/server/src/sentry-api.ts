@@ -13,11 +13,11 @@ export interface SentryApiOptions {
   now?: () => number;
 }
 
-export const SERIES_MINUTES = 15;
+const SERIES_MINUTES = 15;
 const MINUTE_MS = 60_000;
 
 /** A Sentry failure with a one-line message a person can act on. */
-export class SentryApiError extends Error {
+class SentryApiError extends Error {
   constructor(message: string) {
     super(message);
     this.name = "SentryApiError";
@@ -43,7 +43,7 @@ function base64Url(value: unknown): string {
 }
 
 /** A client-secret JWT, which Sentry accepts in exchange for a new token of the installation. */
-export function clientSecretJwt(clientId: string, clientSecret: string, nowMs: number): string {
+function clientSecretJwt(clientId: string, clientSecret: string, nowMs: number): string {
   const issuedAt = Math.floor(nowMs / 1000);
   const unsigned = `${base64Url({ alg: "HS256", typ: "JWT" })}.${base64Url({
     iss: clientId,
@@ -57,7 +57,7 @@ export function clientSecretJwt(clientId: string, clientSecret: string, nowMs: n
 }
 
 /** Errors per minute from an events-stats response, one slot per minute from startMs. */
-export function toPerMinuteSeries(response: unknown, startMs: number): number[] {
+function toPerMinuteSeries(response: unknown, startMs: number): number[] {
   const { data } = EventsStatsSchema.parse(response);
   const series: number[] = new Array(SERIES_MINUTES).fill(0);
   for (const [seconds, values] of data) {

@@ -12,7 +12,7 @@ import {
   type RecentIncident,
 } from "@oncall-hud/protocol";
 
-export function inPhase<P extends Phase>(incident: Incident, phase: P): incident is IncidentIn<P> {
+function inPhase<P extends Phase>(incident: Incident, phase: P): incident is IncidentIn<P> {
   return incident.stage.phase === phase;
 }
 
@@ -50,7 +50,7 @@ export type CardNav =
  * The wearer's local state for each open phase. Indexing it with a phase that has no entry is a
  * type error, so a phase added to the protocol does not compile until it is given one here.
  */
-export interface NavByPhase {
+interface NavByPhase {
   queued: null;
   diagnosing: null;
   ready: CardNav;
@@ -69,7 +69,7 @@ export type OpenCard = {
 export type CardOf<P extends OpenPhase> = Extract<OpenCard, { phase: P }>;
 
 /** A focused incident that has closed: it stays until a tap, drawn from the board's `recent`. */
-export type ClosedCard = { phase: "closed"; recent: RecentIncident };
+type ClosedCard = { phase: "closed"; recent: RecentIncident };
 
 export type Card = OpenCard | ClosedCard;
 
@@ -84,7 +84,7 @@ export interface Lens {
 
 export const initialLens: Lens = { focus: null, inboxCursor: null, seen: new Set() };
 
-export const PR_CHANGED = "The PR changed since the lens showed it";
+const PR_CHANGED = "The PR changed since the lens showed it";
 
 export type DecisionIncident = IncidentIn<"ready"> | IncidentIn<"regressed">;
 
@@ -295,7 +295,7 @@ export function inboxCursorIndex(lens: Lens, board: BoardMessage): number {
 }
 
 /** The first row shown: the cursor stays in view and the window never shows past the end. */
-export function inboxStart(cursor: number, total: number): number {
+function inboxStart(cursor: number, total: number): number {
   return Math.max(0, Math.min(cursor - (INBOX_ROWS - 1), total - INBOX_ROWS));
 }
 

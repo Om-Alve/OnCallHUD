@@ -17,7 +17,7 @@ export interface Handles {
 
 export const DEFAULT_HANDLES: Handles = { onCall: "@om", backup: "@maya" };
 
-export function testsText(tests: TestRun): string {
+function testsText(tests: TestRun): string {
   return tests.kind === "counted"
     ? `${tests.passed}/${tests.total} tests ✓`
     : `${tests.command} passed ✓`;

@@ -3,7 +3,7 @@ import type { HttpFetch } from "../ports";
 
 // 2026-03-11 is the newest Notion-Version: databases are containers of data sources,
 // rows live in a data source, and trash is reported as `in_trash`.
-export const NOTION_VERSION = "2026-03-11";
+const NOTION_VERSION = "2026-03-11";
 const BASE_URL = "https://api.notion.com/v1";
 const RETRYABLE = new Set([429, 500, 502, 503, 504]);
 const MAX_ATTEMPTS = 4;
@@ -76,7 +76,7 @@ const DataSourceSchema = z.object({
 });
 export type DataSourceResponse = z.infer<typeof DataSourceSchema>;
 
-export class NotionError extends Error {
+class NotionError extends Error {
   constructor(
     readonly status: number,
     readonly code: string,

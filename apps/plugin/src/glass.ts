@@ -20,7 +20,7 @@ export type GlassBridge = Pick<
 >;
 
 /** The bridge call that put a page on the lens; "patch" means text upgrades and image resends only. */
-export type ApplyVia = "create" | "rebuild" | "patch";
+type ApplyVia = "create" | "rebuild" | "patch";
 
 export interface GlassDriverOptions {
   onApplied?: (page: Page, via: ApplyVia) => void;

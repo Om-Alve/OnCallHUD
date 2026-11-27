@@ -1,20 +1,20 @@
 import { z } from "zod";
 import { FIX_MAX_CHARS, ROOT_CAUSE_MAX_CHARS } from "./glass";
 
-export const ProgressStepSchema = z.object({
+const ProgressStepSchema = z.object({
   id: z.string().min(1),
   label: z.string(),
   status: z.enum(["running", "done", "failed"]),
 });
 export type ProgressStep = z.infer<typeof ProgressStepSchema>;
 
-export const PullRequestStatusSchema = z.enum(["DRAFT", "APPROVED", "MERGED", "CLOSED"]);
+const PullRequestStatusSchema = z.enum(["DRAFT", "APPROVED", "MERGED", "CLOSED"]);
 export type PullRequestStatus = z.infer<typeof PullRequestStatusSchema>;
 
 export const PR_DETAIL_MAX_LINES = 120;
 export const PR_DETAIL_LINE_MAX_CHARS = 160;
 
-export const ChangedFileSchema = z.object({
+const ChangedFileSchema = z.object({
   path: z.string().min(1),
   additions: z.number().int().nonnegative(),
   deletions: z.number().int().nonnegative(),
@@ -22,7 +22,7 @@ export const ChangedFileSchema = z.object({
 export type ChangedFile = z.infer<typeof ChangedFileSchema>;
 
 /** What the wearer can scroll through before merging: the PR title, its files and a compact diff. */
-export const PullRequestDetailSchema = z.object({
+const PullRequestDetailSchema = z.object({
   title: z.string(),
   files: z.array(ChangedFileSchema),
   /** One entry per diff line: "@@ …" hunk headers and lines starting with "+", "-" or " ". */
@@ -32,7 +32,7 @@ export const PullRequestDetailSchema = z.object({
 });
 export type PullRequestDetail = z.infer<typeof PullRequestDetailSchema>;
 
-export const MatchedRunbookSchema = z.object({
+const MatchedRunbookSchema = z.object({
   title: z.string(),
   notionPageId: z.string(),
   steps: z.array(z.string()),
@@ -40,11 +40,11 @@ export const MatchedRunbookSchema = z.object({
 });
 export type MatchedRunbook = z.infer<typeof MatchedRunbookSchema>;
 
-export const TweakSourceSchema = z.enum(["voice", "text"]);
+const TweakSourceSchema = z.enum(["voice", "text"]);
 export type TweakSource = z.infer<typeof TweakSourceSchema>;
 
 /** A revision Claude made to the fix at the wearer's request. */
-export const AppliedTweakSchema = z.strictObject({
+const AppliedTweakSchema = z.strictObject({
   instruction: z.string().min(1),
   /** Absent when the request did not say how it was made. */
   via: TweakSourceSchema.optional(),
@@ -55,7 +55,7 @@ export type AppliedTweak = z.infer<typeof AppliedTweakSchema>;
 export const IncidentIdSchema = z.string().min(1);
 export const ShaSchema = z.string().regex(/^[0-9a-f]{40}$/);
 
-export const SeveritySchema = z.enum(["P1", "P2"]);
+const SeveritySchema = z.enum(["P1", "P2"]);
 export type Severity = z.infer<typeof SeveritySchema>;
 
 export const AlertLevelSchema = z.enum(["fatal", "error", "warning", "info", "debug"]);
@@ -73,7 +73,7 @@ export const DeviceIdentitySchema = z.strictObject({
 });
 export type DeviceIdentity = z.infer<typeof DeviceIdentitySchema>;
 
-export const StackFrameSchema = z.strictObject({
+const StackFrameSchema = z.strictObject({
   /** As the SDK reported it, often an absolute path on the crashing host. */
   file: z.string().min(1),
   line: z.number().int(),
@@ -106,7 +106,7 @@ export const AlertFactsSchema = z.strictObject({
 export type AlertFacts = z.infer<typeof AlertFactsSchema>;
 
 /** One Sentry issue an incident covers. */
-export const IssueSchema = z.strictObject({
+const IssueSchema = z.strictObject({
   issueId: z.string().min(1),
   title: z.string(),
   culprit: z.string(),
@@ -120,14 +120,14 @@ export const IssueSchema = z.strictObject({
 export type Issue = z.infer<typeof IssueSchema>;
 
 /** The commit the agent named as the one that introduced the bug. */
-export const CommitRefSchema = z.strictObject({
+const CommitRefSchema = z.strictObject({
   sha: ShaSchema,
   subject: z.string().max(200),
 });
 export type CommitRef = z.infer<typeof CommitRefSchema>;
 
 /** The main branch as this incident last heard of it. */
-export const MainRefSchema = z.strictObject({
+const MainRefSchema = z.strictObject({
   sha: ShaSchema,
   /** The incident whose merge moved main there; absent when someone else pushed. */
   mergedBy: IncidentIdSchema.optional(),
@@ -144,7 +144,7 @@ export const TEST_COMMAND_MAX_CHARS = 200;
  * policy file, or the default). "uncounted" is a command that exited 0 under a policy that
  * judges only the exit code: it passed and there is no count, which is not the same as 0 of 0.
  */
-export const TestRunSchema = z.discriminatedUnion("kind", [
+const TestRunSchema = z.discriminatedUnion("kind", [
   z.strictObject({
     kind: z.literal("counted"),
     command: z.string().min(1).max(TEST_COMMAND_MAX_CHARS),
@@ -164,7 +164,7 @@ export function testsPassed(tests: TestRun): boolean {
 }
 
 /** A proposal's Draft PR. The test result lives on the proposal, not here. */
-export const PullRequestSchema = z.strictObject({
+const PullRequestSchema = z.strictObject({
   number: z.number().int().positive(),
   url: z.string(),
   branch: z.string(),
@@ -195,7 +195,7 @@ const retestingShape = {
 };
 
 /** The agent's fix. It always has a PR: a fix only exists once the agent submitted one. */
-export const FixSlotSchema = z.discriminatedUnion("status", [
+const FixSlotSchema = z.discriminatedUnion("status", [
   z.strictObject({ status: z.literal("tested"), proposal: ProposalSchema }),
   z.strictObject({
     status: z.literal("revising"),
@@ -227,20 +227,20 @@ function preparedSlotVariants<T extends z.core.$ZodLooseShape>(extra: T) {
 }
 
 /** The revert of the commit the agent named, offered beside the fix. */
-export const RevertSlotSchema = z.discriminatedUnion(
+const RevertSlotSchema = z.discriminatedUnion(
   "status",
   preparedSlotVariants({ commit: CommitRefSchema }),
 );
 export type RevertSlot = z.infer<typeof RevertSlotSchema>;
 
 /** The revert of what was merged, offered when errors continued after the merge. */
-export const RollbackSlotSchema = z.discriminatedUnion("status", preparedSlotVariants({}));
+const RollbackSlotSchema = z.discriminatedUnion("status", preparedSlotVariants({}));
 export type RollbackSlot = z.infer<typeof RollbackSlotSchema>;
 
 export type Slot = FixSlot | RevertSlot | RollbackSlot;
 
 /** What a merge put on main. */
-export const MergedChangeSchema = z.strictObject({
+const MergedChangeSchema = z.strictObject({
   kind: ProposalKindSchema,
   proposal: ProposalSchema,
   mergeSha: ShaSchema,
@@ -249,19 +249,19 @@ export const MergedChangeSchema = z.strictObject({
 });
 export type MergedChange = z.infer<typeof MergedChangeSchema>;
 
-export const QueuedStageSchema = z.strictObject({
+const QueuedStageSchema = z.strictObject({
   phase: z.literal("queued"),
   /** When it was queued; the inbox orders by `openedAt`, not this. */
   queuedAt: z.number(),
 });
 
-export const DiagnosingStageSchema = z.strictObject({
+const DiagnosingStageSchema = z.strictObject({
   phase: z.literal("diagnosing"),
   startedAt: z.number(),
   steps: z.array(ProgressStepSchema),
 });
 
-export const ReadyStageSchema = z
+const ReadyStageSchema = z
   .strictObject({
     phase: z.literal("ready"),
     rootCause: z.string().min(1).max(ROOT_CAUSE_MAX_CHARS),
@@ -275,7 +275,7 @@ export const ReadyStageSchema = z
   });
 export type ReadyStage = z.infer<typeof ReadyStageSchema>;
 
-export const RegressedStageSchema = z.strictObject({
+const RegressedStageSchema = z.strictObject({
   phase: z.literal("regressed"),
   merged: MergedChangeSchema,
   rollback: RollbackSlotSchema,
@@ -285,13 +285,11 @@ export const RegressedStageSchema = z.strictObject({
 export type RegressedStage = z.infer<typeof RegressedStageSchema>;
 
 /** The accepted proposal and the stage to go back to on undo, a refused merge or a moved main. */
-export const AcceptedSchema = z.discriminatedUnion("kind", [
+const AcceptedSchema = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("fix"), before: ReadyStageSchema }),
   z.strictObject({ kind: z.literal("revert"), before: ReadyStageSchema }),
   z.strictObject({ kind: z.literal("rollback"), before: RegressedStageSchema }),
 ]);
-export type Accepted = z.infer<typeof AcceptedSchema>;
-
 export const EscalationReasonSchema = z.enum([
   /** The engineer rejected the proposals; every PR was closed. */
   "rejected",
@@ -302,13 +300,13 @@ export const EscalationReasonSchema = z.enum([
 ]);
 export type EscalationReason = z.infer<typeof EscalationReasonSchema>;
 
-export const ResolvedStageSchema = z.strictObject({
+const ResolvedStageSchema = z.strictObject({
   phase: z.literal("resolved"),
   merged: MergedChangeSchema,
   resolvedAt: z.number(),
 });
 
-export const EscalatedStageSchema = z.strictObject({
+const EscalatedStageSchema = z.strictObject({
   phase: z.literal("escalated"),
   reason: EscalationReasonSchema,
   escalatedAt: z.number(),
@@ -319,7 +317,7 @@ export const EscalatedStageSchema = z.strictObject({
   rollback: MergedChangeSchema.optional(),
 });
 
-export const FailedStageSchema = z.strictObject({
+const FailedStageSchema = z.strictObject({
   phase: z.literal("failed"),
   reason: z.string(),
   failedAt: z.number(),
@@ -344,7 +342,7 @@ export function closedAt(stage: ClosedStage): number {
   }
 }
 
-export const StageSchema = z.discriminatedUnion("phase", [
+const StageSchema = z.discriminatedUnion("phase", [
   QueuedStageSchema,
   DiagnosingStageSchema,
   ReadyStageSchema,
@@ -399,7 +397,7 @@ export const IncidentSchema = z.strictObject({
 export type Incident = z.infer<typeof IncidentSchema>;
 export type IncidentIn<P extends Phase> = Incident & { stage: StageIn<P> };
 
-export const OPEN_PHASES = [
+const OPEN_PHASES = [
   "queued",
   "diagnosing",
   "ready",

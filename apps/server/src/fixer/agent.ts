@@ -20,7 +20,7 @@ export interface Model {
   }): Promise<ModelReply>;
 }
 
-export interface Submission {
+interface Submission {
   rootCauseOneLiner: string;
   proposedFixOneLiner: string;
   prTitle: string;
@@ -29,7 +29,7 @@ export interface Submission {
   suspectCommit?: string;
 }
 
-export interface SubmitRules {
+interface SubmitRules {
   /** Ref the branch is compared against to prove a source file changed. */
   baseRef: string;
   /** Test count before this run's edits. */
@@ -50,7 +50,7 @@ export class AgentFailed extends Error {}
 
 const SUBMIT = "submit";
 
-export const TOOLS: Anthropic.Tool[] = [
+const TOOLS: Anthropic.Tool[] = [
   {
     name: "read_file",
     description: "Read a UTF-8 file from the repository. Paths are relative to the repo root.",
@@ -117,7 +117,7 @@ const SubmitInput = z.object({
 });
 
 /** The tools with `submit` also taking the commit that introduced the bug, for a diagnosis. */
-export const DIAGNOSE_TOOLS: Anthropic.Tool[] = TOOLS.map((tool) =>
+const DIAGNOSE_TOOLS: Anthropic.Tool[] = TOOLS.map((tool) =>
   tool.name === SUBMIT
     ? {
         ...tool,
@@ -156,7 +156,7 @@ function parseInput<T>(schema: z.ZodType<T>, input: unknown, tool: string): T {
   return parsed.data;
 }
 
-export function describeTests(run: TestRun): string {
+function describeTests(run: TestRun): string {
   const timedOut = run.timedOut ? " (timed out)" : "";
   const head = run.counted
     ? `passed ${run.passed}/${run.total}, failed ${run.failed}${timedOut}`

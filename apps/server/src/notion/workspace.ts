@@ -2,7 +2,7 @@ import type { NotionClient } from "./client";
 
 export const RUNBOOKS_TITLE = "Runbooks";
 export const INCIDENT_LOG_TITLE = "Incident Log";
-export const SETUP_COMMAND = "pnpm --filter @oncall-hud/server notion:setup";
+const SETUP_COMMAND = "pnpm --filter @oncall-hud/server notion:setup";
 
 export const RUNBOOK = {
   title: "Runbook",

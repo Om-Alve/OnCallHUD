@@ -430,7 +430,7 @@ export function gitRemoteUrl(repo: string): string {
  * Environment that lets git authenticate to github.com with the token, without putting the
  * token in a remote URL, a command line or a config file on disk.
  */
-export function gitAuthEnv(token: string): Record<string, string> {
+function gitAuthEnv(token: string): Record<string, string> {
   const basic = Buffer.from(`x-access-token:${token}`).toString("base64");
   return {
     GIT_CONFIG_COUNT: "1",

@@ -13,7 +13,7 @@ import {
 import { RecentIncidentSchema } from "./messages";
 
 /** What the server keeps about an open incident that the incident itself does not carry. */
-export const IncidentNotesSchema = z.strictObject({
+const IncidentNotesSchema = z.strictObject({
   incidentId: IncidentIdSchema,
   /** The agent's one-line cause. The stage drops it after the accept; the post-mortem needs it. */
   rootCause: z.string().min(1).optional(),
@@ -25,7 +25,7 @@ export const IncidentNotesSchema = z.strictObject({
  * A branch the workshop pushed for an incident, recorded before each push so that a push the
  * server never heard the end of can be told from someone else's, and nothing it created is lost.
  */
-export const BranchRecordSchema = z.strictObject({
+const BranchRecordSchema = z.strictObject({
   incidentId: IncidentIdSchema,
   kind: ProposalKindSchema,
   branch: z.string().min(1),
@@ -37,7 +37,7 @@ export const BranchRecordSchema = z.strictObject({
 export type BranchRecord = z.infer<typeof BranchRecordSchema>;
 
 /** The closed incident an issue last belonged to, for a repeat's previousIncidentId. */
-export const ClosedIssueSchema = z.strictObject({
+const ClosedIssueSchema = z.strictObject({
   issueId: z.string().min(1),
   incidentId: IncidentIdSchema,
 });
@@ -47,7 +47,7 @@ export const ClosedIssueSchema = z.strictObject({
  * page to the backup), the post-mortem, the needs-human mark. Kept until done, so a close the
  * process did not outlive is finished at the next start.
  */
-export const OwedEffectSchema = z.discriminatedUnion("kind", [
+const OwedEffectSchema = z.discriminatedUnion("kind", [
   z.strictObject({
     kind: z.literal("chat"),
     incidentId: IncidentIdSchema,
@@ -107,7 +107,7 @@ function openIncidentsHaveAlerts(
  * them again and restart their work; closed incidents survive as `recent` and `closedIssues`,
  * and their branches until they are deleted.
  */
-export const PersistedStateSchema = z
+const PersistedStateSchema = z
   .strictObject({
     version: z.literal(3),
     ...v2Shape,

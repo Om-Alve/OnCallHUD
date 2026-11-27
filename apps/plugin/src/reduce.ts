@@ -26,7 +26,7 @@ import {
 import { advanceVoice, leaveVoice, voiceAfterSocketLoss, voiceTickIn, withLevel } from "./voice";
 
 /** Frame time for the hold and undo bars; the hold threshold itself is scheduled exactly. */
-export const ANIMATION_FRAME_MS = 100;
+const ANIMATION_FRAME_MS = 100;
 const SECOND_MS = 1000;
 const MINUTE_MS = 60_000;
 const HYDRATE: Effect = { type: "hydrate" };
@@ -77,7 +77,7 @@ function errorAfterBoard(state: AppState, lens: Lens): string | null {
 }
 
 /** How long after the socket opens the plugin waits for a board before asking over HTTP. */
-export const HYDRATE_AFTER_OPEN_MS = 1000;
+const HYDRATE_AFTER_OPEN_MS = 1000;
 
 function acceptNav(lens: Lens): Extract<CardNav, { open: "accept" }> | null {
   const card = lens.focus;

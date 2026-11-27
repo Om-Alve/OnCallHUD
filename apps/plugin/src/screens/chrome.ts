@@ -22,8 +22,7 @@ export const CONNECTION_MARK: Record<ConnectionStatus, string> = {
 export const CHAT = "Slack";
 
 /** The hint while the lens shows the snapshot saved before a restart. */
-export const restoredHint = (savedAt: number) =>
-  `Saved ${formatClock(savedAt)} · waiting for the server`;
+const restoredHint = (savedAt: number) => `Saved ${formatClock(savedAt)} · waiting for the server`;
 
 export const LEFT = 16;
 export const RIGHT = 560;
@@ -105,14 +104,14 @@ function badgeText(title: string, badge: OthersBadge, width: number): string {
  * The title on the left and, on a card, the other open incidents on the right. The card's own
  * title is cut only when even the bare count does not fit beside it.
  */
-export function titleLine(title: string, badge: OthersBadge | string | null): string {
+function titleLine(title: string, badge: OthersBadge | string | null): string {
   if (badge === null) return fitWidth(title, TEXT_PX);
   const right = typeof badge === "string" ? badge : badgeText(title, badge, TEXT_PX);
   return spread(fitWidth(title, TEXT_PX - textWidth(right) - 20), right, TEXT_PX);
 }
 
 /** The hint text on the left of the bottom line and the clock with the connection mark on the right. */
-export function hintLine(hint: string, now: number, connection: ConnectionStatus): string {
+function hintLine(hint: string, now: number, connection: ConnectionStatus): string {
   const status = `${formatClock(now)}   ${CONNECTION_MARK[connection]}`;
   // The status ends at the right edge, so a wide clock ("22:30") cannot push it onto a new line.
   return spread(fitWidth(hint, STATUS_X - LEFT - 20), status, FULL_WIDTH);

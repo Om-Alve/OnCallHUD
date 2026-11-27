@@ -46,9 +46,9 @@ function upgradeDevice(
 
 type AppEnv = { Variables: { device: DeviceIdentity } };
 
-export type AppAuth = Omit<AuthRoutesOptions, "ownerSecret" | "log">;
+type AppAuth = Omit<AuthRoutesOptions, "ownerSecret" | "log">;
 
-export function createApp(
+function createApp(
   service: IncidentService,
   config: Config,
   auth: AppAuth,

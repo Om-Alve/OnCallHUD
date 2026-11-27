@@ -38,7 +38,7 @@ export interface SourceControl {
   discardBranch(branch: string, note: string): Promise<void>;
 }
 
-export const HEAD_MOVED_NOTICE = "PR changed after tests ran. Review it again.";
+const HEAD_MOVED_NOTICE = "PR changed after tests ran. Review it again.";
 /** The PR's head is a later commit the workshop tested and pushed, whose result was lost. */
 export const RECOVERED_NOTICE = "PR got a tested update. Review it again.";
 
@@ -57,7 +57,7 @@ export class HeadMovedError extends Error {
  * Who a message is for: the incident's thread, or the thread and the status channel too. An
  * adapter decides how; one whose two channels are the same may post once.
  */
-export type ChatAudience = "incidents" | "incidents+status";
+type ChatAudience = "incidents" | "incidents+status";
 
 export interface ChatPost {
   audience: ChatAudience;

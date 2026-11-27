@@ -20,7 +20,7 @@ export interface RunResult {
   timedOut: boolean;
 }
 
-export interface RunOptions {
+interface RunOptions {
   cwd: string;
   env: Record<string, string>;
   timeoutMs: number;
@@ -28,7 +28,7 @@ export interface RunOptions {
 }
 
 /** Runs a command without a shell, kills its whole process group on timeout or abort. */
-export function run(command: string, args: string[], options: RunOptions): Promise<RunResult> {
+function run(command: string, args: string[], options: RunOptions): Promise<RunResult> {
   return new Promise((resolvePromise, reject) => {
     const child = spawn(command, args, {
       cwd: options.cwd,
@@ -72,7 +72,7 @@ export function run(command: string, args: string[], options: RunOptions): Promi
 }
 
 /** Only what the toolchains need; no tokens or keys reach code that runs in the workspace. */
-export function sandboxEnv(): Record<string, string> {
+function sandboxEnv(): Record<string, string> {
   const env: Record<string, string> = {};
   for (const key of ["PATH", "HOME", "TMPDIR", "LANG", "SystemRoot"]) {
     const value = process.env[key];

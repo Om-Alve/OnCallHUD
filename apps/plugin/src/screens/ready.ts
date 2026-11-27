@@ -30,7 +30,7 @@ import { testResult } from "./cockpit";
 const HOLD_CELLS = 20;
 const ACTION_KEY_WIDTH = 96;
 /** The room for an action's text, right of its key. */
-export const ACTION_PX = TEXT_PX - ACTION_KEY_WIDTH;
+const ACTION_PX = TEXT_PX - ACTION_KEY_WIDTH;
 const IDLE_CAPTION = "Hold 2 s to merge · 3 s to undo";
 
 function holdState(
@@ -76,7 +76,7 @@ const MERGE_WHAT: Record<ProposalKind, string> = {
 };
 
 /** "Merge revert PR #42 · npm test 17/17 √": the command is cut, never the PR or the result. */
-export function mergeRow(kind: ProposalKind, proposal: Proposal): string {
+function mergeRow(kind: ProposalKind, proposal: Proposal): string {
   const head = `Merge ${MERGE_WHAT[kind]} #${proposal.pullRequest.number} · `;
   const result = ` ${testResult(proposal.tests)}`;
   const room = ACTION_PX - textWidth(head) - textWidth(result);
@@ -238,7 +238,7 @@ export function renderKeepConfirm(
 }
 
 /** Lines in the step list. The selected step may take two of them, every other step takes one. */
-export const RUNBOOK_LINES = 6;
+const RUNBOOK_LINES = 6;
 const CURSOR_WIDTH = 26;
 const CHECK_WIDTH = 30;
 const STEP_X = LEFT + CURSOR_WIDTH + CHECK_WIDTH;
@@ -249,7 +249,7 @@ const STEP_TEXT_PX = RIGHT - STEP_X - 12;
  * step is cut to one line, so the window holds five or six steps. It moves only when the cursor
  * would leave it, and keeps one step of look-ahead below the cursor.
  */
-export function runbookWindow(step: number, total: number, selectedLines: number): number {
+function runbookWindow(step: number, total: number, selectedLines: number): number {
   const rows = RUNBOOK_LINES - (selectedLines - 1);
   if (total <= rows) return 0;
   return Math.max(0, Math.min(step - (rows - 2), total - rows));
@@ -328,14 +328,14 @@ const TIERS: { tier: Tier; id: number; brightness: Brightness }[] = [
   { tier: "removed", id: 8, brightness: 0 },
 ];
 
-export interface PrRow {
+interface PrRow {
   tier: Tier;
   marker: string;
   text: string;
 }
 
 /** One diff line for the lens: a file heading, a hunk start, or code with half its indentation. */
-export function prRow(line: string): PrRow {
+function prRow(line: string): PrRow {
   const fit = (value: string) => fitToBytes(fitWidth(value, CODE_PX), ROW_MAX_BYTES);
   if (line.startsWith("@@")) return { tier: "context", marker: "", text: fit(line) };
   // A blank context line arrives as "" once the lens mapping has trimmed its trailing space.
