@@ -109,7 +109,7 @@ Set `GITHUB_REPO` with either the App group or `GITHUB_TOKEN`. The App wins when
 | --- | --- |
 | `ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL` | The Claude group: both or neither. |
 | `ANTHROPIC_BASE_URL` | Optional. |
-| `ANTHROPIC_EFFORT` | Optional. `low`, `medium` or `high`. Default `low`. |
+| `ANTHROPIC_EFFORT` | Optional. `low`, `medium` or `high`. Default `medium`. |
 | `FIXER_MAX_TURNS` | The agent's turn limit for one run. Default 80. |
 | `FIXER_BUDGET_MS` | The agent's time budget for one run. Default 900000 (15 minutes). |
 

@@ -99,7 +99,7 @@ const EnvSchema = z.object({
         .filter((service) => service.length > 0),
     ),
   ANTHROPIC_BASE_URL: z.preprocess(unsetIfBlank, z.string().optional()),
-  ANTHROPIC_EFFORT: z.enum(["low", "medium", "high"]).default("low"),
+  ANTHROPIC_EFFORT: z.enum(["low", "medium", "high"]).default("medium"),
   FIXER_MAX_TURNS: z.coerce.number().int().positive().default(80),
   FIXER_BUDGET_MS: z.coerce.number().int().positive().default(900_000),
   GITHUB_REPO: z.preprocess(
