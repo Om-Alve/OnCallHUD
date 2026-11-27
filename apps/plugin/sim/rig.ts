@@ -110,6 +110,7 @@ export interface Rig extends BaseRig {
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const STORAGE_FLUSH_MS = 2000;
 
 function hubPort(): number {
   const raw = process.env.SIM_HUB_PORT;
@@ -473,7 +474,14 @@ async function run<R>(
     };
 
     const rig = makeRig(backend.url, backend.ownerSecret, await backend.apiToken(), relaunch);
-    await backend.pairPlugin?.(rig);
+    if (backend.pairPlugin !== undefined) {
+      await backend.pairPlugin(rig);
+      // Launched again, the plugin starts from its stored token, so the body sees it come up
+      // paired from the first page, as a scenario did when the token was built in. The WebView
+      // writes localStorage to disk a moment after setItem; killed sooner, it forgets the token.
+      await sleep(STORAGE_FLUSH_MS);
+      await relaunch();
+    }
     await body(makeBody(rig));
     await backend.verify?.();
     console.log(`${name}: PASS`);
