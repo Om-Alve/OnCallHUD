@@ -6,8 +6,9 @@ import { fitWidth, glassText } from "../text";
 import type { ScreenId } from "../view";
 import { BODY_TOP, chrome, type Hint, LEFT, quietHint, RIGHT, text } from "./chrome";
 import { peakRate } from "./cockpit";
+import { alertLine } from "./inbox";
 
-export const DIAGNOSIS_ROWS = 5;
+export const DIAGNOSIS_ROWS = 4;
 const MARK_WIDTH = 30;
 const LABEL_X = LEFT + MARK_WIDTH;
 const LABEL_PX = RIGHT - LABEL_X - 12;
@@ -20,7 +21,8 @@ const MARK: Record<ProgressStep["status"], string> = {
   failed: "×",
 };
 
-/** The layout of a card waiting on an agent: a mark per row, the rows, and the incident's facts. */
+/** The layout of a card waiting on an agent: a mark per row, the rows, what the alert says broke,
+ * and the incident's facts. */
 function agentPage(
   screen: ScreenId,
   state: AppState,
@@ -53,9 +55,19 @@ function agentPage(
     }),
     text({
       id: 7,
+      name: "alert",
+      x: LEFT,
+      y: 170,
+      width: RIGHT - LEFT,
+      lines: 1,
+      content: alertLine(incident.issues[0] as Incident["issues"][number], RIGHT - LEFT - 12),
+      brightness: 3,
+    }),
+    text({
+      id: 8,
       name: "meta",
       x: LEFT,
-      y: 204,
+      y: 205,
       width: RIGHT - LEFT,
       lines: 1,
       content: [incident.incidentId, `opened ${formatClock(incident.openedAt)}`, rate]
@@ -96,7 +108,7 @@ export function renderQueued(
 ): Page {
   const busy = board.incidents
     .filter((i) => i.stage.phase === "diagnosing")
-    .map((i) => i.incidentId);
+    .map((i) => `${i.incidentId} ${i.service}`);
   const queued = board.incidents.filter((i) => i.stage.phase === "queued");
   const place = Math.max(
     0,

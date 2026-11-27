@@ -168,7 +168,8 @@ describe("the screens", () => {
     );
     expect(texts(queued).slice(3)).toEqual([
       "○",
-      "Waiting for a free agent\n1 of 2 agents busy: INC-215\nNext in line",
+      "Waiting for a free agent\n1 of 2 agents busy: INC-215 checkout-api\nNext in line",
+      "TimeoutError: query exceeded 5000 ms · GET /search",
       "INC-216 · opened 19:14 · peak 3/min ▲",
       "Nothing to do · 2×TAP inbox                                   19:20   WS √",
     ]);
