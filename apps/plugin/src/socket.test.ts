@@ -62,6 +62,15 @@ function harness() {
   };
 }
 
+const EMPTY_BOARD = {
+  type: "BOARD",
+  serverTime: 1,
+  services: ["api"],
+  agents: { running: 0, max: 2 },
+  incidents: [],
+  recent: [],
+};
+
 describe("HudSocket", () => {
   it("offers the HUD token as a subprotocol on every connect", () => {
     const h = harness();
@@ -104,7 +113,7 @@ describe("HudSocket", () => {
     h.client.start();
     h.open();
     h.latest().handlers.message(
-      JSON.stringify({ type: "STANDBY", serverTime: 1, services: ["api"], recent: [] }),
+      JSON.stringify(EMPTY_BOARD),
     );
     h.latest().handlers.message("not json");
     h.latest().handlers.message(JSON.stringify({ type: "NOPE" }));
@@ -112,7 +121,7 @@ describe("HudSocket", () => {
       { type: "socket_opened" },
       {
         type: "socket_message",
-        message: { type: "STANDBY", serverTime: 1, services: ["api"], recent: [] },
+        message: EMPTY_BOARD,
       },
     ]);
     expect(h.warnings).toHaveLength(2);

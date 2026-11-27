@@ -1,5 +1,11 @@
-import { type IncidentIn, UNDO_WINDOW_MS } from "@oncall-hud/protocol";
-import { formatDuration } from "../format";
+import {
+  acceptedProposal,
+  type IncidentIn,
+  type ProposalKind,
+  type RecentIncident,
+  UNDO_WINDOW_MS,
+} from "@oncall-hud/protocol/v2";
+import { formatClock, formatDuration } from "../format";
 import type { Brightness, Page } from "../page";
 import { type AppState, serverNow } from "../state";
 import { glassText, wrapBalanced } from "../text";
@@ -60,27 +66,42 @@ function statusPage(
   ]);
 }
 
-const BACK = quietHint("TAP back to standby");
-const NOTHING = quietHint("Nothing to do · the lens updates by itself");
-
-export function renderRevising(state: AppState, incident: IncidentIn<"tweaking">): Page {
-  const pr = incident.diagnosis.pullRequest;
-  return statusPage(
-    "revising",
-    state,
-    `REVISING FIX · PR #${pr.number} · ${incident.service}`,
-    NOTHING,
-    { lines: wrapBalanced(`"${incident.instruction}"`, TEXT_PX, 3), brightness: 4 },
-    {
-      lines: [`▶ Claude is updating PR #${pr.number}`, "and re-running the tests…"],
-      brightness: 2,
-    },
-  );
-}
+const BACK = quietHint("TAP back");
+const NOTHING = quietHint("Nothing to do · 2×TAP inbox");
 
 /** Whole seconds left in the undo window, as the countdown shows them. */
 export function undoSecondsLeft(deadline: number, now: number): number {
   return Math.max(0, Math.ceil((deadline - now) / 1000));
+}
+
+type Acting = IncidentIn<"undo_window"> | IncidentIn<"merging">;
+
+/** "Merging PR #41", "Merging revert PR #42", "Rolling back via PR #44". */
+function mergingWhat(kind: ProposalKind, pr: number): string {
+  switch (kind) {
+    case "fix":
+      return `Merging PR #${pr}`;
+    case "revert":
+      return `Merging revert PR #${pr}`;
+    case "rollback":
+      return `Rolling back via PR #${pr}`;
+  }
+}
+
+/** What follows the merge: the other proposal's PR closes and the watch starts; a rollback pages. */
+function thenLine(incident: Acting): string {
+  const { accepted } = incident.stage;
+  if (accepted.kind === "rollback") return `Then: page the backup on-call in ${CHAT}`;
+  const other = accepted.kind === "fix" ? accepted.before.revert : accepted.before.fix;
+  const pr = other !== undefined && "proposal" in other ? other.proposal : undefined;
+  return pr === undefined
+    ? "Then: watch the error rate"
+    : `Then: close PR #${pr.pullRequest.number} · watch the error rate`;
+}
+
+function acceptedBadge(incident: Acting): string {
+  const proposal = acceptedProposal(incident.stage);
+  return testsBadge(proposal.pullRequest.number, proposal.tests);
 }
 
 export function renderUndo(
@@ -88,21 +109,23 @@ export function renderUndo(
   incident: IncidentIn<"undo_window">,
   undoSent: boolean,
 ): Page {
-  const pr = incident.diagnosis.pullRequest;
+  const { stage } = incident;
+  const pr = acceptedProposal(stage).pullRequest.number;
   const now = serverNow(state);
   // A saved undo window is long over on the server; counting it down would show a false deadline.
   const restored = state.restored !== null;
-  const left = restored ? 0 : Math.max(0, incident.undoDeadline - now);
-  const seconds = restored ? 0 : undoSecondsLeft(incident.undoDeadline, now);
+  const left = restored ? 0 : Math.max(0, stage.undoDeadline - now);
+  const seconds = restored ? 0 : undoSecondsLeft(stage.undoDeadline, now);
+  const what = mergingWhat(stage.accepted.kind, pr);
   const headline = restored
-    ? `Accepted PR #${pr.number} · outcome not known yet`
+    ? `Accepted PR #${pr} · outcome not known yet`
     : seconds > 0
-      ? `Merging PR #${pr.number} in ${seconds}…`
-      : `Merging PR #${pr.number}…`;
+      ? `${what} in ${seconds}…`
+      : `${what}…`;
   return chrome(
     "undo",
     state,
-    `ACCEPTED · PR #${pr.number} · ${incident.service}`,
+    `ACCEPTED · PR #${pr} · ${incident.service}`,
     undoSent ? quietHint("Undo sent · waiting for the server…") : loudHint("TAP or SCROLL to undo"),
     [
       text({
@@ -132,64 +155,77 @@ export function renderUndo(
         y: BODY_TOP + 104,
         width: FULL_WIDTH,
         lines: 2,
-        content: [testsBadge(pr), `Then: post to ${CHAT} · write the post-mortem`].join("\n"),
+        content: [acceptedBadge(incident), thenLine(incident)].join("\n"),
         brightness: 2,
       }),
     ],
   );
 }
 
-export function renderMerging(state: AppState, incident: IncidentIn<"executing">): Page {
-  const pr = incident.diagnosis.pullRequest;
+export function renderMerging(state: AppState, incident: IncidentIn<"merging">): Page {
+  const pr = acceptedProposal(incident.stage).pullRequest.number;
   return statusPage(
     "merging",
     state,
-    `MERGING · PR #${pr.number} · ${incident.service}`,
+    `MERGING · PR #${pr} · ${incident.service}`,
     NOTHING,
-    { lines: [`▶ Merging PR #${pr.number}…`], brightness: 4 },
-    {
-      lines: [testsBadge(pr), `Posting to ${CHAT} · writing the post-mortem`],
-      brightness: 2,
-    },
+    { lines: [`▶ ${mergingWhat(incident.stage.accepted.kind, pr)}…`], brightness: 4 },
+    { lines: [acceptedBadge(incident), thenLine(incident)], brightness: 2 },
   );
 }
 
-export function renderResolved(state: AppState, incident: IncidentIn<"resolved">): Page {
-  const pr = incident.diagnosis.pullRequest;
-  const verb = pr.status === "MERGED" ? "merged" : "approved for merge";
+type Closed<P extends RecentIncident["stage"]["phase"]> = RecentIncident & {
+  stage: Extract<RecentIncident["stage"], { phase: P }>;
+};
+
+const KIND_NAME: Record<ProposalKind, string> = {
+  fix: "Fix",
+  revert: "Revert",
+  rollback: "Rollback",
+};
+
+export function renderResolved(state: AppState, recent: Closed<"resolved">): Page {
+  const { merged, resolvedAt } = recent.stage;
   return statusPage(
     "resolved",
     state,
-    `RESOLVED · ${incident.incidentId} · ${incident.service}`,
+    `RESOLVED · ${recent.incidentId} · ${recent.service}`,
     BACK,
     {
       lines: [
-        `√ PR #${pr.number} ${verb}`,
-        `Resolved in ${formatDuration(incident.resolvedAt - incident.openedAt)}`,
+        `√ ${KIND_NAME[merged.kind]} PR #${merged.proposal.pullRequest.number} merged · no errors for ${formatDuration(resolvedAt - merged.mergedAt)}`,
+        `Resolved at ${formatClock(resolvedAt)}`,
       ],
       brightness: 4,
     },
     {
-      lines: [`Posted to ${CHAT}`, `Post-mortem for ${incident.incidentId} written to Notion`],
+      lines: [`Posted to ${CHAT}`, `Post-mortem for ${recent.incidentId} written to Notion`],
       brightness: 2,
     },
   );
 }
 
-export function renderEscalated(state: AppState, incident: IncidentIn<"escalated">): Page {
-  const pr = incident.diagnosis.pullRequest;
+/** Rejected on the lens, or errors continued and the engineer kept the merge. */
+export function renderEscalated(state: AppState, recent: Closed<"escalated">): Page {
+  const { stage } = recent;
+  const kept = stage.merged?.proposal.pullRequest.number;
   return statusPage(
     "escalated",
     state,
-    `ESCALATED · ${incident.incidentId} · ${incident.service}`,
+    `ESCALATED · ${recent.incidentId} · ${recent.service}`,
     BACK,
     {
-      lines: [`× PR #${pr.number} closed`, "Backup on-call paged"],
+      lines: [
+        stage.reason === "kept_after_regression" && kept !== undefined
+          ? `× Errors continued · PR #${kept} kept on main`
+          : "× Rejected · every PR closed",
+        "Backup on-call paged",
+      ],
       brightness: 4,
     },
     {
       lines: [
-        `Escalated ${formatDuration(incident.escalatedAt - incident.openedAt)} after the alert`,
+        `Escalated at ${formatClock(stage.escalatedAt)}`,
         `Posted to ${CHAT} · incident log updated`,
       ],
       brightness: 2,
@@ -197,16 +233,46 @@ export function renderEscalated(state: AppState, incident: IncidentIn<"escalated
   );
 }
 
-export function renderFailed(state: AppState, incident: IncidentIn<"failed">): Page {
+export function renderRolledBack(state: AppState, recent: Closed<"escalated">): Page {
+  const { stage } = recent;
+  const merged = stage.merged?.proposal.pullRequest.number;
+  const rollback = stage.rollback;
+  return statusPage(
+    "rolled_back",
+    state,
+    `ROLLED BACK · ${recent.incidentId} · ${recent.service}`,
+    BACK,
+    {
+      lines: [
+        merged === undefined
+          ? "× Errors continued · rolled back"
+          : `× Errors continued · PR #${merged} rolled back`,
+        "Backup on-call paged",
+      ],
+      brightness: 4,
+    },
+    {
+      lines: [
+        rollback === undefined
+          ? `Rolled back at ${formatClock(stage.escalatedAt)}`
+          : `Rollback PR #${rollback.proposal.pullRequest.number} merged at ${formatClock(rollback.mergedAt)}`,
+        `Posted to ${CHAT} · incident log updated`,
+      ],
+      brightness: 2,
+    },
+  );
+}
+
+export function renderFailed(state: AppState, recent: Closed<"failed">): Page {
   return statusPage(
     "failed",
     state,
-    `NEEDS A HUMAN · ${incident.incidentId} · ${incident.service}`,
+    `NEEDS A HUMAN · ${recent.incidentId} · ${recent.service}`,
     BACK,
     {
       lines: ["× Claude could not fix it", "Backup on-call paged"],
       brightness: 4,
     },
-    { lines: wrapBalanced(glassText(incident.reason), TEXT_PX, 3), brightness: 2 },
+    { lines: wrapBalanced(glassText(recent.stage.reason), TEXT_PX, 3), brightness: 2 },
   );
 }

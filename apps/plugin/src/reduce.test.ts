@@ -1,36 +1,31 @@
-import type { ServerMessage } from "@oncall-hud/protocol";
 import { describe, expect, it } from "vitest";
-import { nextTickIn, reduce } from "./reduce";
+import { textContents } from "./page";
+import { nextTickIn, reduce, render } from "./reduce";
 import { type AppEvent, type AppState, type Effect, initialState } from "./state";
 import {
-  at,
-  DIAGNOSIS,
-  escalated,
-  executing,
-  failed,
-  ready,
-  readyWithDetail,
-  readyWithoutRunbook,
-  resolved,
-  standby,
+  board,
+  FIX,
+  FIX_WITH_DETAIL,
+  focusOn,
+  incident,
+  NOW,
+  OTHERS,
+  onCard,
+  REVERT,
+  ROLLBACK,
+  SHA,
+  STANDBY,
+  stages,
   stateWith,
-  triaging,
-  tweaking,
-  undoWindow,
-  update,
 } from "./test-fixtures";
-import { micOpen, type ReadyNav, type View, type Voice } from "./view";
+import { type CardNav, initialLens, micOpen } from "./view";
 
-const T0 = at(19, 20);
+const T0 = NOW;
 const SYNC: Effect = { type: "send", message: { type: "SYNC" } };
-const ACCEPT: Effect = { type: "send", message: { type: "ACCEPT_FIX", incidentId: "INC-204" } };
-
-const readyView = (nav: ReadyNav, incident = ready): AppState =>
-  stateWith({ phase: "ready", incident, nav }, T0);
-const cockpit = (cursor: ReadyNav["cursor"] = "accept", incident = ready) =>
-  readyView({ open: "cockpit", cursor }, incident);
-const acceptConfirm = (hold: Extract<ReadyNav, { open: "accept" }>["hold"] = { kind: "idle" }) =>
-  readyView({ open: "accept", cursor: "accept", hold });
+const accept = (proposal: "fix" | "revert" | "rollback", headSha: string): Effect => ({
+  type: "send",
+  message: { type: "ACCEPT", incidentId: "INC-212", proposal, headSha },
+});
 
 function run(state: AppState, events: [AppEvent, number][]) {
   const effects: Effect[] = [];
@@ -43,638 +38,462 @@ function run(state: AppState, events: [AppEvent, number][]) {
   return { state: s, effects };
 }
 
-describe("standby input", () => {
-  const online = stateWith({ phase: "standby", standby }, T0);
+const screenOf = (state: AppState) => render(state).screen;
+const hintOf = (state: AppState) => textContents(render(state)).at(-1) ?? "";
+const navOf = (state: AppState) => {
+  const card = state.lens.focus;
+  return card !== null && card.phase !== "closed" ? card.nav : undefined;
+};
 
-  it("sends SYNC on tap and changes nothing else", () => {
+const one = board([incident(stages.ready)]);
+const two = board([incident(stages.readyTwo)]);
+const regressed = board([incident(stages.regressed)]);
+const cockpit = (b = one, cursor: CardNav["cursor"] = "fix") =>
+  onCard(b, { open: "cockpit", cursor });
+const confirm = (
+  b = one,
+  proposal: "fix" | "revert" | "rollback" = "fix",
+  headSha: string = SHA.fix,
+  hold: Extract<CardNav, { open: "accept" }>["hold"] = { kind: "idle" },
+) => onCard(b, { open: "accept", cursor: proposal, proposal, headSha, hold });
+
+describe("standby", () => {
+  const online = stateWith(initialLens, STANDBY);
+
+  it("sends SYNC on tap and exits on double tap", () => {
     expect(reduce(online, { type: "tap" }, T0)).toEqual({ state: online, effects: [SYNC] });
-  });
-
-  it("exits on double tap", () => {
     expect(reduce(online, { type: "double_tap" }, T0).effects).toEqual([{ type: "exit" }]);
   });
 });
 
-describe("cockpit input", () => {
-  it("moves the cursor down and up and clamps at both ends", () => {
-    const down = (s: AppState) => reduce(s, { type: "scroll_down" }, T0).state.view;
-    const up = (s: AppState) => reduce(s, { type: "scroll_up" }, T0).state.view;
-    expect(down(cockpit("accept"))).toEqual(cockpit("voice").view);
-    expect(down(cockpit("voice"))).toEqual(cockpit("reject").view);
-    expect(down(cockpit("reject"))).toEqual(cockpit("runbook").view);
-    expect(down(cockpit("runbook"))).toEqual(cockpit("runbook").view);
-    expect(up(cockpit("reject"))).toEqual(cockpit("voice").view);
-    expect(up(cockpit("voice"))).toEqual(cockpit("accept").view);
-    expect(up(cockpit("accept"))).toEqual(cockpit("accept").view);
+describe("the inbox", () => {
+  const busy = board([incident(stages.readyTwo), OTHERS.billing, OTHERS.cart, OTHERS.search]);
+  const inbox = stateWith(initialLens, busy);
+
+  it("moves the cursor by row and stops at both ends", () => {
+    const down = run(inbox, [
+      [{ type: "scroll_down" }, T0],
+      [{ type: "scroll_down" }, T0],
+    ]);
+    expect(down.state.lens.inboxCursor).toBe("INC-210");
+    const bottom = run(down.state, [
+      [{ type: "scroll_down" }, T0],
+      [{ type: "scroll_down" }, T0],
+    ]);
+    expect(bottom.state.lens.inboxCursor).toBe("INC-216");
+    const top = run(inbox, [[{ type: "scroll_up" }, T0]]);
+    expect(top.state.lens.inboxCursor).toBe("INC-212");
+    expect(down.effects).toEqual([]);
   });
 
-  it("stops at REJECT when no runbook matched", () => {
-    const view = reduce(cockpit("reject", readyWithoutRunbook), { type: "scroll_down" }, T0).state
-      .view;
-    expect(view).toEqual(cockpit("reject", readyWithoutRunbook).view);
+  it("opens the card under the cursor on tap, fresh", () => {
+    const step = run(inbox, [
+      [{ type: "scroll_down" }, T0],
+      [{ type: "tap" }, T0],
+    ]);
+    expect(screenOf(step.state)).toBe("cockpit");
+    expect(textContents(render(step.state))[0]).toMatch(/^\[P1\] billing-worker · INC-213/);
+    expect(navOf(step.state)).toEqual({ open: "cockpit", cursor: "fix" });
+    expect(step.effects).toEqual([]);
   });
 
-  it("opens the accept confirm on tap at ACCEPT without sending anything", () => {
-    expect(reduce(cockpit("accept"), { type: "tap" }, T0)).toEqual({
-      state: acceptConfirm(),
-      effects: [],
-    });
-  });
-
-  it("opens the reject confirm on tap at REJECT", () => {
-    expect(reduce(cockpit("reject"), { type: "tap" }, T0)).toEqual({
-      state: readyView({ open: "reject", cursor: "reject", sent: false }),
-      effects: [],
-    });
-  });
-
-  it("opens the runbook at its first step on tap at RUNBOOK", () => {
-    expect(reduce(cockpit("runbook"), { type: "tap" }, T0).state).toEqual(
-      readyView({ open: "runbook", cursor: "runbook", step: 0 }),
-    );
-  });
-
-  it("opens the runbook on double tap from any cursor position", () => {
-    expect(reduce(cockpit("reject"), { type: "double_tap" }, T0).state).toEqual(
-      readyView({ open: "runbook", cursor: "reject", step: 0 }),
-    );
-  });
-
-  it("ignores double tap when no runbook matched", () => {
-    const state = cockpit("accept", readyWithoutRunbook);
-    expect(reduce(state, { type: "double_tap" }, T0)).toEqual({ state, effects: [] });
-  });
-
-  it("opens the voice screen idle on tap at VOICE, with the microphone still closed", () => {
-    expect(reduce(cockpit("voice"), { type: "tap" }, T0)).toEqual({
-      state: readyView({ open: "voice", cursor: "voice", voice: { kind: "idle" } }),
-      effects: [],
-    });
+  it("ignores double tap and holds", () => {
+    for (const type of ["double_tap", "hold_start", "hold_end"] as const) {
+      const step = reduce(inbox, { type }, T0);
+      expect(step.effects).toEqual([]);
+      expect(screenOf(step.state)).toBe("inbox");
+    }
   });
 });
 
-describe("accept confirm", () => {
-  it("sends ACCEPT_FIX once, on the tick that reaches 2 s of holding", () => {
-    const step = run(acceptConfirm(), [
-      [{ type: "hold_start" }, T0],
-      [{ type: "tick" }, T0 + 1000],
-      [{ type: "tick" }, T0 + 1999],
+describe("the cockpit with one proposal", () => {
+  it("moves the cursor over ACCEPT, VOICE, REJECT and RUNBOOK and clamps at both ends", () => {
+    const cursors = run(cockpit(), [
+      [{ type: "scroll_up" }, T0],
+      [{ type: "scroll_down" }, T0],
+      [{ type: "scroll_down" }, T0],
+      [{ type: "scroll_down" }, T0],
+      [{ type: "scroll_down" }, T0],
     ]);
-    expect(step.effects).toEqual([]);
-    const fired = reduce(step.state, { type: "tick" }, T0 + 2000);
-    expect(fired.effects).toEqual([ACCEPT]);
-    expect(fired.state.view).toEqual(acceptConfirm({ kind: "sent" }).view);
+    expect(navOf(cursors.state)).toEqual({ open: "cockpit", cursor: "runbook" });
   });
 
-  it("does not send again on later ticks or on the release", () => {
-    const step = run(acceptConfirm(), [
+  it("opens the accept confirm for the fix at the head it shows, sending nothing", () => {
+    expect(reduce(cockpit(), { type: "tap" }, T0)).toEqual({ state: confirm(), effects: [] });
+  });
+
+  it("opens the voice screen, the reject confirm and the runbook from the menu", () => {
+    const open = (cursor: CardNav["cursor"]) =>
+      navOf(reduce(cockpit(one, cursor), { type: "tap" }, T0).state);
+    expect(open("voice")).toEqual({ open: "voice", cursor: "voice", voice: { kind: "idle" } });
+    expect(open("reject")).toEqual({ open: "reject", cursor: "reject", sent: false });
+    expect(open("runbook")).toEqual({ open: "runbook", cursor: "runbook", step: 0 });
+  });
+
+  it("goes to the inbox on double tap, with the inbox cursor on this incident", () => {
+    const withOthers = board([incident(stages.ready), OTHERS.billing]);
+    const step = reduce(cockpit(withOthers, "reject"), { type: "double_tap" }, T0);
+    expect(step.state.lens.focus).toBe(null);
+    expect(step.state.lens.inboxCursor).toBe("INC-212");
+    expect(screenOf(step.state)).toBe("inbox");
+    expect(step.effects).toEqual([]);
+  });
+
+  it("stays in the inbox after a double tap even when this is the only incident", () => {
+    const step = run(cockpit(), [
+      [{ type: "double_tap" }, T0],
+      [{ type: "socket_message", message: one }, T0 + 1],
+    ]);
+    expect(screenOf(step.state)).toBe("inbox");
+  });
+
+  it("starts recording on a hold", () => {
+    const step = reduce(cockpit(), { type: "hold_start" }, T0);
+    expect(micOpen(step.state.lens)).toBe(true);
+    expect(step.effects).toEqual([{ type: "mic_start" }]);
+  });
+});
+
+describe("the cockpit with a fix and a revert", () => {
+  it("names both proposals on the menu and accepts the revert on its own confirm", () => {
+    const step = run(cockpit(two), [
+      [{ type: "scroll_down" }, T0],
+      [{ type: "tap" }, T0],
+      [{ type: "hold_start" }, T0 + 100],
+      [{ type: "tick" }, T0 + 2100],
+    ]);
+    expect(step.effects).toEqual([accept("revert", SHA.revert)]);
+  });
+
+  it("shows the revert on the panel while the cursor is on REVERT", () => {
+    const texts = textContents(render(cockpit(two, "revert")));
+    expect(texts[5]).toBe("Revert #42 · 17/17 √\nRevert 3f2a1c9 Add\nfirst-item promotion");
+    expect(texts[6]).toBe("     FIX   ▶ REVERT        VOICE        REJECT        RUNBOOK");
+  });
+
+  it("refuses a proposal the protocol does not accept, and says why in its words", () => {
+    const retesting = board([OTHERS.cart]);
+    const state = onCard(retesting, { open: "cockpit", cursor: "fix" });
+    expect(hintOf(state)).toMatch(/^▲ Re-testing: INC-207 merged first {2,}19:20 {3}WS √$/);
+    const step = reduce(state, { type: "tap" }, T0);
+    expect(step.effects).toEqual([]);
+    expect(screenOf(step.state)).toBe("cockpit");
+    expect(hintOf(step.state)).toMatch(/^× Re-testing: INC-207 merged first /);
+    const revert = reduce(onCard(retesting, { open: "cockpit", cursor: "revert" }), { type: "tap" }, T0);
+    expect(hintOf(revert.state)).toMatch(/^× Still preparing and testing /);
+  });
+
+  it("says why voice cannot start while the fix is being revised", () => {
+    const revising = board([
+      incident({
+        ...stages.readyTwo,
+        fix: { status: "revising", proposal: FIX, instruction: "Also log it", via: "voice" },
+      }),
+    ]);
+    const step = reduce(onCard(revising, { open: "cockpit", cursor: "revert" }), { type: "hold_start" }, T0);
+    expect(micOpen(step.state.lens)).toBe(false);
+    expect(hintOf(step.state)).toMatch(/^× The fix is being revised /);
+  });
+
+  it("offers no voice on a revert alone", () => {
+    const revertOnly = board([
+      incident({
+        phase: "ready",
+        rootCause: "Empty cart reaches firstItemPromotion",
+        revert: { status: "tested", commit: { sha: SHA.suspect, subject: "x" }, proposal: REVERT },
+      }),
+    ]);
+    const state = onCard(revertOnly);
+    expect(textContents(render(state))[6]).toBe(
+      "▶ REVERT             REJECT             RUNBOOK",
+    );
+    expect(reduce(state, { type: "hold_start" }, T0).effects).toEqual([]);
+  });
+});
+
+describe("the accept confirm", () => {
+  it("sends ACCEPT with the proposal and head once, on the tick that reaches 2 s", () => {
+    const held = run(confirm(), [
       [{ type: "hold_start" }, T0],
+      [{ type: "tick" }, T0 + 1999],
+    ]);
+    expect(held.effects).toEqual([]);
+    const fired = run(held.state, [
       [{ type: "tick" }, T0 + 2000],
       [{ type: "tick" }, T0 + 2100],
       [{ type: "hold_end" }, T0 + 2300],
-      [{ type: "tick" }, T0 + 4000],
     ]);
-    expect(step.effects).toEqual([ACCEPT]);
+    expect(fired.effects).toEqual([accept("fix", SHA.fix)]);
+    expect(navOf(fired.state)).toMatchObject({ open: "accept", hold: { kind: "sent" } });
   });
 
-  it("does not send when the ring is released at 1.9 s, and says it was released early", () => {
-    const step = run(acceptConfirm(), [
+  it("sends nothing when the ring is released at 1.9 s, and says so", () => {
+    const step = run(confirm(), [
       [{ type: "hold_start" }, T0],
-      [{ type: "tick" }, T0 + 1900],
       [{ type: "hold_end" }, T0 + 1900],
       [{ type: "tick" }, T0 + 2500],
     ]);
     expect(step.effects).toEqual([]);
-    expect(step.state.view).toEqual(acceptConfirm({ kind: "released_early" }).view);
+    expect(hintOf(step.state)).toMatch(/^Released early · nothing sent/);
   });
 
-  it("does not send from the release even when the threshold tick never came", () => {
-    const step = run(acceptConfirm(), [
+  it("schedules the tick at the threshold exactly", () => {
+    const holding = confirm(one, "fix", SHA.fix, { kind: "holding", since: T0 - 1950 });
+    expect(nextTickIn(holding)).toBe(50);
+  });
+
+  it("goes back on tap or scroll and opens the PR on double tap when the PR carries it", () => {
+    expect(navOf(reduce(confirm(), { type: "tap" }, T0).state)).toEqual({
+      open: "cockpit",
+      cursor: "fix",
+    });
+    const detailed = board([
+      incident({ ...stages.ready, fix: { status: "tested", proposal: FIX_WITH_DETAIL } }),
+    ]);
+    expect(navOf(reduce(confirm(detailed), { type: "double_tap" }, T0).state)).toEqual({
+      open: "pr",
+      cursor: "fix",
+      proposal: "fix",
+      headSha: SHA.fix,
+      line: 0,
+    });
+  });
+
+  it("cancels a hold and returns to the cockpit with the reason when a re-test starts", () => {
+    const moved = board([
+      incident({
+        ...stages.ready,
+        fix: { status: "retesting", proposal: FIX, mergedBy: "INC-207" },
+      }),
+    ]);
+    const step = run(confirm(), [
       [{ type: "hold_start" }, T0],
+      [{ type: "socket_message", message: moved }, T0 + 1000],
+      [{ type: "tick" }, T0 + 2100],
       [{ type: "hold_end" }, T0 + 2300],
     ]);
-    expect(step.effects).toEqual([]);
+    expect(step.effects.filter((e) => e.type === "send")).toEqual([]);
+    expect(screenOf(step.state)).toBe("cockpit");
+    expect(hintOf(step.state)).toMatch(/^× Re-testing: INC-207 merged first /);
   });
 
-  it("never counts a hold that started on the cockpit: that hold is voice", () => {
-    const step = run(cockpit(), [
-      [{ type: "hold_start" }, T0],
-      [{ type: "tick" }, T0 + 2000],
-      [{ type: "hold_end" }, T0 + 2500],
-      [{ type: "tick" }, T0 + 3000],
+  it("closes when the PR head moves under it, so a hold never sends a head it did not show", () => {
+    const revised = board([
+      incident({
+        ...stages.ready,
+        fix: {
+          status: "tested",
+          proposal: { ...FIX, pullRequest: { ...FIX.pullRequest, headSha: SHA.fixRevised } },
+        },
+      }),
     ]);
-    expect(step.effects.map((e) => e.type)).toEqual(["mic_start", "mic_stop", "send_voice"]);
-    expect(step.effects).not.toContainEqual(ACCEPT);
+    const step = reduce(confirm(), { type: "socket_message", message: revised }, T0);
+    expect(screenOf(step.state)).toBe("cockpit");
+    expect(hintOf(step.state)).toMatch(/^× The PR changed since the lens showed it /);
   });
 
-  it("starts a new hold after an early release", () => {
-    const step = run(acceptConfirm({ kind: "released_early" }), [
-      [{ type: "hold_start" }, T0],
-      [{ type: "tick" }, T0 + 2000],
-    ]);
-    expect(step.effects).toEqual([ACCEPT]);
-  });
-
-  it("goes back to the cockpit on tap, scroll or double tap, cancelling a hold", () => {
-    for (const type of ["tap", "scroll_up", "scroll_down", "double_tap"] as const) {
-      const step = run(acceptConfirm({ kind: "holding", since: T0 }), [
-        [{ type }, T0 + 500],
-        [{ type: "tick" }, T0 + 2500],
-      ]);
-      expect(step.state.view).toEqual(cockpit("accept").view);
-      expect(step.effects).toEqual([]);
-    }
-  });
-
-  it("never sends when a snapshot for another phase arrives mid-hold", () => {
-    const step = run(acceptConfirm(), [
-      [{ type: "hold_start" }, T0],
-      [{ type: "socket_message", message: update(tweaking) }, T0 + 600],
-      [{ type: "tick" }, T0 + 2000],
-      [{ type: "hold_end" }, T0 + 2500],
-    ]);
-    expect(step.effects).toEqual([{ type: "persist", message: update(tweaking) }]);
-    expect(step.state.view).toEqual({
-      phase: "tweaking",
-      incident: {
-        ...tweaking,
-        diagnosis: { ...DIAGNOSIS, proposedFixOneLiner: "Guard empty cart → return 400" },
+  it("shows the hold again after the server refuses it", () => {
+    const sent = confirm(one, "fix", SHA.fix, { kind: "sent" });
+    const refused = reduce(
+      sent,
+      {
+        type: "socket_message",
+        message: { type: "ERROR", code: "not_acceptable", message: "No", incidentId: "INC-212" },
       },
-      nav: null,
-    });
-  });
-
-  it("keeps holding through a newer snapshot of the same ready incident", () => {
-    const newer = { ...ready, errorRateSeries: [1, 2, 3] };
-    const step = run(acceptConfirm(), [
-      [{ type: "hold_start" }, T0],
-      [{ type: "socket_message", message: update(newer) }, T0 + 600],
-      [{ type: "tick" }, T0 + 2000],
-    ]);
-    expect(step.effects).toEqual([{ type: "persist", message: update(newer) }, ACCEPT]);
+      T0,
+    );
+    expect(navOf(refused.state)).toMatchObject({ hold: { kind: "idle" } });
+    expect(hintOf(refused.state)).toMatch(/^× No /);
   });
 });
 
-describe("reject confirm", () => {
-  const confirm = readyView({ open: "reject", cursor: "reject", sent: false });
-
-  it("sends REJECT_FIX once on tap", () => {
-    const step = run(confirm, [
+describe("a regression", () => {
+  it("accepts the rollback through the same confirm and hold", () => {
+    const step = run(onCard(regressed), [
       [{ type: "tap" }, T0],
-      [{ type: "tap" }, T0 + 300],
+      [{ type: "hold_start" }, T0 + 100],
+      [{ type: "tick" }, T0 + 2100],
+    ]);
+    expect(screenOf(step.state)).toBe("accept_confirm");
+    expect(step.effects).toEqual([accept("rollback", ROLLBACK.pullRequest.headSha)]);
+  });
+
+  it("does nothing on a hold: the rollback is not revised", () => {
+    const step = reduce(onCard(regressed), { type: "hold_start" }, T0);
+    expect(step.effects).toEqual([]);
+    expect(screenOf(step.state)).toBe("regressed");
+  });
+
+  it("keeps the merge with one REJECT from the keep confirm", () => {
+    const step = run(onCard(regressed), [
+      [{ type: "scroll_down" }, T0],
+      [{ type: "tap" }, T0],
+      [{ type: "tap" }, T0],
+      [{ type: "tap" }, T0],
+    ]);
+    expect(screenOf(step.state)).toBe("keep_confirm");
+    expect(step.effects).toEqual([
+      { type: "send", message: { type: "REJECT", incidentId: "INC-212" } },
+    ]);
+  });
+
+  it("goes to the inbox on double tap", () => {
+    expect(reduce(onCard(regressed), { type: "double_tap" }, T0).state.lens.focus).toBe(null);
+  });
+});
+
+describe("reject", () => {
+  it("sends one REJECT for the incident, then waits", () => {
+    const step = run(cockpit(two, "reject"), [
+      [{ type: "tap" }, T0],
+      [{ type: "tap" }, T0],
+      [{ type: "tap" }, T0],
     ]);
     expect(step.effects).toEqual([
-      { type: "send", message: { type: "REJECT_FIX", incidentId: "INC-204" } },
+      { type: "send", message: { type: "REJECT", incidentId: "INC-212" } },
     ]);
-    expect(step.state.view).toEqual(
-      readyView({ open: "reject", cursor: "reject", sent: true }).view,
-    );
   });
 
-  it("goes back to the cockpit on scroll or double tap", () => {
+  it("goes back on scroll or double tap without sending", () => {
     for (const type of ["scroll_up", "scroll_down", "double_tap"] as const) {
-      expect(reduce(confirm, { type }, T0)).toEqual({ state: cockpit("reject"), effects: [] });
+      const step = run(cockpit(two, "reject"), [
+        [{ type: "tap" }, T0],
+        [{ type }, T0],
+      ]);
+      expect(step.effects).toEqual([]);
+      expect(screenOf(step.state)).toBe("cockpit");
     }
   });
 });
 
-describe("runbook", () => {
-  const runbook = (step: number) => readyView({ open: "runbook", cursor: "reject", step });
-
-  it("moves between steps and clamps at both ends", () => {
-    expect(reduce(runbook(0), { type: "scroll_down" }, T0).state).toEqual(runbook(1));
-    expect(reduce(runbook(2), { type: "scroll_down" }, T0).state).toEqual(runbook(2));
-    expect(reduce(runbook(1), { type: "scroll_up" }, T0).state).toEqual(runbook(0));
-    expect(reduce(runbook(0), { type: "scroll_up" }, T0).state).toEqual(runbook(0));
-  });
-
-  it("checks an unchecked step and unchecks a checked one, leaving the screen as it is", () => {
-    expect(reduce(runbook(1), { type: "tap" }, T0)).toEqual({
-      state: runbook(1),
-      effects: [
-        {
-          type: "send",
-          message: {
-            type: "RUNBOOK_STEP_CHECK",
-            incidentId: "INC-204",
-            stepIndex: 1,
-            checked: true,
-          },
-        },
-      ],
-    });
-    expect(reduce(runbook(0), { type: "tap" }, T0).effects).toEqual([
+describe("the runbook", () => {
+  it("checks the step under the cursor and returns to the cockpit cursor on double tap", () => {
+    const step = run(cockpit(one, "runbook"), [
+      [{ type: "tap" }, T0],
+      [{ type: "scroll_down" }, T0],
+      [{ type: "tap" }, T0],
+      [{ type: "double_tap" }, T0],
+    ]);
+    expect(step.effects).toEqual([
       {
         type: "send",
-        message: {
-          type: "RUNBOOK_STEP_CHECK",
-          incidentId: "INC-204",
-          stepIndex: 0,
-          checked: false,
-        },
+        message: { type: "RUNBOOK_STEP_CHECK", incidentId: "INC-212", stepIndex: 1, checked: true },
       },
     ]);
-  });
-
-  it("returns to the cockpit with its cursor on double tap", () => {
-    expect(reduce(runbook(2), { type: "double_tap" }, T0)).toEqual({
-      state: cockpit("reject"),
-      effects: [],
-    });
+    expect(navOf(step.state)).toEqual({ open: "cockpit", cursor: "runbook" });
   });
 });
 
-describe("undo window", () => {
-  const undo = stateWith(
-    { phase: "undo_window", incident: undoWindow, nav: { undoSent: false } },
-    T0,
-  );
-  const UNDO: Effect = { type: "send", message: { type: "UNDO_ACCEPT", incidentId: "INC-204" } };
+describe("voice", () => {
+  it("records while held and sends the take for this incident once on release", () => {
+    const step = run(cockpit(), [
+      [{ type: "hold_start" }, T0],
+      [{ type: "hold_end" }, T0 + 1500],
+    ]);
+    expect(step.effects).toEqual([
+      { type: "mic_start" },
+      { type: "mic_stop" },
+      { type: "send_voice", incidentId: "INC-212" },
+    ]);
+    expect(screenOf(step.state)).toBe("voice");
+  });
 
-  it("sends UNDO_ACCEPT on any tap or scroll, once", () => {
-    for (const type of ["tap", "double_tap", "scroll_up", "scroll_down"] as const) {
-      const step = run(undo, [
+  it("returns to the cockpit once the board shows the fix revising", () => {
+    const revising = board([
+      incident({
+        ...stages.ready,
+        fix: { status: "revising", proposal: FIX, instruction: "Also log it", via: "voice" },
+      }),
+    ]);
+    const step = run(cockpit(), [
+      [{ type: "hold_start" }, T0],
+      [{ type: "hold_end" }, T0 + 1500],
+      [{ type: "socket_message", message: revising }, T0 + 3000],
+    ]);
+    expect(screenOf(step.state)).toBe("cockpit");
+    expect(textContents(render(step.state))[5]).toBe('PR #41 · revising…\n"Also log it"');
+  });
+
+  it("drops a slip under 0.4 s and says so", () => {
+    const step = run(cockpit(), [
+      [{ type: "hold_start" }, T0],
+      [{ type: "hold_end" }, T0 + 200],
+    ]);
+    expect(step.effects).toEqual([{ type: "mic_start" }, { type: "mic_stop" }]);
+    expect(hintOf(step.state)).toMatch(/^Too short/);
+  });
+});
+
+describe("the undo bar", () => {
+  const undo = board([incident({ ...stages.undo_window, undoDeadline: T0 + 3000 })]);
+
+  it("sends UNDO_ACCEPT once on tap, scroll or double tap, and ignores holds", () => {
+    expect(reduce(onCard(undo), { type: "hold_start" }, T0).effects).toEqual([]);
+    for (const type of ["tap", "scroll_up", "scroll_down", "double_tap"] as const) {
+      const step = run(onCard(undo), [
         [{ type }, T0],
-        [{ type }, T0 + 200],
+        [{ type }, T0 + 10],
       ]);
-      expect(step.effects).toEqual([UNDO]);
+      expect(step.effects).toEqual([
+        { type: "send", message: { type: "UNDO_ACCEPT", incidentId: "INC-212" } },
+      ]);
     }
   });
 
-  it("can send again after the server rejected the undo", () => {
-    const error: ServerMessage = { type: "ERROR", code: "illegal_command", message: "too late" };
-    const step = run(undo, [
-      [{ type: "tap" }, T0],
-      [{ type: "socket_message", message: error }, T0 + 100],
-      [{ type: "tap" }, T0 + 200],
-    ]);
-    expect(step.effects).toEqual([UNDO, UNDO]);
+  it("ticks a frame at a time while the window lasts", () => {
+    expect(nextTickIn(onCard(undo))).toBe(100);
   });
 });
 
-describe("screens without input", () => {
-  it("ignores every input while diagnosing, revising and merging", () => {
-    for (const view of [
-      { phase: "triaging", incident: triaging, nav: null },
-      { phase: "tweaking", incident: tweaking, nav: null },
-      { phase: "executing", incident: executing, nav: null },
-    ] satisfies View[]) {
-      const state = stateWith(view, T0);
-      for (const type of ["tap", "double_tap", "scroll_up", "scroll_down", "hold_start"] as const) {
+describe("passive cards", () => {
+  it("go to the inbox on tap or double tap and ignore the rest", () => {
+    for (const stage of [stages.queued, stages.diagnosing, stages.merging, stages.watching]) {
+      const state = onCard(board([incident(stage), OTHERS.billing]));
+      for (const type of ["tap", "double_tap"] as const) {
+        expect(screenOf(reduce(state, { type }, T0).state)).toBe("inbox");
+      }
+      for (const type of ["scroll_up", "scroll_down", "hold_start", "hold_end"] as const) {
         expect(reduce(state, { type }, T0)).toEqual({ state, effects: [] });
       }
     }
   });
-});
 
-describe("closed incidents", () => {
-  it("send SYNC on tap and stay until the server's STANDBY arrives", () => {
-    for (const view of [
-      { phase: "resolved", incident: resolved, nav: null },
-      { phase: "escalated", incident: escalated, nav: null },
-      { phase: "failed", incident: failed, nav: null },
-    ] satisfies View[]) {
-      const state = stateWith(view, T0);
-      expect(reduce(state, { type: "tap" }, T0)).toEqual({ state, effects: [SYNC] });
-      expect(reduce(state, { type: "scroll_down" }, T0)).toEqual({ state, effects: [] });
-      expect(reduce(state, { type: "socket_message", message: standby }, T0).state.view).toEqual({
-        phase: "standby",
-        standby,
-      });
-    }
+  it("tick once a second while a watch counts down", () => {
+    const state = { ...onCard(board([incident(stages.watching)])), now: T0 + 250 };
+    expect(nextTickIn(state)).toBe(750);
   });
 });
 
-describe("server messages", () => {
-  const error: ServerMessage = {
-    type: "ERROR",
-    code: "illegal_command",
-    message: "ACCEPT_FIX is not allowed while tweaking",
-  };
-
-  it("shows an ERROR until the next snapshot", () => {
-    const shown = reduce(cockpit(), { type: "socket_message", message: error }, T0).state;
-    expect(shown.error).toBe("ACCEPT_FIX is not allowed while tweaking");
-    expect(shown.view).toEqual(cockpit().view);
-    expect(reduce(shown, { type: "socket_message", message: update(ready) }, T0).state.error).toBe(
-      null,
+describe("an ERROR", () => {
+  it("is ignored on another incident's card", () => {
+    const state = cockpit(board([incident(stages.ready), OTHERS.billing]));
+    const step = reduce(
+      state,
+      {
+        type: "socket_message",
+        message: { type: "ERROR", code: "x", message: "Nope", incidentId: "INC-213" },
+      },
+      T0,
     );
+    expect(step.state).toEqual({ ...state, now: T0 });
   });
 
-  it("clears the ERROR on the next input", () => {
-    const shown = reduce(cockpit(), { type: "socket_message", message: error }, T0).state;
-    expect(reduce(shown, { type: "scroll_down" }, T0).state.error).toBe(null);
-  });
-
-  it("lets the wearer hold again after the server refused an accept", () => {
-    const step = run(acceptConfirm({ kind: "sent" }), [
-      [{ type: "socket_message", message: error }, T0],
+  it("without an incident shows on any screen until the next input", () => {
+    const step = run(stateWith(initialLens, STANDBY), [
+      [{ type: "socket_message", message: { type: "ERROR", code: "x", message: "Nope" } }, T0],
     ]);
-    expect(step.state.view).toEqual(acceptConfirm().view);
-  });
-
-  it("goes online on a message and keeps the connection as it is on hydration", () => {
-    const offline: AppState = { ...initialState(T0), connection: "offline" };
-    expect(reduce(offline, { type: "hydrated", message: update(ready) }, T0).state.connection).toBe(
-      "offline",
-    );
-    expect(
-      reduce(offline, { type: "socket_message", message: update(ready) }, T0).state.connection,
-    ).toBe("online");
-  });
-
-  it("keeps the last view when the socket closes", () => {
-    const step = reduce(cockpit("reject"), { type: "socket_closed" }, T0);
-    expect(step.state).toEqual({ ...cockpit("reject"), connection: "offline" });
+    expect(hintOf(step.state)).toMatch(/^× Nope /);
+    expect(hintOf(reduce(step.state, { type: "scroll_down" }, T0).state)).toMatch(/^TAP sync/);
   });
 });
 
-describe("lifecycle", () => {
-  it("hydrates on foreground enter and on foreground exit, and keeps the socket on both", () => {
-    for (const type of ["foreground_enter", "foreground_exit"] as const) {
-      expect(reduce(cockpit(), { type }, T0)).toEqual({
-        state: cockpit(),
-        effects: [{ type: "hydrate" }],
-      });
-    }
+describe("before any board", () => {
+  it("shows the connecting standby", () => {
+    expect(screenOf(initialState(T0))).toBe("standby");
   });
 
-  it("disconnects only on exit", () => {
-    expect(reduce(cockpit(), { type: "exit" }, T0).effects).toEqual([{ type: "disconnect" }]);
-  });
-});
-
-describe("nextTickIn", () => {
-  it("waits for the next minute on standby, for the clock", () => {
-    expect(nextTickIn(stateWith({ phase: "standby", standby }, at(19, 20, 15)))).toBe(45_000);
-  });
-
-  it("waits for the next minute on an idle incident screen", () => {
-    expect(nextTickIn({ ...cockpit(), now: at(19, 20, 50) })).toBe(10_000);
-    expect(
-      nextTickIn(stateWith({ phase: "triaging", incident: triaging, nav: null }, at(19, 20, 59))),
-    ).toBe(1_000);
-  });
-
-  it("ticks every 100 ms while holding and lands exactly on the threshold", () => {
-    const holding = { ...acceptConfirm({ kind: "holding", since: T0 }) };
-    expect(nextTickIn({ ...holding, now: T0 + 1000 })).toBe(100);
-    expect(nextTickIn({ ...holding, now: T0 + 1950 })).toBe(50);
-    expect(nextTickIn({ ...holding, now: T0 + 2000 })).toBe(0);
-  });
-
-  it("ticks every 100 ms during the undo countdown and stops at the deadline", () => {
-    const undo = (now: number) =>
-      stateWith({ phase: "undo_window", incident: undoWindow, nav: { undoSent: false } }, now);
-    expect(nextTickIn(undo(undoWindow.undoDeadline - 3000))).toBe(100);
-    expect(nextTickIn(undo(undoWindow.undoDeadline - 30))).toBe(30);
-    expect(nextTickIn(undo(undoWindow.undoDeadline))).toBe(57_000);
-  });
-});
-
-describe("voice tweak", () => {
-  const MIC_START: Effect = { type: "mic_start" };
-  const MIC_STOP: Effect = { type: "mic_stop" };
-  const SEND_VOICE: Effect = { type: "send_voice", incidentId: "INC-204" };
-  const voiceView = (voice: Voice, cursor: ReadyNav["cursor"] = "accept") =>
-    readyView({ open: "voice", cursor, voice });
-  const recording = (since = T0, level = 0) => voiceView({ kind: "recording", since, level });
-  const back = (hint: string, cursor: ReadyNav["cursor"] = "accept") =>
-    readyView({ open: "cockpit", cursor, hint }).view;
-
-  it("starts recording at once on a hold on the cockpit and shows the voice screen", () => {
-    const step = reduce(cockpit(), { type: "hold_start" }, T0);
-    expect(step.effects).toEqual([MIC_START]);
-    expect(step.state.view).toEqual(recording().view);
-  });
-
-  it("stops and sends exactly once when released after 1.2 s", () => {
-    const step = run(cockpit(), [
-      [{ type: "hold_start" }, T0],
-      [{ type: "audio_level", level: 0.6 }, T0 + 100],
-      [{ type: "tick" }, T0 + 1100],
-      [{ type: "hold_end" }, T0 + 1200],
-      [{ type: "tick" }, T0 + 1300],
-      [{ type: "hold_end" }, T0 + 1400],
-      [{ type: "tap" }, T0 + 1500],
-    ]);
-    expect(step.effects).toEqual([MIC_START, MIC_STOP, SEND_VOICE]);
-    expect(step.state.view).toEqual(
-      voiceView({ kind: "sending", since: T0 + 1200, heldMs: 1200 }).view,
-    );
-  });
-
-  it("treats a release after 0.3 s as a slip: stops, sends nothing, says so on the cockpit", () => {
-    const step = run(cockpit(), [
-      [{ type: "hold_start" }, T0],
-      [{ type: "hold_end" }, T0 + 300],
-    ]);
-    expect(step.effects).toEqual([MIC_START, MIC_STOP]);
-    expect(step.state.view).toEqual(back("Too short · hold the ring while you speak"));
-  });
-
-  it("stops by itself at 10 s and sends once; the later release sends nothing", () => {
-    const step = run(cockpit(), [
-      [{ type: "hold_start" }, T0],
-      [{ type: "tick" }, T0 + 9_999],
-      [{ type: "tick" }, T0 + 10_000],
-      [{ type: "hold_end" }, T0 + 12_000],
-    ]);
-    expect(step.effects).toEqual([MIC_START, MIC_STOP, SEND_VOICE]);
-    expect(step.state.view).toEqual(
-      voiceView({ kind: "sending", since: T0 + 10_000, heldMs: 10_000 }).view,
-    );
-  });
-
-  it("stops without sending when a snapshot for another phase arrives while recording", () => {
-    const step = run(cockpit(), [
-      [{ type: "hold_start" }, T0],
-      [{ type: "socket_message", message: update(undoWindow) }, T0 + 800],
-      [{ type: "hold_end" }, T0 + 1500],
-    ]);
-    expect(step.effects).toEqual([
-      MIC_START,
-      MIC_STOP,
-      { type: "persist", message: update(undoWindow) },
-    ]);
-    expect(step.state.view.phase).toBe("undo_window");
-  });
-
-  it("keeps recording through a newer snapshot of the same ready incident", () => {
-    const newer = update({ ...ready, errorRateSeries: [1, 2] });
-    const step = run(cockpit(), [
-      [{ type: "hold_start" }, T0],
-      [{ type: "socket_message", message: newer }, T0 + 500],
-      [{ type: "hold_end" }, T0 + 1500],
-    ]);
-    expect(step.effects).toEqual([
-      MIC_START,
-      { type: "persist", message: newer },
-      MIC_STOP,
-      SEND_VOICE,
-    ]);
-  });
-
-  it("stops without sending when the socket drops while recording", () => {
-    const step = run(cockpit(), [
-      [{ type: "hold_start" }, T0],
-      [{ type: "socket_closed" }, T0 + 700],
-      [{ type: "hold_end" }, T0 + 1500],
-    ]);
-    expect(step.effects).toEqual([MIC_START, MIC_STOP]);
-    expect(step.state.view).toEqual(back("Connection lost · nothing sent"));
-  });
-
-  it("stops on exit and on a cancelling double tap", () => {
-    expect(reduce(recording(), { type: "exit" }, T0 + 500).effects).toEqual([
-      MIC_STOP,
-      { type: "disconnect" },
-    ]);
-    const cancelled = reduce(recording(), { type: "double_tap" }, T0 + 900);
-    expect(cancelled.effects).toEqual([MIC_STOP]);
-    expect(cancelled.state.view).toEqual(back("Voice tweak cancelled · nothing sent"));
-  });
-
-  it("never leaves the microphone open after the voice screen, whatever the path", () => {
-    const paths: [AppEvent, number][][] = [
-      [[{ type: "hold_end" }, T0 + 1200]],
-      [[{ type: "hold_end" }, T0 + 100]],
-      [[{ type: "tap" }, T0 + 1200]],
-      [[{ type: "double_tap" }, T0 + 1200]],
-      [[{ type: "tick" }, T0 + 10_000]],
-      [[{ type: "socket_message", message: update(tweaking) }, T0 + 600]],
-      [[{ type: "socket_message", message: standby }, T0 + 600]],
-      [[{ type: "socket_closed" }, T0 + 600]],
-      [[{ type: "exit" }, T0 + 600]],
-    ];
-    for (const events of paths) {
-      const step = run(recording(), events);
-      expect(step.effects.filter((e) => e.type === "mic_stop")).toHaveLength(1);
-      expect(step.effects.filter((e) => e.type === "mic_start")).toHaveLength(0);
-      expect(micOpen(step.state.view)).toBe(false);
-    }
-  });
-
-  it("puts the input level on the screen only while recording", () => {
-    expect(reduce(recording(), { type: "audio_level", level: 0.42 }, T0 + 100).state.view).toEqual(
-      recording(T0, 0.42).view,
-    );
-    const idle = voiceView({ kind: "idle" }, "voice");
-    expect(reduce(idle, { type: "audio_level", level: 0.42 }, T0).state).toEqual(idle);
-  });
-
-  it("records from the idle voice screen and goes back on double tap", () => {
-    const idle = voiceView({ kind: "idle" }, "voice");
-    const step = run(idle, [
-      [{ type: "hold_start" }, T0],
-      [{ type: "hold_end" }, T0 + 1500],
-    ]);
-    expect(step.effects).toEqual([MIC_START, MIC_STOP, SEND_VOICE]);
-    expect(reduce(idle, { type: "double_tap" }, T0).state).toEqual(cockpit("voice"));
-  });
-
-  it("returns to the cockpit with a hint when no answer comes within 8 s", () => {
-    const sending = voiceView({ kind: "sending", since: T0, heldMs: 1500 });
-    expect(reduce(sending, { type: "tick" }, T0 + 7_999).state.view).toEqual(sending.view);
-    const step = reduce(sending, { type: "tick" }, T0 + 8_000);
-    expect(step.effects).toEqual([]);
-    expect(step.state.view).toEqual(back("No answer from the server · hold and speak again"));
-  });
-
-  it("shows the server's ERROR on the cockpit when the words were not caught", () => {
-    const sending = voiceView({ kind: "sending", since: T0, heldMs: 1500 });
-    const error: ServerMessage = {
-      type: "ERROR",
-      code: "not_understood",
-      message: "Didn't catch that. Hold and speak again.",
-    };
-    const step = reduce(sending, { type: "socket_message", message: error }, T0 + 900);
-    expect(step.state.view).toEqual(cockpit().view);
-    expect(step.state.error).toBe("Didn't catch that. Hold and speak again.");
-  });
-
-  it("goes to the revising screen when the tweaking snapshot arrives", () => {
-    const sending = voiceView({ kind: "sending", since: T0, heldMs: 1500 });
-    const step = reduce(sending, { type: "socket_message", message: update(tweaking) }, T0 + 900);
-    expect(step.state.view.phase).toBe("tweaking");
-    expect(step.effects).toEqual([{ type: "persist", message: update(tweaking) }]);
-  });
-
-  it("clears the cockpit hint on the next input", () => {
-    const hinted = readyView({ open: "cockpit", cursor: "accept", hint: "Too short" });
-    expect(reduce(hinted, { type: "scroll_down" }, T0).state.view).toEqual(cockpit("voice").view);
-  });
-
-  it("leaves the accept-confirm hold alone: its hold is the 2 s accept, never voice", () => {
-    const step = run(acceptConfirm(), [
-      [{ type: "hold_start" }, T0],
-      [{ type: "audio_level", level: 0.5 }, T0 + 100],
-      [{ type: "tick" }, T0 + 2000],
-      [{ type: "hold_end" }, T0 + 2300],
-      [{ type: "tick" }, T0 + 12_000],
-    ]);
-    expect(step.effects).toEqual([ACCEPT]);
-    const early = run(acceptConfirm(), [
-      [{ type: "hold_start" }, T0],
-      [{ type: "hold_end" }, T0 + 1200],
-    ]);
-    expect(early.effects).toEqual([]);
-    expect(early.state.view).toEqual(acceptConfirm({ kind: "released_early" }).view);
-  });
-
-  it("ticks every 100 ms while recording, exactly at the 10 s stop, and at the 8 s timeout", () => {
-    expect(nextTickIn({ ...recording(), now: T0 + 1000 })).toBe(100);
-    expect(nextTickIn({ ...recording(), now: T0 + 9_950 })).toBe(50);
-    const sending = voiceView({ kind: "sending", since: T0, heldMs: 1500 });
-    expect(nextTickIn({ ...sending, now: T0 + 1000 })).toBe(7000);
-  });
-});
-
-describe("PR detail", () => {
-  const pr = (line: number) => readyView({ open: "pr", cursor: "accept", line }, readyWithDetail);
-  const confirm = readyView(
-    { open: "accept", cursor: "accept", hold: { kind: "idle" } },
-    readyWithDetail,
-  );
-
-  it("opens from the accept confirm on double tap at the first line", () => {
-    expect(reduce(confirm, { type: "double_tap" }, T0)).toEqual({ state: pr(0), effects: [] });
-  });
-
-  it("goes back to the cockpit on double tap when the PR has no detail", () => {
-    expect(reduce(acceptConfirm(), { type: "double_tap" }, T0).state).toEqual(cockpit("accept"));
-  });
-
-  it("does not open once the accept went out", () => {
-    const sent = readyView(
-      { open: "accept", cursor: "accept", hold: { kind: "sent" } },
-      readyWithDetail,
-    );
-    expect(reduce(sent, { type: "double_tap" }, T0).state).toEqual(
-      readyView({ open: "cockpit", cursor: "accept" }, readyWithDetail),
-    );
-  });
-
-  it("scrolls four lines a page and stops with the last six lines shown", () => {
-    expect(reduce(pr(0), { type: "scroll_down" }, T0).state).toEqual(pr(4));
-    expect(reduce(pr(4), { type: "scroll_down" }, T0).state).toEqual(pr(7));
-    expect(reduce(pr(7), { type: "scroll_down" }, T0).state).toEqual(pr(7));
-    expect(reduce(pr(7), { type: "scroll_up" }, T0).state).toEqual(pr(3));
-    expect(reduce(pr(3), { type: "scroll_up" }, T0).state).toEqual(pr(0));
-  });
-
-  it("returns to an idle accept confirm on tap or double tap and ignores holds", () => {
-    expect(reduce(pr(4), { type: "tap" }, T0).state).toEqual(confirm);
-    expect(reduce(pr(4), { type: "double_tap" }, T0).state).toEqual(confirm);
-    expect(reduce(pr(4), { type: "hold_start" }, T0)).toEqual({ state: pr(4), effects: [] });
-  });
-
-  it("falls back to the accept confirm when a snapshot drops the detail", () => {
-    const next = reduce(pr(4), { type: "socket_message", message: update(ready) }, T0).state;
-    expect(next.view.phase === "ready" && next.view.nav).toEqual({
-      open: "accept",
-      cursor: "accept",
-      hold: { kind: "idle" },
-    });
+  it("keeps a focus on another incident's card when a board arrives", () => {
+    const state = stateWith(focusOn(incident(stages.ready)), one);
+    expect(screenOf(state)).toBe("cockpit");
   });
 });
