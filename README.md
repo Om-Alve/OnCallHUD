@@ -6,7 +6,7 @@ Fix production crashes from your glasses. When your app breaks, a Claude agent w
 
 [![Watch the demo](https://img.youtube.com/vi/a02BT1VoLOs/maxresdefault.jpg)](https://youtu.be/a02BT1VoLOs)
 
-I built this for the Even Realities Heads Up Hackathon.
+I built this for the [Even Realities Heads Up Hackathon](https://dorahacks.io/hackathon/even-realities/), in the AI Assistants & Work track. Nothing in this project existed before November 23, 2026. I started work on it on November 25.
 
 ## How it works
 
@@ -17,6 +17,16 @@ I built this for the Even Realities Heads Up Hackathon.
 5. The server merges the commit that was tested and keeps watching the errors. If they don't stop, it offers a rollback.
 
 The fix shows up on the lens about 20 seconds after the crash. [Architecture](docs/architecture.md) goes through the whole flow.
+
+## On the lens
+
+These are screenshots of the plugin on the Even Hub simulator, at the lens's 576 × 288 pixels. `pnpm sim:screens` takes them against a scripted server, so the incident in them is sample data.
+
+| | |
+| --- | --- |
+| ![The lens while Claude works on the crash](docs/images/lens-diagnosing.png)<br>Claude is working on the crash. | ![The incident card with the error rate, the cause and the fix](docs/images/lens-cockpit.png)<br>The incident card has the error rate, the cause, and the fix with its test results. |
+| ![The lens recording a spoken change](docs/images/lens-voice.png)<br>Hold the ring and say what you want changed. | ![The diff of the pull request on the lens](docs/images/lens-pr.png)<br>The PR's diff, six lines at a time. |
+| ![The confirm screen after a two-second hold](docs/images/lens-accept.png)<br>A 2-second hold accepts the fix. | ![The lens after the incident is resolved](docs/images/lens-resolved.png)<br>The fix is merged and the errors have stopped. |
 
 ## Try it
 
@@ -36,6 +46,8 @@ To see the incident on the lens, run `pnpm dev:plugin` and open `http://127.0.0.
 To run it against the real services, put your Sentry, Claude, GitHub, Slack, Notion and Deepgram credentials in `.env`. Each service switches on when its keys are there. [Setup](docs/setup.md) walks through each one, and [Running](docs/running.md) covers the live demo.
 
 So far I've only run the plugin on the Even Hub simulator, not on real G2 glasses.
+
+A packaged build of the plugin is in [`release/oncall-hud-0.1.0.ehpk`](release/oncall-hud-0.1.0.ehpk). I packed it for a server at `http://localhost:8787`, which a phone can't reach. To install the plugin on glasses, pack it again with your server's address, as [Setup](docs/setup.md#packaging-the-plugin) describes.
 
 ## Safety
 
@@ -59,3 +71,7 @@ The agent proposes a fix and you decide what happens to it.
 - [Testing](docs/testing.md) says what `pnpm check` runs.
 - [Limitations](docs/limits.md) lists what hasn't run on hardware yet, and what I'd like Even Hub to add.
 - [Even Hub notes](docs/even-hub-notes.md) is what I learned about the simulator and the SDK, for anyone else writing a plugin.
+
+## License
+
+[MIT](LICENSE)
