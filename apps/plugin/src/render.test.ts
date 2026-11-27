@@ -116,13 +116,15 @@ describe("the screens", () => {
   it("draws the inbox of the golden board in the order it came", () => {
     const golden = goldenBoard();
     expect(texts(stateWith(initialLens, golden, golden.serverTime))).toEqual([
-      "INBOX · 6 OPEN · 2 NEED YOU",
+      "INBOX · 6 OPEN · 2 NEED YOU                                 ▼ 3 below",
       " ",
       "",
-      "▶ P1\n     P1\n     P1\n     P1\n     P1\n     P1",
-      "checkout-api ×2\nbilling-worker\ncart-api\ncheckout-api\ncheckout-api\ncheckout-api",
-      "Fix ready √\nFix + revert √\nRe-testing\nDiagnosing ▶\nWaiting for agent\nWatching 4:30",
-      "61/min\n9/min ▲\n9/min ▲\n42/min ▲\n0/min\n500/min",
+      "▶ P1  INC-212 · checkout-api ×2                           Fix ready √\n" +
+        "           Empty cart reaches firstItemPromotion             61/min",
+      "     P1  INC-213 · billing-worker                            Fix + revert √\n" +
+        "           Empty cart reaches firstItemPromotion         9/min ▲",
+      "     P1  INC-210 · cart-api                                         Re-testing\n" +
+        "           Empty cart reaches firstItemPromotion         9/min ▲",
       expect.stringMatching(/^SCROLL move · TAP open {2,}\d\d:\d\d {3}WS √$/),
     ]);
   });

@@ -261,37 +261,74 @@ export function fixtures(opened: number) {
 
 export const OPENED = at(19, 14);
 export const NOW = at(19, 20);
-export const { stages, incident, closed, board, mergedFix } = fixtures(OPENED);
+const atOpened = fixtures(OPENED);
+export const { stages, incident, closed, board, mergedFix } = atOpened;
 
 export const STANDBY = board([], {
   recent: [closed(stages.resolved, "INC-203")],
 });
 
-/** The other incidents of a busy board, besides INC-212. */
-export const OTHERS = {
-  billing: incident(stages.readyTwo, {
-    incidentId: "INC-213",
-    service: "billing-worker",
-    errorRateSeries: [2, 6, 9],
-  }),
-  cart: incident(
-    {
-      ...stages.readyTwo,
-      fix: { status: "retesting", proposal: FIX, mergedBy: "INC-207" },
-      revert: { status: "preparing", commit: SUSPECT },
-    },
-    { incidentId: "INC-210", service: "cart-api", errorRateSeries: [5, 9] },
-  ),
-  search: incident(stages.queued, {
-    incidentId: "INC-216",
-    service: "search-api",
-    errorRateSeries: [1, 3],
-  }),
-  diagnosing: incident(stages.diagnosing, {
-    incidentId: "INC-215",
-    errorRateSeries: [0, 3, 18, 42],
-  }),
-};
+/** An issue of its own, as Sentry names it. */
+export function issueOf(
+  issueId: string,
+  title: string,
+  culprit: string,
+): Incident["issues"][number] {
+  return { ...ISSUE, issueId, title, culprit, url: `https://acme.sentry.io/issues/${issueId}/` };
+}
+
+/**
+ * The other incidents of a busy board, besides INC-212: each its own problem, with its own alert
+ * and, once diagnosed, its own cause, as an engineer would see them side by side.
+ */
+export function othersOf({ stages, incident }: ReturnType<typeof fixtures>) {
+  return {
+    billing: incident(
+      { ...stages.readyTwo, rootCause: "Retry charges twice on gateway timeout" },
+      {
+        incidentId: "INC-213",
+        service: "billing-worker",
+        issues: [
+          issueOf("7867364201", "DuplicateChargeError: charge already captured", "chargeInvoice"),
+        ],
+        errorRateSeries: [2, 6, 9],
+      },
+    ),
+    cart: incident(
+      {
+        ...stages.readyTwo,
+        rootCause: "Stale price cache on currency switch",
+        fix: { status: "retesting", proposal: FIX, mergedBy: "INC-207" },
+        revert: { status: "preparing", commit: SUSPECT },
+      },
+      {
+        incidentId: "INC-210",
+        service: "cart-api",
+        issues: [issueOf("7867364202", "TypeError: rates[currency] is undefined", "GET /cart")],
+        errorRateSeries: [5, 9],
+      },
+    ),
+    search: incident(stages.queued, {
+      incidentId: "INC-216",
+      service: "search-api",
+      issues: [issueOf("7867364203", "TimeoutError: query exceeded 5000 ms", "GET /search")],
+      errorRateSeries: [1, 3],
+    }),
+    diagnosing: incident(stages.diagnosing, {
+      incidentId: "INC-215",
+      issues: [
+        issueOf(
+          "7867364204",
+          "TypeError: Cannot read properties of null (reading 'zip')",
+          "POST /checkout/shipping",
+        ),
+      ],
+      errorRateSeries: [0, 3, 18, 42],
+    }),
+  };
+}
+
+export const OTHERS = othersOf(atOpened);
 
 export function stateWith(lens: Lens, board: BoardMessage | null, now = NOW): AppState {
   return {
