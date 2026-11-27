@@ -3,7 +3,7 @@ import { ACCEPT_HOLD_MS, has, hold, online, runServerScenario, sleep, triggerCra
 const SERVER_PORT = 8796;
 
 // Only what the server needs: every credential is absent, so every adapter is its fake. A short
-// watch, so the merged fix resolves within the run (PLAN-2 section 6.2).
+// watch, so the merged fix resolves within the run.
 const env = {
   SENTRY_WEBHOOK_SECRET: "sim-e2e",
   FAKE_AGENT_STEP_MS: "1200",
@@ -31,7 +31,7 @@ await runServerScenario("sim:e2e", { port: SERVER_PORT, env }, async (rig) => {
   rig.pass(`saved ${await rig.screenshot("e2e-2-diagnosing")}`);
 
   // The fake agent blames a commit, so the cockpit offers the fix beside a revert and its badge
-  // names the kind (PLAN-2 section 7.4).
+  // names the kind.
   const cockpit = await rig.waitForPage(
     "the cockpit with the fix and the revert",
     crashMark,

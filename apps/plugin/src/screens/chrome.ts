@@ -10,7 +10,7 @@ import type { AppState, ConnectionStatus } from "../state";
 import { charWidth, fitWidth, textWidth } from "../text";
 import { type OthersBadge, othersBadge, type ScreenId } from "../view";
 
-// "✓" from the spec mockup renders blank on the lens font; "√", "…" and "×" render (see docs/even-hub-notes.md).
+// "✓" renders blank on the lens font; "√", "…" and "×" render (see docs/even-hub-notes.md).
 export const CONNECTION_MARK: Record<ConnectionStatus, string> = {
   online: "WS √",
   connecting: "WS …",

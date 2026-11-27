@@ -376,7 +376,7 @@ export function loadSlackConfig(env: Env): SlackConfig | undefined {
   );
 }
 
-/** The names chat messages use; each falls back to the spec's demo handle when unset. */
+/** The names chat messages use; each falls back to a demo handle when unset. */
 export function loadHandles(env: Env): Handles {
   return {
     onCall: trimmed(env.ONCALL_HANDLE) ?? DEFAULT_HANDLES.onCall,

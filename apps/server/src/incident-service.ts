@@ -264,7 +264,7 @@ export class IncidentService {
   }
 
   /**
-   * Resumes the stored incidents (PLAN-2.md 6.9): a push whose result was lost is taken up, each
+   * Resumes the stored incidents: a push whose result was lost is taken up, each
    * incident is restored, what earlier attempts left on GitHub is closed, main is read and a push
    * made while the server was down is dispatched, then their work restarts and queued ones start.
    */
