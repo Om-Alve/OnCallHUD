@@ -42,10 +42,12 @@ await runServerScenario("sim:e2e", { port: SERVER_PORT, env }, async (rig) => {
   await sleep(1500);
   rig.pass(`saved ${await rig.screenshot("e2e-2-diagnosing")}`);
 
+  // The fake agent blames a commit, so the cockpit offers the fix beside a revert and its badge
+  // names the kind (PLAN-2 section 7.4).
   const cockpit = await rig.waitForPage(
-    "the cockpit with a PR",
+    "the cockpit with the fix and the revert",
     crashMark,
-    (p) => p.screen === "cockpit" && has(p, "PR #") && has(p, "/min"),
+    (p) => p.screen === "cockpit" && has(p, "Fix #") && has(p, "REVERT") && has(p, "/min"),
   );
   rig.pass(`the lens went to the cockpit: ${JSON.stringify(cockpit.texts.slice(3, 6))}`);
   await sleep(300);

@@ -1,7 +1,8 @@
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { createWriteStream, mkdirSync, writeFileSync } from "node:fs";
+import { createWriteStream, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { bearer } from "@oncall-hud/protocol";
 import { type ExtraRoute, ScriptedHub, type Snapshot } from "./hub";
@@ -499,6 +500,7 @@ export async function runServerScenario(
   const url = `http://127.0.0.1:${options.port}`;
   const serverDir = resolve(PLUGIN_DIR, "../server");
   const hudToken = runToken();
+  let stateDir: string | undefined;
   await run(
     name,
     undefined,
@@ -508,11 +510,19 @@ export async function runServerScenario(
       hudToken,
       async start(processes) {
         await assertPortFree(options.port, "server");
+        // A state file of its own: the default one is the developer's, and an incident left open
+        // there by an earlier run would be restored into this one.
+        stateDir = mkdtempSync(join(tmpdir(), "oncall-sim-"));
         processes.start(
           "server",
           join(serverDir, "node_modules/.bin/tsx"),
           ["src/main.ts"],
-          { ...options.env, PORT: String(options.port), HUD_TOKEN: hudToken },
+          {
+            ...options.env,
+            PORT: String(options.port),
+            HUD_TOKEN: hudToken,
+            STATE_FILE: join(stateDir, "state.json"),
+          },
           { cwd: serverDir, inheritEnv: false },
         );
         await poll(
@@ -522,7 +532,9 @@ export async function runServerScenario(
           { timeoutMs: 20000 },
         );
       },
-      async stop() {},
+      async stop() {
+        if (stateDir !== undefined) rmSync(stateDir, { recursive: true, force: true });
+      },
     },
     (base) => base,
     body,
