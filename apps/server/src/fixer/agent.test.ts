@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { type RunAgentInput, runAgent } from "./agent";
-import { bareRepo, call, removeTestRepos, ScriptedModel, TINY_REPO } from "./testing";
+import { bareRepo, call, policyFile, removeTestRepos, ScriptedModel, TINY_REPO } from "./testing";
 import { Workspace } from "./workspace";
 
 const FIX = call("replace_in_file", {
@@ -27,9 +27,9 @@ afterEach(async () => {
   removeTestRepos();
 });
 
-async function tinyWorkspace(): Promise<Workspace> {
+async function tinyWorkspace(files = TINY_REPO): Promise<Workspace> {
   const ws = await Workspace.clone({
-    remoteUrl: bareRepo(TINY_REPO),
+    remoteUrl: bareRepo(files),
     branch: "main",
     base: "main",
     options: { gitEnv: {} },
@@ -144,6 +144,24 @@ describe("runAgent submit rules", () => {
     expect(results[1]?.content).toContain("not ok 1 - reads the first price");
     expect(results[2]).toEqual({
       content: "submit rejected: the last test run did not pass completely (passed 0/1, failed 1)",
+      isError: true,
+    });
+  });
+
+  it("refuses a submit larger than the repository's file and line limits", async () => {
+    const workspace = await tinyWorkspace({
+      ...TINY_REPO,
+      ".oncall-hud.json": policyFile({
+        test: { command: ["npm", "test"], report: "tap" },
+        limits: { maxFiles: 2, maxLines: 5 },
+      }),
+    });
+    const extra = call("write_file", { path: "src/extra.mjs", content: "export const x = 1;\n" });
+    const model = new ScriptedModel([[FIX, ADD_TEST, extra, RUN, SUBMIT], []]);
+    await expect(agent(model, { workspace, maxTurns: 2 })).rejects.toThrow("Agent gave up");
+    expect(model.resultsAfter(0).at(-1)).toEqual({
+      content:
+        "submit rejected: the change touches 3 files; this repository allows at most 2; the change adds and removes 7 lines; this repository allows at most 5",
       isError: true,
     });
   });

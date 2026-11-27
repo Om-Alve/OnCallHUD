@@ -45,6 +45,20 @@ export function bareRepo(files: Record<string, string>): string {
   return bare;
 }
 
+/** Commits `files` on a new `branch` from main of the bare repo `bare` and pushes it. */
+export function pushBranch(bare: string, branch: string, files: Record<string, string>): void {
+  const work = join(tempRoot("oncall-test-branch-"), "work");
+  git(["clone", "-q", bare, work], tmpdir());
+  git(["checkout", "-q", "-b", branch], work);
+  for (const [path, content] of Object.entries(files)) {
+    mkdirSync(dirname(join(work, path)), { recursive: true });
+    writeFileSync(join(work, path), content);
+  }
+  git(["add", "-A"], work);
+  git(["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "edit"], work);
+  git(["push", "-q", "origin", branch], work);
+}
+
 /** A bare repo with the real checkout-api demo history, built by its build-history.sh. */
 export function demoBareRepo(): string {
   const root = tempRoot("oncall-test-demo-");
@@ -93,6 +107,47 @@ test("reads the first price", () => {
   assert.equal(firstPrice([{ price: 5 }]), 5);
 });
 `,
+};
+
+export function policyFile(policy: unknown): string {
+  return `${JSON.stringify(policy, null, 2)}\n`;
+}
+
+/** A Python package tested with the standard library's unittest; no install step. */
+export const PYTHON_REPO: Record<string, string> = {
+  ".oncall-hud.json": policyFile({
+    test: {
+      command: ["python3", "-m", "unittest", "discover", "-s", "tests", "-t", "."],
+      report: "unittest",
+      timeoutSeconds: 30,
+    },
+    protectedPaths: ["tests/__init__.py"],
+    limits: { maxFiles: 3, maxLines: 20 },
+  }),
+  ".gitignore": "__pycache__/\n",
+  "pricing/__init__.py": "",
+  "pricing/cart.py": 'def first_price(items):\n    return items[0]["price"]\n',
+  "tests/__init__.py": "",
+  "tests/test_cart.py": `import unittest
+
+from pricing.cart import first_price
+
+
+class FirstPriceTest(unittest.TestCase):
+    def test_reads_the_first_price(self):
+        self.assertEqual(first_price([{"price": 5}]), 5)
+`,
+};
+
+/** Shell functions tested by a script whose only verdict is its exit code. */
+export const SHELL_REPO: Record<string, string> = {
+  ".oncall-hud.json": policyFile({
+    test: { command: ["sh", "run-tests.sh"], report: "exit-code", timeoutSeconds: 30 },
+  }),
+  "run-tests.sh": 'set -e\nfor test in tests/*.sh; do sh "$test"; done\necho "all passed"\n',
+  "lib/greet.sh": "greet() {\n  printf 'Hello, %s!\\n' \"$1\"\n}\n",
+  "tests/greet_test.sh":
+    '. ./lib/greet.sh\n[ "$(greet Ann)" = "Hello, Ann!" ] || { echo "greet Ann failed"; exit 1; }\n',
 };
 
 export interface ToolCall {
