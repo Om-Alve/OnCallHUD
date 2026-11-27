@@ -84,6 +84,8 @@ interface Entry {
   readyPinged: boolean;
   /** The agent's cause, kept for the closing messages; the stage drops it after the accept. */
   rootCause?: string;
+  /** What the count of errors since the merge is made of; see eventsSinceMerge. */
+  sinceMerge?: { sentry: number; alertedAt: Set<number> };
   /** Running work by workKey, each with its cancel. */
   work: Map<string, () => void>;
   cancelSeries?: () => void;
@@ -337,21 +339,32 @@ export class IncidentService {
    * the time the event happened, so a late webhook for an event before the merge never does.
    */
   private errorsAfterMerge(incidentId: string, eventAt: number, now: number): void {
-    const stage = this.open.get(incidentId)?.incident.stage;
-    if (stage?.phase === "watching") {
-      if (eventAt < stage.merged.mergedAt) return;
-      const eventsSinceMerge = stage.eventsSinceMerge + 1;
-      if (eventAt >= stage.merged.mergedAt + this.options.watch.graceMs) {
-        this.dispatch(incidentId, { type: "errors_continued", at: now, eventsSinceMerge });
-      } else {
-        this.dispatch(incidentId, { type: "watch_progress", eventsSinceMerge });
-      }
-    } else if (stage?.phase === "regressed" && eventAt >= stage.merged.mergedAt) {
-      this.dispatch(incidentId, {
-        type: "watch_progress",
-        eventsSinceMerge: stage.eventsSinceMerge + 1,
-      });
+    const entry = this.open.get(incidentId);
+    const stage = entry?.incident.stage;
+    if (!entry || (stage?.phase !== "watching" && stage?.phase !== "regressed")) return;
+    if (eventAt < stage.merged.mergedAt) return;
+    entry.sinceMerge ??= { sentry: stage.eventsSinceMerge, alertedAt: new Set() };
+    entry.sinceMerge.alertedAt.add(eventAt);
+    const eventsSinceMerge = this.eventsSinceMerge(entry);
+    if (
+      stage.phase === "watching" &&
+      eventAt >= stage.merged.mergedAt + this.options.watch.graceMs
+    ) {
+      this.dispatch(incidentId, { type: "errors_continued", at: now, eventsSinceMerge });
+    } else if (eventsSinceMerge !== stage.eventsSinceMerge) {
+      this.dispatch(incidentId, { type: "watch_progress", eventsSinceMerge });
     }
+  }
+
+  /**
+   * The errors since the merge the lens shows: Sentry's count, the one the watch decides on. An
+   * alert's event is in that count once Sentry has ingested it, so alerts are never added to it;
+   * until then the events alerts reported (one per event time, as the poller and the webhook
+   * report the same event) stand in for it.
+   */
+  private eventsSinceMerge(entry: Entry): number {
+    const counts = entry.sinceMerge;
+    return counts ? Math.max(counts.sentry, counts.alertedAt.size) : 0;
   }
 
   private openIncident(alert: AlertFacts, key: string, now: number): string {
@@ -915,7 +928,9 @@ export class IncidentService {
       const now = this.options.now();
       const latest = entry.incident.stage;
       if (!current() || latest.phase !== "watching") return;
-      const eventsSinceMerge = Math.max(total, latest.eventsSinceMerge);
+      entry.sinceMerge ??= { sentry: 0, alertedAt: new Set() };
+      entry.sinceMerge.sentry = total;
+      const eventsSinceMerge = this.eventsSinceMerge(entry);
       if (counted > 0) {
         this.finish(entry, key, current, { type: "errors_continued", at: now, eventsSinceMerge });
         return;
@@ -957,6 +972,7 @@ export class IncidentService {
       }
       case "watching": {
         const watching = incident as IncidentIn<"watching">;
+        entry.sinceMerge = { sentry: 0, alertedAt: new Set() };
         const merged = watching.stage.merged;
         for (const pullRequest of openPullRequests(before.stage)) {
           if (pullRequest.number === merged.proposal.pullRequest.number) continue;

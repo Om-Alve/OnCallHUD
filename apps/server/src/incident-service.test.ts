@@ -658,6 +658,28 @@ describe("the watch after a merge", () => {
     });
   });
 
+  it("shows Sentry's count of errors since the merge, counting an event its alert also reported once", async () => {
+    const harness = await openReady();
+    const { service, ports, clock, incident } = harness;
+    await merge(harness, "INC-204");
+    const mergedAt = T0 + 3000;
+    ports.metrics.record(CHECKOUT.issueId, mergedAt + 10_000);
+    await clock.advance(15_000);
+    expect(incident("INC-204").stage).toMatchObject({ phase: "watching", eventsSinceMerge: 1 });
+    // The poller and then the webhook report that same event.
+    service.receiveAlert({ ...CHECKOUT, firstSeenAt: mergedAt + 10_000 });
+    service.receiveAlert({ ...CHECKOUT, firstSeenAt: mergedAt + 10_000 });
+    expect(incident("INC-204").stage).toMatchObject({ phase: "watching", eventsSinceMerge: 1 });
+
+    // A new event after the grace period: the alert decides at once, before Sentry counts it.
+    const later = mergedAt + WATCH.graceMs + 2000;
+    service.receiveAlert({ ...CHECKOUT, firstSeenAt: later });
+    expect(incident("INC-204").stage).toMatchObject({ phase: "regressed", eventsSinceMerge: 2 });
+    ports.metrics.record(CHECKOUT.issueId, later);
+    service.receiveAlert({ ...CHECKOUT, firstSeenAt: later });
+    expect(incident("INC-204").stage).toMatchObject({ phase: "regressed", eventsSinceMerge: 2 });
+  });
+
   it("keeps the merge and pages the backup when the engineer rejects the rollback", async () => {
     const harness = await openReady();
     await merge(harness, "INC-204");
