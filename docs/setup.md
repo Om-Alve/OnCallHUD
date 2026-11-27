@@ -1,6 +1,6 @@
 # Setup
 
-Here's how to install OnCall HUD, configure its environment, set up the live services, connect and pair the glasses and package the plugin. Once that's done, [Running](running.md) covers running the server, the simulator scenarios and the live demo.
+Here's how to install OnCall HUD, point it at your own project, configure its environment, set up the live services, connect and pair the glasses and package the plugin. Once that's done, [Running](running.md) covers running the server, the simulator scenarios and the live demo.
 
 ## Prerequisites
 
@@ -40,6 +40,53 @@ With the copied `.env`, the server starts in fake mode. `SENTRY_WEBHOOK_SECRET` 
 ### The demo stack test
 
 If the demo app's dependencies aren't installed, `pnpm check` skips the demo stack test (`apps/server/src/demo-stack.test.ts`), because installing them needs the network and the check must not. Vitest prints the test as skipped and the file warns `SKIPPED demo stack`, so check the count before you trust a pass.
+
+## Your own project and Sentry
+
+One server works on one repository and one Sentry project. Each service switches on when its variables are in `.env`, and the ones you leave out stay fake. [Environment variables](#environment-variables) describes every variable named here.
+
+I've only run the server live against the demo repository, `checkout-api`. Treat the first run on your own project as a trial.
+
+> [!WARNING]
+> The agent's test run is not sandboxed, and by default an accept merges into `main`. Only point the server at a repository whose `main` you trust. See [Safety model](safety-model.md#the-test-run-is-not-sandboxed).
+
+1. **Check that the agent can test your repository.** It clones `GITHUB_REPO` and works from `main`. With no other instruction it installs with `npm ci` and tests with `npm test`, and expects TAP output. For anything else, add a policy file, `.oncall-hud.json`, to the root of `main`. It names the install and test commands and how to read the test count: `tap`, `vitest`, `unittest`, `go-test` or `exit-code`. It can also protect paths and limit the size of a change. [The policy file](safety-model.md#the-policy-file) has an example.
+
+2. **Connect GitHub.** Set `GITHUB_REPO=owner/name` and `GITHUB_TOKEN`, a personal token with contents and pull request write access to that repository. `pnpm --filter @oncall-hud/server github:app-setup` creates a [GitHub App](#github-app) to use instead, but that path hasn't run against GitHub itself yet.
+
+3. **Connect Claude.** Set `ANTHROPIC_API_KEY` and `ANTHROPIC_MODEL`.
+
+4. **Connect Sentry.** Your app has to report its errors to a Sentry project already. Set `SENTRY_ORG` and `SENTRY_PROJECT`, then run:
+
+   ```
+   pnpm --filter @oncall-hud/server sentry:setup
+   ```
+
+   It needs the `sentry` CLI logged in as an owner of the organization, or `SENTRY_OWNER_TOKEN`. It creates an internal integration named OnCall HUD and an issue alert in that project, and writes `SENTRY_CLIENT_ID`, `SENTRY_INSTALLATION_ID` and `SENTRY_WEBHOOK_SECRET` to `.env`.
+
+   From then on the server polls the project's issue list once a second, and opens an incident for an issue that is new or has come back after a resolve. Polling needs no public address. Sentry's webhook is a second way in and does need one, which is what `pnpm demo:tunnel` gives the demo.
+
+5. **Add the optional services.**
+
+   | Service | Without it | To add it |
+   | --- | --- | --- |
+   | Slack | No triage thread and no updates for the team | The [Slack](#slack) variables |
+   | Notion | No incident log or post-mortem. The lens shows the demo's checkout runbook for an error that mentions a cart, a price, `null` or `undefined`, and none otherwise | The [Notion](#notion) variables, then `pnpm --filter @oncall-hud/server notion:setup` |
+   | Deepgram | A voice tweak hears the demo's fixed sentence | `DEEPGRAM_API_KEY`. Without it, set `FAKE_TRANSCRIPT=` to an empty value, so a voice tweak fails instead |
+
+   Set `SERVICES` to the names the standby screen should list.
+
+6. **Decide what an accept does.** By default it squash-merges the PR into `main`. With `ACCEPT_MODE=ready` it only marks the PR ready for review, and a person merges it on GitHub. Use that if `main` requires a review. It has only run against the fake GitHub in the tests so far.
+
+7. **Start the server:**
+
+   ```
+   pnpm --filter @oncall-hud/server start
+   ```
+
+   Its first line lists each adapter as real or `fake`. A `fake` you didn't expect means that service's variables are incomplete.
+
+8. **Connect your glasses.** See [Reaching the server from the glasses](#reaching-the-server-from-the-glasses).
 
 ## Environment variables
 

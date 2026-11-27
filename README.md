@@ -8,7 +8,7 @@ Fix production crashes from your glasses. When your app breaks, a Claude agent w
 
 <sub>There's also an [anime short film](https://youtu.be/a02BT1VoLOs) about it.</sub>
 
-I built this for the [Even Realities Heads Up Hackathon](https://dorahacks.io/hackathon/even-realities/), in the AI Assistants & Work track. Nothing in this project existed before November 23, 2026. I started work on it on November 25.
+I built this for the [Even Realities Heads Up Hackathon](https://dorahacks.io/hackathon/even-realities/), in the AI Assistants & Work track. Nothing in this project existed before November 23, 2026. I started work on it on November 25. If you're judging it, [JUDGES.md](JUDGES.md) is the short way in.
 
 ## How it works
 
@@ -45,7 +45,20 @@ pnpm --filter @oncall-hud/server send-fake-sentry   # posts a signed fixture ale
 
 To see the incident on the lens, run `pnpm dev:plugin` and open `http://127.0.0.1:5183` with `apps/plugin/node_modules/.bin/evenhub-simulator`. The first launch shows a pairing code, which you approve with `pnpm --filter @oncall-hud/server pair <code> --name "My G2"`.
 
-To run it against the real services, put your Sentry, Claude, GitHub, Slack, Notion and Deepgram credentials in `.env`. Each service switches on when its keys are there. [Setup](docs/setup.md) walks through each one, and [Running](docs/running.md) covers the live demo.
+[Running](docs/running.md) covers the simulator scenarios and the live demo.
+
+## Use it on your own project
+
+One server works on one repository and one Sentry project. Each service switches on when its keys are in `.env`, and the rest stay fake.
+
+1. Make sure one command runs your repository's tests. The default is `npm test`; anything else goes in a policy file, `.oncall-hud.json`, at the repository's root.
+2. Set `GITHUB_REPO` and `GITHUB_TOKEN`, so the agent can push a branch and open a draft PR.
+3. Set `ANTHROPIC_API_KEY` and `ANTHROPIC_MODEL`.
+4. Set `SENTRY_ORG` and `SENTRY_PROJECT`, then run `pnpm --filter @oncall-hud/server sentry:setup`. It creates the integration and the alert in your Sentry project.
+5. Add Slack, Notion and Deepgram if you want the team updates, the runbooks and post-mortems, and voice.
+6. Start it with `pnpm --filter @oncall-hud/server start`.
+
+[Setup](docs/setup.md#your-own-project-and-sentry) has each step in full. I've only run the server live against the demo repository, so treat a first run on your own project as a trial.
 
 ## On your glasses
 
@@ -82,7 +95,7 @@ The agent proposes a fix and you decide what happens to it.
 
 ## Docs
 
-- [Setup](docs/setup.md) covers the environment variables, the live services, the GitHub App, connecting and pairing the glasses and packaging the plugin.
+- [Setup](docs/setup.md) covers your own project and Sentry, the environment variables, the live services, the GitHub App, connecting and pairing the glasses and packaging the plugin.
 - [Running](docs/running.md) covers fake mode, the simulator scenarios, the live demo and its control panel.
 - [Architecture](docs/architecture.md) has the full flow, the code layout, the incident state machine and the timings.
 - [Safety model](docs/safety-model.md) lists what the code enforces, and explains the per-repository policy file.

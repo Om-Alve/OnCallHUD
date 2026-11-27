@@ -1,0 +1,84 @@
+# For the judges
+
+OnCall HUD is my entry in the AI Assistants & Work track. This page is the short way to see it, run it and check it against the judging criteria.
+
+## What it is
+
+**The problem.** An on-call engineer gets paged away from their laptop. Today that means finding the laptop before anything can be fixed.
+
+**Who it's for.** Engineers on call for a production service that reports its errors to Sentry.
+
+**How it works.** When the service crashes, a Claude agent reads the stack trace and the repository, writes a fix with a test, runs the suite and opens a draft pull request. The glasses show the incident on one card. The engineer accepts the fix with a 2-second hold, asks for a change by voice, or rejects it. The server merges the commit that was tested and keeps watching the errors.
+
+**The track's apps.** Claude diagnoses the crash and writes the fix. Notion holds the runbooks, the incident log and the post-mortem.
+
+## See it
+
+- [The live demo](https://youtu.be/YsiW6j8bgGM) is 3 minutes: a real crash, Sentry's alert, Claude's pull request, a voice tweak, and the merge on GitHub, on the Even Hub simulator.
+- There's also an [anime short film](https://youtu.be/a02BT1VoLOs) about it.
+- The [README](README.md#on-the-lens) has six screenshots of the lens.
+
+## Run it in five minutes
+
+You need Node 22.19 or later and pnpm 11.24.0, and no accounts or API keys. Every external service is faked locally: a scripted agent, a fake repository and a transcriber that always hears the same sentence.
+
+```
+pnpm install
+cp .env.example .env
+# set OWNER_SECRET in .env to the output of: openssl rand -hex 32
+```
+
+### The quick way
+
+```
+pnpm sim:e2e
+```
+
+This starts the real server with the fake services, opens the simulator and plays a whole incident on the lens: the crash, the diagnosis, a voice tweak, the accept, the merge and the resolved screen. A second run follows with several incidents open at once. It takes a few minutes and saves a screenshot of each step in `artifacts/sim/`. I've run it on macOS.
+
+### By hand
+
+Run each of these in its own terminal:
+
+```
+WATCH_MS=20000 WATCH_GRACE_MS=5000 pnpm dev:server
+pnpm dev:plugin
+apps/plugin/node_modules/.bin/evenhub-simulator http://127.0.0.1:5183
+```
+
+The lens shows a pairing code. Approve it, then send a crash:
+
+```
+pnpm --filter @oncall-hud/server pair <code> --name "Judge"
+pnpm --filter @oncall-hud/server send-fake-sentry
+```
+
+The buttons under the simulator's lens are the ring: **Up** and **Down** scroll, **Click** is a tap, **Double Click** is a double tap, and **Long Press** is a hold for as long as you keep it pressed.
+
+1. The lens goes from standby to the alert, then to the card with the cause, the fix and a revert.
+2. Hold **Long Press** for a second or two and release. That is a voice tweak. The lens shows what it heard, and **Click** sends it. The fix line changes when the agent has revised the pull request.
+3. **Click** on FIX to open the confirm screen. **Double Click** shows the diff, and **Click** goes back.
+4. Hold **Long Press** for 2 seconds to accept. A 3-second undo window follows, then the merge.
+5. After 20 seconds without errors the lens shows the incident resolved.
+
+`pnpm check` runs the typecheck, the lint and the tests, all offline.
+
+## Against the judging criteria
+
+**Usefulness on G2.** The moment is a page that arrives when the laptop is out of reach. The fix is on the lens about 20 seconds after the crash ([timings](docs/architecture.md#timings)), and the whole decision happens on the glasses.
+
+**Read and write.** You read the error rate, the cause, the fix with its test results, the diff of the pull request and a matching runbook. The writes are short: a hold merges the pull request, two taps reject it, a spoken sentence revises it, and a tap checks off a runbook step. With the real services connected, each one lands there: the merge on GitHub, the update in Slack, the post-mortem in Notion.
+
+**Technical execution.** The incident is a state machine shared by the server and the plugin ([architecture](docs/architecture.md#the-incident-state-machine)). One test posts a signed Sentry webhook to a real server and follows the incident to resolved over a real WebSocket, and the simulator scenarios drive the real plugin through every screen ([testing](docs/testing.md)). The server picks its open incidents up again after a restart.
+
+**UX for display and voice.** Every screen is laid out for 576 × 288, with each line measured against the lens font so nothing wraps or clips. A merge takes a deliberate 2-second hold and can be undone for 3 seconds. A voice tweak is read back before anything is sent.
+
+**Business potential and safety.** The agent has five tools and no shell or network access, it can't submit a fix unless every test passed after its last edit, and only the commit that was tested is merged. Only paired glasses can act. The server is self-hosted, and the glasses reach it over the owner's own Tailscale network. [Safety model](docs/safety-model.md) has every rule and the file that enforces it.
+
+## What to know
+
+- **Built during the hackathon.** Nothing in this project existed before November 23, 2026. I started work on it on November 25. It uses open-source libraries and the services' public APIs.
+- **Simulator only.** I've run the plugin on the Even Hub simulator, not on G2 glasses. [Limitations](docs/limits.md) lists what that leaves unknown.
+- **The package.** [`release/oncall-hud-0.2.0.ehpk`](release/oncall-hud-0.2.0.ehpk) is the packed plugin. The same build is on Even Hub as a beta. It holds no server address: each person enters their own server's Tailscale address on the phone ([setup](docs/setup.md#reaching-the-server-from-the-glasses)).
+- **Your own project.** [Setup](docs/setup.md#your-own-project-and-sentry) covers pointing the server at your own repository and Sentry project.
+- **No secrets in the repository.** `.env.example` lists every variable with its value blank.
