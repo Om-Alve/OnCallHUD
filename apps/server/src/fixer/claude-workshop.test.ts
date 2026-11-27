@@ -197,13 +197,31 @@ function setup(remote: string, model: Model, opener = new FakeOpener()) {
   return { workshop, opener, logged, checkouts: () => readdirSync(parentDir) };
 }
 
-function context(signal = new AbortController().signal) {
+/** A push as the workshop announced it, with where the branch was on the remote just then. */
+interface AnnouncedPush {
+  branch: string;
+  headSha: string;
+  proposal?: Proposal;
+  remoteBefore: string | undefined;
+}
+
+function context(signal = new AbortController().signal, remote?: string) {
   const steps: string[] = [];
+  const pushes: AnnouncedPush[] = [];
   const ctx: WorkContext = {
     signal,
     onStep: (step) => steps.push(`${step.id} ${step.status} ${step.label}`),
+    beforePush: (push) => {
+      const remoteBefore = remote
+        ? git(
+            ["for-each-ref", "--format=%(objectname)", `refs/heads/${push.branch}`],
+            remote,
+          ).trim()
+        : "";
+      pushes.push({ ...push, remoteBefore: remoteBefore || undefined });
+    },
   };
-  return { ctx, steps };
+  return { ctx, steps, pushes };
 }
 
 function parents(remote: string, ref: string): string[] {
@@ -895,6 +913,114 @@ describe("aborting mechanical work", () => {
     const retested = await workshop.retest(input, context().ctx);
     expect(parents(repo.remote, retested.pullRequest.headSha)).toEqual([headSha, moved]);
     expect(retested.testedOn).toBe(moved);
+  }, 30_000);
+});
+
+describe("announcing each push before it is made", () => {
+  it("names the new branch and its tested commit before a diagnosis or a revert pushes", async () => {
+    const { remote, bug, unrelated } = ledgerRepo();
+    const model = new ScriptedModel([[...FIX_TURN, submit()]]);
+    const { workshop } = setup(remote, model);
+    const diagnosis = context(undefined, remote);
+    const diagnosed = await workshop.diagnose(
+      { incident: incident(DIAGNOSING, unrelated), alert: ALERT },
+      diagnosis.ctx,
+    );
+    const fixBranch = diagnosed.fix?.pullRequest.branch ?? "";
+    expect(diagnosis.pushes).toEqual([
+      {
+        branch: fixBranch,
+        headSha: git(["rev-parse", fixBranch], remote).trim(),
+        remoteBefore: undefined,
+      },
+    ]);
+
+    const preparing = context(undefined, remote);
+    const revert = await workshop.prepare(
+      { incident: incident(DIAGNOSING, unrelated), proposal: "revert", revertOf: bug },
+      preparing.ctx,
+    );
+    expect(preparing.pushes).toEqual([
+      {
+        branch: revert.pullRequest.branch,
+        headSha: revert.pullRequest.headSha,
+        remoteBefore: undefined,
+      },
+    ]);
+  }, 30_000);
+
+  it("names the proposal a revision and a re-test will make, while the PR still holds the old head", async () => {
+    const repo = ledgerRepo();
+    const model = new SwitchModel(new ScriptedModel([[...FIX_TURN, submit()]]));
+    const { workshop } = setup(repo.remote, model);
+    const diagnosed = await workshop.diagnose(
+      { incident: incident(DIAGNOSING, repo.unrelated), alert: ALERT },
+      context().ctx,
+    );
+    const fix = diagnosed.fix as Proposal;
+    model.current = new ScriptedModel([
+      [
+        call("replace_in_file", {
+          path: "src/first.mjs",
+          old: "return items[0]?.price ?? 0;",
+          new: "return items.length > 0 ? items[0].price : 0;",
+        }),
+        call("run_tests"),
+        submit(),
+      ],
+    ]);
+    const revision = context(undefined, repo.remote);
+    const revised = await workshop.revise(
+      {
+        incident: incident(revising(fix, "Use length"), repo.unrelated),
+        instruction: "Use length",
+      },
+      revision.ctx,
+    );
+    expect(revision.pushes).toEqual([
+      {
+        branch: fix.pullRequest.branch,
+        headSha: revised.pullRequest.headSha,
+        proposal: revised,
+        remoteBefore: fix.pullRequest.headSha,
+      },
+    ]);
+
+    const moved = commitTo(repo.remote, {
+      files: { "src/other.mjs": "export const other = 3;\n" },
+      message: "Bump other again",
+    });
+    const retest = context(undefined, repo.remote);
+    const retested = await workshop.retest(
+      { incident: incident(retesting(revised), moved), proposal: revised },
+      retest.ctx,
+    );
+    expect(retest.pushes).toEqual([
+      {
+        branch: fix.pullRequest.branch,
+        headSha: retested.pullRequest.headSha,
+        proposal: retested,
+        remoteBefore: revised.pullRequest.headSha,
+      },
+    ]);
+  }, 30_000);
+
+  it("pushes nothing when the server refuses the push", async () => {
+    const { remote, bug, unrelated } = ledgerRepo();
+    const { workshop, opener, checkouts } = setup(remote, new HangingModel());
+    const { ctx } = context();
+    ctx.beforePush = () => {
+      throw new Error("INC-301 no longer wants this work; nothing was pushed");
+    };
+    await expect(
+      workshop.prepare(
+        { incident: incident(DIAGNOSING, unrelated), proposal: "revert", revertOf: bug },
+        ctx,
+      ),
+    ).rejects.toThrow("INC-301 no longer wants this work; nothing was pushed");
+    expect(branches(remote)).toEqual(["main"]);
+    expect(opener.opened).toEqual([]);
+    expect(checkouts()).toEqual([]);
   }, 30_000);
 });
 

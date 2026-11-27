@@ -36,6 +36,14 @@ export interface Workshop {
 export interface WorkContext {
   signal: AbortSignal;
   onStep: (step: ProgressStep) => void;
+  /**
+   * Called before every push, once the commit is made and its tests passed. The server records
+   * it before it returns, so if it stops before it hears the result, the next start can tell this
+   * push from anyone else's and find every branch the call created. `proposal` is what a push to
+   * an open PR (a revision, a re-test) makes the proposal. It throws when the work is no longer
+   * wanted, and then nothing may be pushed.
+   */
+  beforePush: (push: { branch: string; headSha: string; proposal?: Proposal }) => void;
 }
 
 export interface Diagnosed {

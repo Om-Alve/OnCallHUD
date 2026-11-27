@@ -129,6 +129,16 @@ export function rejectionNote(incidentId: string): string {
   return `Rejected by ${DEFAULT_HANDLES.onCall} from OnCall HUD for ${incidentId}. Paging ${DEFAULT_HANDLES.backup} for manual triage.`;
 }
 
+/** On a PR an earlier attempt at the incident's work opened and the server never took up. */
+export function leftoverNote(incidentId: string): string {
+  return `Closed by OnCall HUD: an interrupted run for ${incidentId} left this PR; another run took its place.`;
+}
+
+/** On a PR of an incident that closed before its PRs were all closed. */
+export function closedNote(incidentId: string): string {
+  return `Closed by OnCall HUD: ${incidentId} is closed.`;
+}
+
 export function unchosenNote(incidentId: string, merged: Proposal): string {
   return `Closed by OnCall HUD: ${incidentId} merged PR #${merged.pullRequest.number} instead.`;
 }

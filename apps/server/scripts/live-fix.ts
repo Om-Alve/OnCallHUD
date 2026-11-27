@@ -36,6 +36,8 @@ try {
       signal: new AbortController().signal,
       onStep: (step) =>
         console.log(`${elapsed()}  ${step.id.padEnd(7)} ${step.status.padEnd(7)} ${step.label}`),
+      beforePush: ({ branch, headSha }) =>
+        console.log(`${elapsed()}  pushing ${headSha.slice(0, 7)} to ${branch}`),
     },
   );
   console.log(JSON.stringify(diagnosed, null, 2));

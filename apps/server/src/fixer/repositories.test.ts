@@ -112,6 +112,7 @@ function context(): { ctx: WorkContext; steps: string[] } {
     ctx: {
       signal: new AbortController().signal,
       onStep: (step) => steps.push(`${step.id} ${step.status} ${step.label}`),
+      beforePush: () => {},
     },
     steps,
   };

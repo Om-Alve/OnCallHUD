@@ -37,6 +37,8 @@ export interface SourceControl {
 }
 
 export const HEAD_MOVED_NOTICE = "PR changed after tests ran. Review it again.";
+/** The PR's head is a later commit the workshop tested and pushed, whose result was lost. */
+export const RECOVERED_NOTICE = "PR got a tested update. Review it again.";
 
 /** The PR's branch gained a commit that was not tested, so accept refused to merge it. */
 export class HeadMovedError extends Error {

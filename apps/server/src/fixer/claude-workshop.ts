@@ -117,6 +117,7 @@ function within<T>(signal: AbortSignal, work: Promise<T>): Promise<T> {
 /** One call's resources: its signal, and the checkouts it holds until it keeps or drops them. */
 interface Operation {
   signal: AbortSignal;
+  beforePush: WorkContext["beforePush"];
   hold(ws: Workspace): Workspace;
   /** Keeps `ws` for the incident's next call on `branch` instead of removing it at the end. */
   keep(ws: Workspace, branch: string): void;
@@ -332,17 +333,19 @@ export class ClaudeWorkshop implements Workshop {
         pr.detail?.title ?? result.submission.prTitle,
         await this.committedDiff(ws, testedOn),
       );
-      await ws.push(pr.branch, { replacing: pr.headSha, signal: op.signal });
-      op.keep(ws, pr.branch);
       const tests = proposalTests(result.tests, ws.policy);
-      context.onStep(step("fix", `Updated PR #${pr.number} · ${testsLabel(tests)}`, "done"));
-      return {
+      const revised: Proposal = {
         ...previous,
         summary: result.submission.proposedFixOneLiner,
         pullRequest: { ...pr, status: "DRAFT", headSha, detail },
         tests,
         testedOn,
       };
+      op.beforePush({ branch: pr.branch, headSha, proposal: revised });
+      await ws.push(pr.branch, { replacing: pr.headSha, signal: op.signal });
+      op.keep(ws, pr.branch);
+      context.onStep(step("fix", `Updated PR #${pr.number} · ${testsLabel(tests)}`, "done"));
+      return revised;
     });
   }
 
@@ -439,17 +442,19 @@ export class ClaudeWorkshop implements Workshop {
         pr.detail?.title ?? proposal.summary,
         await this.committedDiff(ws, testedOn),
       );
-      if (headSha !== pr.headSha) {
-        await ws.push(pr.branch, { replacing: pr.headSha, signal: op.signal });
-      }
-      op.keep(ws, pr.branch);
-      this.options.log?.(`re-tested PR #${pr.number} on main ${testedOn.slice(0, 7)}`);
-      return {
+      const retested: Proposal = {
         ...proposal,
         pullRequest: { ...pr, headSha, detail },
         tests: proposalTests(run, ws.policy),
         testedOn,
       };
+      if (headSha !== pr.headSha) {
+        op.beforePush({ branch: pr.branch, headSha, proposal: retested });
+        await ws.push(pr.branch, { replacing: pr.headSha, signal: op.signal });
+      }
+      op.keep(ws, pr.branch);
+      this.options.log?.(`re-tested PR #${pr.number} on main ${testedOn.slice(0, 7)}`);
+      return retested;
     });
   }
 
@@ -500,6 +505,7 @@ export class ClaudeWorkshop implements Workshop {
     this.running.add(stop);
     const op: Operation = {
       signal,
+      beforePush: context.beforePush,
       hold: (ws) => {
         held.add(ws);
         this.held.add(ws);
@@ -590,6 +596,7 @@ export class ClaudeWorkshop implements Workshop {
     input: { branch: string; title: string; body: string },
   ): Promise<OpenedPullRequest> {
     const head = await ws.revParse("HEAD");
+    op.beforePush({ branch: input.branch, headSha: head });
     await ws.push(input.branch, { signal: op.signal });
     this.options.log?.(`pushed ${input.branch}`);
     try {

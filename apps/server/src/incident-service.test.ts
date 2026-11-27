@@ -845,6 +845,204 @@ describe("a restart", () => {
     });
   });
 
+  /** The server stops right after this kind of workshop call pushed, before it saves the result. */
+  function stopAfter(harness: Harness, kind: "diagnose" | "revise" | "prepare" | "retest") {
+    const workshop = harness.ports.workshop;
+    const stopping = <A extends unknown[], R>(call: (...args: A) => Promise<R>) => {
+      const original = call.bind(workshop);
+      return async (...args: A): Promise<R> => {
+        const result = await original(...args);
+        harness.service.stop();
+        return result;
+      };
+    };
+    if (kind === "diagnose") workshop.diagnose = stopping(workshop.diagnose);
+    if (kind === "revise") workshop.revise = stopping(workshop.revise);
+    if (kind === "prepare") workshop.prepare = stopping(workshop.prepare);
+    if (kind === "retest") workshop.retest = stopping(workshop.retest);
+  }
+
+  it("takes up a revision it pushed but never saved, and merges it", async () => {
+    const first = await openReady();
+    stopAfter(first, "revise");
+    first.service.command({
+      type: "TWEAK_TEXT",
+      incidentId: "INC-204",
+      instruction: "Also log it",
+    });
+    await flush();
+    const pushed = first.ports.repository.pullRequest(412)?.head;
+
+    const second = await restart(first);
+    await flush();
+    expect(second.incident("INC-204").stage).toEqual({
+      phase: "ready",
+      rootCause: "Null cart.items in v2.14.3",
+      fix: {
+        status: "tested",
+        proposal: expect.objectContaining({
+          summary: "Log it",
+          pullRequest: expect.objectContaining({ number: 412, headSha: pushed }),
+          appliedTweaks: [{ instruction: "Also log it", via: "text", appliedAt: T0 }],
+        }),
+      },
+    });
+    expect(second.ports.workshop.count("revise")).toBe(0);
+    await merge(second, "INC-204");
+    expect(second.phaseOf("INC-204")).toBe("watching");
+    expect(second.ports.sourceControl.mergeCalls.at(-1)?.headSha).toBe(pushed);
+  });
+
+  it("takes up a re-test it pushed but never saved instead of refusing every accept", async () => {
+    const first = await openReady();
+    stopAfter(first, "retest");
+    const pushedMain = first.ports.repository.pushToMain();
+    await merge(first, "INC-204");
+    expect(first.ports.workshop.count("retest")).toBe(1);
+
+    const second = await restart(first);
+    await flush();
+    expect(second.incident("INC-204").stage).toMatchObject({
+      phase: "ready",
+      fix: {
+        status: "tested",
+        proposal: {
+          testedOn: pushedMain,
+          pullRequest: { headSha: second.ports.repository.pullRequest(412)?.head },
+        },
+      },
+    });
+    expect(second.ports.workshop.count("retest")).toBe(0);
+    await merge(second, "INC-204");
+    expect(second.phaseOf("INC-204")).toBe("watching");
+  });
+
+  it("never takes up a commit someone else pushed on top, and refuses to merge it", async () => {
+    const first = await openReady();
+    stopAfter(first, "revise");
+    first.service.command({
+      type: "TWEAK_TEXT",
+      incidentId: "INC-204",
+      instruction: "Also log it",
+    });
+    await flush();
+    const theirs = first.ports.sourceControl.pushOutsideAgent({ number: 412 });
+
+    const second = await restart(first);
+    await flush();
+    expect(second.incident("INC-204").stage).toMatchObject({
+      fix: { status: "tested", proposal: { summary: "Guard empty cart -> return 400" } },
+      notice: RESTART_NOTICES.revisionLost,
+    });
+    await merge(second, "INC-204");
+    expect(second.incident("INC-204").stage).toMatchObject({
+      phase: "ready",
+      notice: "PR changed after tests ran. Review it again.",
+    });
+    expect(second.ports.repository.pullRequest(412)).toMatchObject({ state: "open", head: theirs });
+  });
+
+  it("shows the version it pushed when GitHub refuses the accept because of it", async () => {
+    const first = await openReady();
+    stopAfter(first, "revise");
+    first.service.command({
+      type: "TWEAK_TEXT",
+      incidentId: "INC-204",
+      instruction: "Also log it",
+    });
+    await flush();
+    const pushed = first.ports.repository.pullRequest(412)?.head;
+    // GitHub cannot be reached while the server starts, so the push is not taken up then.
+    const read = first.ports.sourceControl.pullRequestHead.bind(first.ports.sourceControl);
+    first.ports.sourceControl.pullRequestHead = async () => {
+      throw new Error("Could not reach GitHub");
+    };
+    const second = await restart(first);
+    first.ports.sourceControl.pullRequestHead = read;
+    expect(second.incident("INC-204").stage).toMatchObject({
+      fix: { proposal: { summary: "Guard empty cart -> return 400" } },
+    });
+
+    await merge(second, "INC-204");
+    expect(second.incident("INC-204").stage).toMatchObject({
+      phase: "ready",
+      fix: { status: "tested", proposal: { summary: "Log it", pullRequest: { headSha: pushed } } },
+      notice: "PR got a tested update. Review it again.",
+    });
+    expect(second.ports.repository.pullRequest(412)?.state).toBe("open");
+    await merge(second, "INC-204");
+    expect(second.phaseOf("INC-204")).toBe("watching");
+  });
+
+  it("closes the Draft PR of a diagnosis cut off before its result was saved, and opens one more", async () => {
+    const first = await setup();
+    stopAfter(first, "diagnose");
+    first.service.receiveAlert(CHECKOUT);
+    await flush();
+    expect(first.ports.repository.openPullRequests().map((pull) => pull.number)).toEqual([412]);
+
+    const second = await restart(first);
+    await flush();
+    const { repository, sourceControl } = second.ports;
+    expect(sourceControl.closeCalls).toEqual([
+      {
+        pullRequest: { number: 412 },
+        note: "Closed by OnCall HUD: an interrupted run for INC-204 left this PR; another run took its place.",
+      },
+    ]);
+    expect(repository.openPullRequests().map((pull) => pull.number)).toEqual([413]);
+    expect(second.incident("INC-204").stage).toMatchObject({
+      fix: { proposal: { pullRequest: { number: 413 } } },
+    });
+  });
+
+  it("keeps one revert PR when its preparing was cut off, and closes every PR and branch on reject", async () => {
+    const first = await setup({ blame: true });
+    stopAfter(first, "prepare");
+    first.service.receiveAlert(CHECKOUT);
+    await flush();
+    expect(first.ports.repository.openPullRequests().map((pull) => pull.number)).toEqual([
+      412, 413,
+    ]);
+
+    const second = await restart(first, { blame: true });
+    await flush();
+    const { repository } = second.ports;
+    expect(repository.openPullRequests().map((pull) => pull.number)).toEqual([412, 414]);
+    expect(second.incident("INC-204").stage).toMatchObject({
+      fix: { proposal: { pullRequest: { number: 412 } } },
+      revert: { status: "tested", proposal: { pullRequest: { number: 414 } } },
+    });
+
+    second.service.command({ type: "REJECT", incidentId: "INC-204" });
+    await flush();
+    expect(repository.openPullRequests()).toEqual([]);
+    expect(repository.branches()).toEqual([]);
+    expect(second.state.load().branches).toEqual([]);
+  });
+
+  it("finishes closing a rejected incident's PRs at the next start when GitHub failed", async () => {
+    const first = await openReady({ blame: true });
+    const discard = first.ports.sourceControl.discardBranch.bind(first.ports.sourceControl);
+    first.ports.sourceControl.discardBranch = async () => {
+      throw new Error("Could not reach GitHub");
+    };
+    first.service.command({ type: "REJECT", incidentId: "INC-204" });
+    await flush();
+    expect(first.ports.repository.openPullRequests()).toHaveLength(2);
+    first.ports.sourceControl.discardBranch = discard;
+
+    const second = await restart(first, { blame: true });
+    await flush();
+    expect(second.ports.repository.openPullRequests()).toEqual([]);
+    expect(second.ports.repository.branches()).toEqual([]);
+    expect(second.ports.sourceControl.closeCalls.map((call) => call.note)).toEqual([
+      "Closed by OnCall HUD: INC-204 is closed.",
+      "Closed by OnCall HUD: INC-204 is closed.",
+    ]);
+    expect(second.state.load().branches).toEqual([]);
+  });
+
   it("names the closed incident a repeat came from after a restart", async () => {
     const first = await openReady();
     first.service.command({ type: "REJECT", incidentId: "INC-204" });

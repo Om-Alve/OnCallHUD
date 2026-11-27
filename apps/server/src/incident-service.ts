@@ -18,13 +18,14 @@ import {
   type Issue,
   inbox,
   isOpen,
+  type MergedChange,
   mainMovedEvents,
   type Proposal,
   type ProposalKind,
-  type PullRequest,
   pendingWork,
   type RecentIncident,
   restoreAfterRestart,
+  type Slot,
   type Stage,
   severityOf,
   type TransitionResult,
@@ -33,9 +34,11 @@ import {
   workKey,
 } from "@oncall-hud/protocol";
 import {
+  closedNote,
   escalatedText,
   failedText,
   type Handles,
+  leftoverNote,
   readyText,
   regressedText,
   rejectionNote,
@@ -47,7 +50,13 @@ import {
   unchosenNote,
   watchingText,
 } from "./chat-text";
-import { type ChatAudience, HeadMovedError, type NeedsHumanReason, type Ports } from "./ports";
+import {
+  type ChatAudience,
+  HeadMovedError,
+  type NeedsHumanReason,
+  type Ports,
+  RECOVERED_NOTICE,
+} from "./ports";
 import { NOT_ACTIVE, refusal } from "./refusals";
 import type { StateStore } from "./state";
 import type { WorkContext } from "./workshop";
@@ -157,20 +166,36 @@ function forWork(incident: Incident): Incident {
   return { ...incident, stage: decisionStage(incident.stage) };
 }
 
-/** Every PR a stage's proposals hold, which closing the incident must close. */
-function openPullRequests(stage: Stage): PullRequest[] {
-  const decided = decisionStage(stage);
-  const kinds: ProposalKind[] =
-    decided.phase === "ready"
-      ? ["fix", "revert"]
-      : decided.phase === "regressed"
-        ? ["rollback"]
-        : [];
-  const holder = { stage } as Incident;
-  return kinds.flatMap((kind) => {
-    const proposal = slotProposal(holder, kind);
-    return proposal ? [proposal.pullRequest] : [];
-  });
+type Held = { kind: ProposalKind; proposal: Proposal };
+
+/** Every proposal a stage holds, with its kind: on offer, accepted or merged. */
+function heldProposals(stage: Stage): Held[] {
+  const slotted = (kind: ProposalKind, slot: Slot | undefined): Held[] =>
+    slot && "proposal" in slot && slot.proposal ? [{ kind, proposal: slot.proposal }] : [];
+  const merged = (change: MergedChange | undefined): Held[] =>
+    change ? [{ kind: change.kind, proposal: change.proposal }] : [];
+  switch (stage.phase) {
+    case "ready":
+      return [...slotted("fix", stage.fix), ...slotted("revert", stage.revert)];
+    case "regressed":
+      return [...merged(stage.merged), ...slotted("rollback", stage.rollback)];
+    case "undo_window":
+    case "merging":
+      return heldProposals(stage.accepted.before);
+    case "watching":
+    case "resolved":
+      return merged(stage.merged);
+    case "escalated":
+      return [...merged(stage.merged), ...merged(stage.rollback)];
+    default:
+      return [];
+  }
+}
+
+type BranchTarget = Omit<BranchRecord, "incidentId" | "proposal">;
+
+function branchOf({ kind, proposal }: Held): BranchTarget {
+  return { kind, branch: proposal.pullRequest.branch, headSha: proposal.pullRequest.headSha };
 }
 
 /**
@@ -226,20 +251,27 @@ export class IncidentService {
   }
 
   /**
-   * Resumes the stored incidents (PLAN-2.md 6.9): each is restored, main is read and a push made
-   * while the server was down is dispatched, then their work restarts and queued ones start.
+   * Resumes the stored incidents (PLAN-2.md 6.9): a push whose result was lost is taken up, each
+   * incident is restored, what earlier attempts left on GitHub is closed, main is read and a push
+   * made while the server was down is dispatched, then their work restarts and queued ones start.
    */
   async start(): Promise<void> {
+    const recovered = new Map<string, IncidentEvent[]>();
     for (const entry of this.open.values()) {
-      entry.incident = restoreAfterRestart(entry.incident);
+      recovered.set(entry.incident.incidentId, await this.pushesNotTakenUp(entry));
+    }
+    for (const entry of this.open.values()) {
+      const id = entry.incident.incidentId;
+      entry.incident = this.restore(entry.incident, recovered.get(id) ?? []);
       if (entry.threadRefs?.some((ref) => ref !== undefined)) {
         this.postToChat(entry, "incidents", resumedText(entry.incident));
       } else {
         entry.threads = this.postFirst(entry, restartedText(entry.incident));
       }
       this.refreshSeries(entry);
-      this.options.log(`restored ${entry.incident.incidentId} (${entry.incident.stage.phase})`);
+      this.options.log(`restored ${id} (${entry.incident.stage.phase})`);
     }
+    await this.discardLeftovers();
     const landed = await this.mergedWhileDown();
     const head = await this.readMain();
     this.batch(() => {
@@ -248,6 +280,119 @@ export class IncidentService {
       for (const entry of this.open.values()) this.reconcile(entry);
       this.startAgents();
     });
+  }
+
+  /**
+   * The stored incident as it resumes: the pushes found are applied to the stage it was stored
+   * in where that stage takes them, otherwise to the stage restoreAfterRestart gives it.
+   */
+  private restore(stored: Incident, found: IncidentEvent[]): Incident {
+    let incident = stored;
+    const later: IncidentEvent[] = [];
+    for (const event of found) {
+      const result = transition(incident, event);
+      if (result.ok) incident = result.incident;
+      else later.push(event);
+    }
+    incident = restoreAfterRestart(incident);
+    for (const event of later) {
+      const result = transition(incident, event);
+      if (result.ok) incident = result.incident;
+      else this.options.log(`${incident.incidentId} could not take up a recovered push`);
+    }
+    return incident;
+  }
+
+  /** For each proposal: the tested push on its PR the stored incident does not know of. */
+  private async pushesNotTakenUp(entry: Entry): Promise<IncidentEvent[]> {
+    const found: IncidentEvent[] = [];
+    for (const kind of ["fix", "revert", "rollback"] as const) {
+      const proposal = slotProposal(entry.incident, kind);
+      if (!proposal) continue;
+      const event = await this.recordedPush(entry.incident.incidentId, kind, proposal);
+      if (event) found.push(event);
+    }
+    return found;
+  }
+
+  /**
+   * proposal_recovered when the PR's head is not the proposal's but is a commit the workshop
+   * recorded as tested before pushing it to that PR. A head nobody recorded is someone else's
+   * push, which is never taken up: accepting the proposal is then refused at the merge.
+   */
+  private async recordedPush(
+    incidentId: string,
+    kind: ProposalKind,
+    proposal: Proposal,
+    options: { head?: string; notice?: string } = {},
+  ): Promise<IncidentEvent | undefined> {
+    const pr = proposal.pullRequest;
+    const record = this.branches.find(
+      (known) =>
+        known.incidentId === incidentId &&
+        known.kind === kind &&
+        known.branch === pr.branch &&
+        known.headSha !== pr.headSha &&
+        known.proposal?.pullRequest.number === pr.number,
+    );
+    if (!record?.proposal) return undefined;
+    let head = options.head;
+    if (head === undefined) {
+      try {
+        const answer = await this.options.ports.sourceControl.pullRequestHead(pr);
+        if (!answer.open) return undefined;
+        head = answer.headSha;
+      } catch (error) {
+        this.options.log(`Reading PR #${pr.number} failed for ${incidentId}`, error);
+        return undefined;
+      }
+    }
+    if (head !== record.headSha) {
+      if (head !== pr.headSha) {
+        this.options.log(
+          `PR #${pr.number} of ${incidentId} is at ${head.slice(0, 7)}, which the server did not push`,
+        );
+      }
+      return undefined;
+    }
+    this.options.log(
+      `PR #${pr.number} of ${incidentId} holds ${head.slice(0, 7)}, which the server tested and pushed; taking it up`,
+    );
+    return {
+      type: "proposal_recovered",
+      proposal: kind,
+      value: record.proposal,
+      ...(options.notice === undefined ? {} : { notice: options.notice }),
+    };
+  }
+
+  /**
+   * Closes and deletes what no open incident holds: the PR and branch of an attempt that was cut
+   * off before its result was saved, and those of incidents that closed before GitHub had closed
+   * them. The work that follows then makes the only PR for its slot.
+   */
+  private async discardLeftovers(): Promise<void> {
+    const held = new Set(
+      [...this.open.values()].flatMap(({ incident }) =>
+        heldProposals(incident.stage).map(
+          ({ proposal }) => `${incident.incidentId} ${proposal.pullRequest.branch}`,
+        ),
+      ),
+    );
+    const leftovers = new Map<string, BranchTarget[]>();
+    for (const { incidentId, proposal: _proposal, ...target } of this.branches) {
+      if (held.has(`${incidentId} ${target.branch}`)) continue;
+      leftovers.set(incidentId, [...(leftovers.get(incidentId) ?? []), target]);
+    }
+    await Promise.all(
+      [...leftovers].map(([incidentId, targets]) =>
+        this.discard(
+          incidentId,
+          targets,
+          this.open.has(incidentId) ? leftoverNote(incidentId) : closedNote(incidentId),
+        ),
+      ),
+    );
   }
 
   /**
@@ -530,7 +675,7 @@ export class IncidentService {
     if (!result.ok) return result;
     entry.incident = result.incident;
     if (isOpen(result.incident)) this.reconcile(entry);
-    else this.close(entry);
+    else this.close(entry, before);
     if (before.stage.phase !== result.incident.stage.phase) this.enter(entry, before);
     this.startAgents();
     return result;
@@ -612,11 +757,32 @@ export class IncidentService {
   private run(entry: Entry, key: string, work: Work): () => void {
     switch (work.kind) {
       case "diagnose":
-        return this.job(entry, key, (context) => this.diagnose(entry, key, context));
+        return this.job(entry, key, { kind: "fix" }, (context) =>
+          this.diagnose(entry, key, context),
+        );
       case "revise":
-        return this.job(entry, key, (context) => this.revise(entry, key, work, context));
+        return this.job(
+          entry,
+          key,
+          {
+            kind: "fix",
+            // What proposal_ready would make of the revision: the tweak joins the applied ones.
+            finalize: (revised) => ({
+              ...revised,
+              appliedTweaks: [
+                ...(slotProposal(entry.incident, "fix")?.appliedTweaks ?? []),
+                {
+                  instruction: work.instruction,
+                  ...(work.via === undefined ? {} : { via: work.via }),
+                  appliedAt: this.options.now(),
+                },
+              ],
+            }),
+          },
+          (context) => this.revise(entry, key, work, context),
+        );
       case "prepare":
-        return this.job(entry, key, (context) =>
+        return this.job(entry, key, { kind: work.proposal }, (context) =>
           this.mechanical(entry, key, work.proposal, context.current, () =>
             this.options.ports.workshop.prepare(
               {
@@ -629,7 +795,7 @@ export class IncidentService {
           ),
         );
       case "retest":
-        return this.job(entry, key, (context) =>
+        return this.job(entry, key, { kind: work.proposal }, (context) =>
           this.mechanical(entry, key, work.proposal, context.current, () => {
             const proposal = slotProposal(entry.incident, work.proposal);
             if (!proposal) throw new Error(`No ${work.proposal} to re-test`);
@@ -655,10 +821,15 @@ export class IncidentService {
     }
   }
 
-  /** Runs one workshop call; its result counts only while this work is still the running one. */
+  /**
+   * Runs one workshop call; its result counts only while this work is still the running one.
+   * Its pushes are recorded as the `kind` of proposal, a push to an open PR with the proposal
+   * as `finalize` makes it.
+   */
   private job(
     entry: Entry,
     key: string,
+    pushes: { kind: ProposalKind; finalize?: (proposal: Proposal) => Proposal },
     body: (context: WorkContext & { current: () => boolean }) => Promise<void>,
   ): () => void {
     const controller = new AbortController();
@@ -671,6 +842,24 @@ export class IncidentService {
         if (current() && entry.incident.stage.phase === "diagnosing") {
           this.dispatchLater(id, { type: "progress", step });
         }
+      },
+      beforePush: ({ branch, headSha, proposal }: Parameters<WorkContext["beforePush"]>[0]) => {
+        if (!current() || this.open.get(id) !== entry) {
+          throw new Error(`${id} no longer wants this work; nothing was pushed`);
+        }
+        const finalize = pushes.finalize ?? ((value: Proposal) => value);
+        const record: BranchRecord = {
+          incidentId: id,
+          kind: pushes.kind,
+          branch,
+          headSha,
+          ...(proposal === undefined ? {} : { proposal: finalize(proposal) }),
+        };
+        this.branches = [
+          ...this.branches.filter((known) => !(known.incidentId === id && known.branch === branch)),
+          record,
+        ];
+        this.persist();
       },
     };
     queueMicrotask(() => {
@@ -861,14 +1050,28 @@ export class IncidentService {
         }
       }
     } catch (error) {
-      if (error instanceof HeadMovedError) {
-        this.options.log(
-          `Merge refused for ${id}: head ${error.actual ?? "unknown"} is not the tested ${error.expected}`,
-        );
+      if (!(error instanceof HeadMovedError)) {
+        this.finish(entry, key, current, {
+          type: "merge_failed",
+          reason: `Merge failed: ${oneLine(error)}`,
+        });
+        return;
       }
-      this.finish(entry, key, current, {
-        type: "merge_failed",
-        reason: error instanceof HeadMovedError ? error.message : `Merge failed: ${oneLine(error)}`,
+      this.options.log(
+        `Merge refused for ${id}: head ${error.actual ?? "unknown"} is not the tested ${error.expected}`,
+      );
+      // The head may be a revision or re-test the server pushed and never saved: the engineer
+      // reviews that version instead, and nothing merges that the lens did not show.
+      const recovered = await this.recordedPush(id, stage.accepted.kind, proposal, {
+        ...(error.actual === undefined ? {} : { head: error.actual }),
+        notice: RECOVERED_NOTICE,
+      });
+      if (!current()) return;
+      entry.work.delete(key);
+      if (this.stopped) return;
+      this.batch(() => {
+        this.dispatch(id, { type: "merge_failed", reason: error.message });
+        if (recovered) this.dispatch(id, recovered);
       });
       return;
     }
@@ -974,14 +1177,14 @@ export class IncidentService {
         const watching = incident as IncidentIn<"watching">;
         entry.sinceMerge = { sentry: 0, alertedAt: new Set() };
         const merged = watching.stage.merged;
-        for (const pullRequest of openPullRequests(before.stage)) {
-          if (pullRequest.number === merged.proposal.pullRequest.number) continue;
-          this.closePullRequest(
-            incident,
-            pullRequest,
-            unchosenNote(incident.incidentId, merged.proposal),
-          );
-        }
+        const unchosen = heldProposals(before.stage).filter(
+          (held) => held.proposal.pullRequest.number !== merged.proposal.pullRequest.number,
+        );
+        void this.discard(
+          incident.incidentId,
+          unchosen.map(branchOf),
+          unchosenNote(incident.incidentId, merged.proposal),
+        );
         this.postToChat(entry, "incidents", watchingText(watching, this.options.watch.ms, handles));
         return;
       }
@@ -1011,19 +1214,11 @@ export class IncidentService {
       }
       case "escalated": {
         const escalated = incident as IncidentIn<"escalated">;
-        for (const pullRequest of openPullRequests(before.stage)) {
-          if (escalated.stage.rollback?.proposal.pullRequest.number === pullRequest.number)
-            continue;
-          this.closePullRequest(incident, pullRequest, rejectionNote(incident.incidentId));
-        }
         this.postToChat(entry, "incidents", escalatedText(escalated, handles));
         this.markNeedsHuman(entry, escalated.stage.reason);
         return;
       }
       case "failed":
-        for (const pullRequest of openPullRequests(before.stage)) {
-          this.closePullRequest(incident, pullRequest, rejectionNote(incident.incidentId));
-        }
         this.postToChat(entry, "incidents", failedText(incident as IncidentIn<"failed">, handles));
         this.markNeedsHuman(entry, "agent_failed");
         return;
@@ -1032,10 +1227,27 @@ export class IncidentService {
     }
   }
 
-  /** Leaving the board: the workshop frees its checkouts, the incident moves to recent. */
-  private close(entry: Entry): void {
+  /**
+   * Leaving the board: every PR it holds is closed and every branch its attempts pushed is
+   * deleted, the workshop frees its checkouts, and the incident moves to recent.
+   */
+  private close(entry: Entry, before: Incident): void {
     const incident = entry.incident;
     const id = incident.incidentId;
+    const held = heldProposals(before.stage).map(branchOf);
+    void this.discard(
+      id,
+      held,
+      incident.stage.phase === "resolved" ? leftoverNote(id) : rejectionNote(id),
+    );
+    void this.discard(
+      id,
+      this.branches.filter(
+        (record) =>
+          record.incidentId === id && !held.some((target) => target.branch === record.branch),
+      ),
+      leftoverNote(id),
+    );
     for (const cancel of entry.work.values()) cancel();
     entry.work.clear();
     entry.cancelSeries?.();
@@ -1057,15 +1269,31 @@ export class IncidentService {
       .catch((error) => this.options.log(`Releasing the workshop failed for ${id}`, error));
   }
 
-  private closePullRequest(incident: Incident, pullRequest: PullRequest, note: string): void {
-    this.options.ports.sourceControl
-      .discardBranch(pullRequest.branch, note)
-      .catch((error) =>
-        this.options.log(
-          `Closing PR #${pullRequest.number} failed for ${incident.incidentId}`,
-          error,
+  /**
+   * Closes the PRs from these branches with `note` and deletes the branches. Each is recorded
+   * first and forgotten only once GitHub has done it, so an interrupted close is finished at the
+   * next start.
+   */
+  private discard(incidentId: string, targets: BranchTarget[], note: string): Promise<void> {
+    const recorded = (branch: string) => (record: BranchRecord) =>
+      record.incidentId === incidentId && record.branch === branch;
+    const missing = targets.filter((target) => !this.branches.some(recorded(target.branch)));
+    if (targets.length === 0) return Promise.resolve();
+    if (missing.length > 0) {
+      this.branches = [...this.branches, ...missing.map((target) => ({ incidentId, ...target }))];
+      if (!this.stopped) this.persist();
+    }
+    return Promise.all(
+      targets.map(({ branch }) =>
+        this.options.ports.sourceControl.discardBranch(branch, note).then(
+          () => {
+            this.branches = this.branches.filter((record) => !recorded(branch)(record));
+            if (!this.stopped) this.persist();
+          },
+          (error) => this.options.log(`Closing ${branch} failed for ${incidentId}`, error),
         ),
-      );
+      ),
+    ).then(() => {});
   }
 
   private markNeedsHuman(entry: Entry, reason: NeedsHumanReason): void {

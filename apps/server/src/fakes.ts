@@ -368,7 +368,7 @@ export class FakeWorkshop implements Workshop {
 
   async diagnose(
     { incident, alert }: { incident: Incident; alert: AlertFacts },
-    { signal, onStep }: WorkContext,
+    { signal, onStep, beforePush }: WorkContext,
   ): Promise<Diagnosed> {
     this.calls.push({ kind: "diagnose", incidentId: incident.incidentId, detail: alert.issueId });
     const held = this.held("diagnose", incident.incidentId);
@@ -383,14 +383,14 @@ export class FakeWorkshop implements Workshop {
       }
       onStep({ ...step, status: "done" });
     }
-    const repository = this.options.repository;
     const fix: Proposal | undefined =
       this.options.fix === false
         ? undefined
         : {
             summary: FAKE_FIX_SUMMARY,
-            pullRequest: repository.openPullRequest(
+            pullRequest: this.publish(
               `fix/${incident.incidentId.toLowerCase()}-null-cart-guard`,
+              beforePush,
               FAKE_FIX_DETAIL,
             ),
             tests: { kind: "counted", command: "npm test", passed: 18, total: 18 },
@@ -405,14 +405,13 @@ export class FakeWorkshop implements Workshop {
 
   async revise(
     { incident, instruction }: { incident: Incident; instruction: string },
-    { signal }: WorkContext,
+    { signal, beforePush }: WorkContext,
   ): Promise<Proposal> {
     this.calls.push({ kind: "revise", incidentId: incident.incidentId, detail: instruction });
     await this.start("revise", incident.incidentId, signal);
     const previous = slotProposal(incident, "fix");
     const headSha = this.options.repository.commit();
-    this.options.repository.push(previous.pullRequest.branch, headSha);
-    return {
+    const revised: Proposal = {
       summary: tweakedFixLine(instruction),
       pullRequest: {
         ...previous.pullRequest,
@@ -422,11 +421,14 @@ export class FakeWorkshop implements Workshop {
       tests: { kind: "counted", command: "npm test", passed: 19, total: 19 },
       testedOn: this.base(incident),
     };
+    beforePush({ branch: previous.pullRequest.branch, headSha, proposal: revised });
+    this.options.repository.push(previous.pullRequest.branch, headSha);
+    return revised;
   }
 
   async prepare(
     input: { incident: Incident; proposal: "revert" | "rollback"; revertOf: string },
-    { signal }: WorkContext,
+    { signal, beforePush }: WorkContext,
   ): Promise<Proposal> {
     const { incident, proposal, revertOf } = input;
     this.calls.push({ kind: "prepare", incidentId: incident.incidentId, detail: proposal });
@@ -435,8 +437,9 @@ export class FakeWorkshop implements Workshop {
     const subject = proposal === "revert" ? ` ${FAKE_SUSPECT.subject}` : "";
     return {
       summary: fitToGlass(`Revert ${short}${subject}`, FIX_MAX_CHARS),
-      pullRequest: this.options.repository.openPullRequest(
+      pullRequest: this.publish(
         `${proposal}/${incident.incidentId.toLowerCase()}-${short}`,
+        beforePush,
       ),
       tests: { kind: "counted", command: "npm test", passed: 17, total: 17 },
       testedOn: this.base(incident),
@@ -445,17 +448,32 @@ export class FakeWorkshop implements Workshop {
 
   async retest(
     { incident, proposal }: { incident: Incident; proposal: Proposal },
-    { signal }: WorkContext,
+    { signal, beforePush }: WorkContext,
   ): Promise<Proposal> {
     this.calls.push({ kind: "retest", incidentId: incident.incidentId, detail: proposal.summary });
     await this.start("retest", incident.incidentId, signal);
     const headSha = this.options.repository.commit();
-    this.options.repository.push(proposal.pullRequest.branch, headSha);
-    return {
+    const retested: Proposal = {
       ...proposal,
       pullRequest: { ...proposal.pullRequest, headSha },
       testedOn: this.base(incident),
     };
+    beforePush({ branch: proposal.pullRequest.branch, headSha, proposal: retested });
+    this.options.repository.push(proposal.pullRequest.branch, headSha);
+    return retested;
+  }
+
+  /** Like the real workshop: a commit, recorded, pushed to a new branch, then its Draft PR. */
+  private publish(
+    branch: string,
+    beforePush: WorkContext["beforePush"],
+    detail?: PullRequestDetail,
+  ): PullRequest {
+    const { repository } = this.options;
+    const headSha = repository.commit();
+    beforePush({ branch, headSha });
+    repository.push(branch, headSha);
+    return repository.openPullRequest(branch, detail);
   }
 
   async release(incidentId: string): Promise<void> {
