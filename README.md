@@ -5,13 +5,13 @@ OnCall HUD turns a production crash into a reviewed fix that an on-call engineer
 From crash to merged PR:
 
 1. A request crashes `checkout-api`, and the Sentry SDK in that app reports the error.
-2. The OnCall HUD server sees the new or regressed issue by polling Sentry's issue list once a second, and opens an incident. Sentry's issue alert also calls `POST /webhooks/sentry`, about 15 s later; the server checks its signature, and an alert for an issue whose incident is open changes nothing.
+2. The OnCall HUD server sees the new or regressed issue by polling Sentry's issue list once a second, and opens an incident. Sentry's issue alert also calls `POST /webhooks/sentry`, about 15 s later; the server checks its signature, and an alert for an issue whose incident is open counts one more event on it. A new issue thrown in the same function of the same release joins the open incident instead of opening another; at most `MAX_AGENTS` agents (default 2) diagnose at once, and further incidents wait for one.
 3. The server posts a triage message in a Slack thread, adds a row to the Notion incident log and looks for a matching Notion runbook.
 4. The Claude agent reads the stack trace and the repository, edits the code, adds a test, runs the suite and pushes a branch. The server opens a Draft PR.
 5. The glasses show the cockpit: a sparkline of errors per minute from the Sentry stats API, a one-line cause, a one-line fix and the test count.
 6. Optionally, the engineer holds the ring and speaks a change. Deepgram transcribes it, the agent revises the same PR and reruns the tests, and the card updates.
 7. The engineer opens the accept screen and holds for 2 seconds. A 3-second undo window follows. A double tap on the accept screen first opens the PR screen: the changed files and the diff, six lines at a time.
-8. The server marks the PR ready for review and squash-merges it, posts the result to Slack and writes a Notion post-mortem.
+8. The server checks that `main` has not moved past the commit the tests ran on, marks the PR ready for review and squash-merges it, and posts to Slack. It then watches the incident's errors for `WATCH_MS` (default 5 minutes, the first minute not counted); if none come it resolves the incident and writes a Notion post-mortem, and if errors continue it offers a rollback of the merge.
 
 ## What is real
 
@@ -38,18 +38,18 @@ This is what the code enforces, with the file that enforces it.
 - A revert, a rollback and a re-test after `main` moved run no model (`apps/server/src/fixer/claude-workshop.ts`). The server runs `git revert` of one commit, or merges `main` into the PR branch with a merge commit, then the policy's install and test commands in the same stripped environment as the agent's runs. The change must stay off the protected paths below and within the policy file's limits, and the suite must pass; a revert is not required to add a test. A conflict, a refused path or a failing suite gives one line on the lens and pushes nothing. The server pushes only to a new branch or to a PR branch still at the commit it last pushed (`--force-with-lease`), so it never overwrites someone else's push; an aborted call deletes or resets what it pushed and removes its checkout.
 - The agent may not edit package manifests, lockfiles or package-manager config: `package.json`, `.npmrc`, the npm, pnpm, yarn and bun lockfiles, `go.mod`, `go.sum`, `pyproject.toml`, `setup.py`, `setup.cfg`, `requirements*.txt`, `Pipfile`, `poetry.lock`, `uv.lock`, `Cargo.toml`, `Cargo.lock`, `Gemfile` and their locks (`apps/server/src/fixer/workspace.ts`). It also may not edit the policy file, any tracked file named as an argument of the install or test command (such as `run-tests.sh` in `["sh", "run-tests.sh"]`), or a path the policy file protects. The check applies to the path asked for and to the file a symlink there points to.
 - The agent only ever opens a Draft PR. Nothing merges without the engineer's accept.
-- Accept needs a 2-second hold on the accept screen. The plugin measures the hold, because only it sees the press and release. The server then owns a 3-second undo window: it holds the incident in `undo_window` and merges only when its own timer fires (`packages/protocol/src/transition.ts`, `apps/server/src/incident-service.ts`).
-- Accept merges only the commit the agent tested. The fixer records the SHA it pushed after its last passing test run, and again after each tweak (`headSha` on the pull request, `apps/server/src/fixer/claude-fixer.ts`). Before marking the draft ready, the server checks that the PR's head is still that SHA, and it passes the SHA to GitHub's merge call, so GitHub refuses if the branch moved in between (`apps/server/src/github.ts`). Either refusal returns the incident to ready with "PR changed after tests ran. Review it again." on the lens; nothing is posted as resolved and no post-mortem is written. A push that lands between the check and the merge leaves the PR marked ready for review but unmerged.
-- Reject closes the PR with a note, posts a Slack message that mentions the backup on-call handle (`BACKUP_HANDLE`), and marks the Notion incident as needing a human. The page is a Slack mention; nothing places a call.
+- Accept needs a 2-second hold on the accept screen. The plugin measures the hold, because only it sees the press and release. The server then owns a 3-second undo window: it holds the incident in `undo_window` and merges only when its own timer fires (`packages/protocol/src/v2/transition.ts`, `apps/server/src/incident-service.ts`). A restart during the window returns the incident to the stage before the accept; nothing merges without a live window.
+- Accept merges only the commit that was tested, on the `main` it was tested on. The workshop records the SHA it pushed after its last passing test run, and again after each revision or re-test (`headSha` on the pull request, `apps/server/src/fixer/claude-workshop.ts`), and the accept names the head the lens showed, so a proposal that changed since is refused. Merges on the repository run one at a time; before each the server reads `main`, and if it moved past the commit the tests ran on, it re-tests the proposal instead of merging (`apps/server/src/incident-service.ts`). Before marking the draft ready, the server checks that the PR's head is still that SHA, and it passes the SHA to GitHub's merge call, so GitHub refuses if the branch moved in between (`apps/server/src/github.ts`). Either refusal returns the incident to ready with "PR changed after tests ran. Review it again." on the lens; nothing is posted as resolved and no post-mortem is written. A push that lands between the check and the merge leaves the PR marked ready for review but unmerged.
+- Reject closes every PR the incident holds with a note, posts a Slack message that mentions the backup on-call handle (`BACKUP_HANDLE`), and marks the Notion incident as needing a human. The page is a Slack mention; nothing places a call.
 - The alert, stack trace, file contents and commit messages go into the prompt inside tags labelled untrusted, and the system prompt tells the model not to follow instructions in them (`apps/server/src/fixer/prompt.ts`). This is an instruction to the model, not an enforced boundary.
 - The test run is not sandboxed. The default `npm ci` runs with `--ignore-scripts`, and the install and test commands, the default ones or those a policy file names, run with environment variables stripped to `PATH`, `HOME`, `TMPDIR` and `LANG` plus `CI=1`, so no token or key reaches the code under test through its environment (`workspace.ts`, `sandboxEnv`). Files and the network are not isolated: the test process runs as the server's user and can read any file that user can, including `oncall-hud/.env` and other credential files on the host, and it can reach the network. That is acceptable only for a demo repository the operator controls, where every commit the agent tests is one the operator or the agent wrote.
 - The repository being fixed may carry `.oncall-hud.json` at its root; see [The repository's policy file](#the-repositorys-policy-file) for what it can and cannot change.
 - Every string the server sends, including the PR diff from the repository the agent wrote to, is mapped to glyphs the lens draws before it is shown (`packages/protocol/src/glass.ts`, `apps/plugin/src/lens-text.ts`). Diff lines keep their indentation, tabs become two spaces, and a glyph the lens cannot draw becomes `?`.
 - Only the paired plugin can drive or read an incident. The server refuses to start without `HUD_TOKEN`. Unless a request presents that token, `/ws/hud` answers the upgrade with 401 before it sends or reads a frame, and every `/api/*` route answers 401; the comparison is constant-time (`apps/server/src/server.ts`). `/webhooks/sentry` keeps its own signature check and `/healthz` stays open. So the public tunnel address that `demo:up` gives Sentry no longer lets anyone accept, undo, reject, tweak, check a runbook step, read the incident or fire the demo crash.
 - How the plugin presents the token: the browser WebSocket API cannot set headers, so the plugin offers it as a second WebSocket subprotocol (`oncall-hud`, `oncall-hud-token.<token>`) and the server answers with `oncall-hud` alone, never echoing the token. HTTP requests carry `Authorization: Bearer <token>`. Neither puts the token in a URL, so it stays out of the request lines the tunnel and proxies log, and no server error message includes it. The trade-off: a subprotocol header is not meant for secrets, and a proxy that logs request headers would record it, where a query parameter would have been simpler but lands in every access log. The token is compiled into the plugin (`VITE_HUD_TOKEN`), so anyone holding the `.ehpk` or the page from the dev server can read it (`packages/protocol/src/hud-auth.ts`, `apps/plugin/src/config.ts`).
-- What the token does not protect: it identifies the paired plugin build, not the person wearing the glasses. The 2-second hold is measured by the plugin; the server cannot verify that a hold happened, only that `ACCEPT_FIX` arrived over an authenticated socket. The 3-second undo window is the server's own timer.
+- What the token does not protect: it identifies the paired plugin build, not the person wearing the glasses. The 2-second hold is measured by the plugin; the server cannot verify that a hold happened, only that `ACCEPT` arrived over an authenticated socket. The 3-second undo window is the server's own timer.
 - CORS on `/api/*` allows `GET` and `POST` with the `Authorization` header from any origin. The phone WebView's origin cannot be known without hardware, so the origin stays open; no browser attaches the bearer token by itself, so a page on another site gains nothing from it.
-- Every incident change goes through one pure function, `transition(incident, event)`. A command that the current phase does not accept returns an error and changes nothing (`packages/protocol/src/transition.ts`).
+- Every incident change goes through one pure function, `transition(incident, event)`. A command that the current phase does not accept returns an error and changes nothing (`packages/protocol/src/v2/transition.ts`).
 - The plugin sends no command other than `SYNC` unless its socket is open and it holds a snapshot the server sent in this session. A snapshot restored from storage after a restart is shown, marked `Saved HH:MM`, but accept, reject, undo, runbook checks and voice are refused until the server confirms it (`apps/plugin/src/reduce.ts`).
 
 ### The repository's policy file
@@ -112,7 +112,7 @@ Not yet measured: any of these on G2 hardware, Bluetooth latency between phone a
 
 ## How it differs from spec.md
 
-- The server sends one `INCIDENT_UPDATE` message carrying the whole incident snapshot, plus `STANDBY` and `ERROR`, instead of separate `AGENT_PROGRESS`, `INCIDENT_READY` and `INCIDENT_RESOLVED` messages (`packages/protocol/src/messages.ts`).
+- The server sends one `BOARD` message carrying every open incident in inbox order and the latest closed ones, plus `ERROR`, instead of separate `AGENT_PROGRESS`, `INCIDENT_READY` and `INCIDENT_RESOLVED` messages (`packages/protocol/src/v2/messages.ts`).
 - The plugin draws the sparkline from the error series with `renderSparkline`; the server sends numbers, not an image.
 - The sparkline is 280x128, not 288x144, so it fits beside the right-hand panel (`apps/plugin/src/screens/cockpit.ts`).
 - The cockpit shows the cause line without a `CAUSE:` label.
@@ -120,7 +120,7 @@ Not yet measured: any of these on G2 hardware, Bluetooth latency between phone a
 - Accept marks the Draft PR ready for review and merges it. It does not submit an approving review, because GitHub refuses an approval from the PR's own author. `ACCEPT_MODE=ready` stops after marking it ready.
 - The lens names Slack without a channel name; the channels are configured on the server.
 - The accept screen leads to a PR screen with the diff (double tap). spec.md has no such screen. Its title line, a gutter with `■`, `+` and `-`, and three brightness levels (headings and added lines brightest, context dimmer, removed lines dimmest) mark the diff, because the lens has one colour.
-- The incident phases are `triaging`, `ready`, `tweaking`, `undo_window`, `executing`, `resolved`, `escalated` and `failed`. PLAN.md's `confirming_accept` became `undo_window` and `executing`.
+- The incident phases are `queued`, `diagnosing`, `ready`, `undo_window`, `merging`, `watching`, `regressed`, `resolved`, `escalated` and `failed` (PLAN-2.md section 2). PLAN.md's `confirming_accept` became `undo_window` and `merging`.
 
 ## Architecture
 
@@ -131,24 +131,28 @@ Not yet measured: any of these on G2 hardware, Bluetooth latency between phone a
 | `apps/plugin` | The Even Hub plugin: Vite and TypeScript, a pure reducer from events to state, and screens as pure functions from state to SDK containers. |
 | `demo/checkout-api` | The crash target, an Express app with a test suite and the Sentry SDK. It is pushed to its own GitHub repository. |
 
-The incident state machine, as `packages/protocol/src/transition.ts` implements it:
+The incident state machine, as `packages/protocol/src/v2/transition.ts` implements it. A ready incident holds a fix, a revert of the commit the agent blamed, or both, each on its own Draft PR; a revision, a re-test after `main` moved and the preparing of a revert happen inside `ready` (PLAN-2.md sections 1.4 and 2):
 
 ```
-triaging -> ready                      (agent submitted a fix)
-triaging -> failed                     (agent gave up; a human is paged)
-ready -> tweaking -> ready             (voice or text tweak; a failed tweak also returns to ready)
-ready -> escalated                     (reject)
-ready -> undo_window                   (accept after the 2 s hold)
-undo_window -> ready                   (undo inside 3 s)
-undo_window -> executing -> resolved   (the server's 3 s timer fired, then the merge)
-executing -> ready                     (the merge failed; the cockpit shows why)
+queued -> diagnosing                   (an agent came free)
+diagnosing -> ready                    (the agent submitted a fix, a suspect commit or both)
+diagnosing -> failed                   (agent gave up; a human is paged)
+ready -> escalated                     (reject; every PR is closed)
+ready -> undo_window                   (accept of the fix or the revert after the 2 s hold)
+undo_window -> ready                   (undo inside 3 s, or main moved: re-test first)
+undo_window -> merging -> watching     (the server's 3 s timer fired, then the merge)
+merging -> ready                       (the merge failed or main moved; the cockpit shows why)
+watching -> resolved                   (no errors for the watch after the grace period)
+watching -> regressed                  (errors continued; a rollback is prepared)
+regressed -> undo_window -> merging -> escalated   (the rollback was accepted and merged)
+regressed -> escalated                 (the engineer kept the merge)
 ```
 
 Ports and adapters. Config picks the real adapter when all of its credentials are set, otherwise the fake (`apps/server/src/compose.ts`).
 
 | Port | Real adapter | Needs |
 | --- | --- | --- |
-| `Fixer` | Claude agent | Anthropic key and model, and GitHub |
+| `Workshop` | Claude agent, git and the test runner on a checkout | Anthropic key and model, and GitHub |
 | `SourceControl` | GitHub | `GITHUB_REPO` with the GitHub App group or `GITHUB_TOKEN` |
 | `ChatChannel` | Slack | `SLACK_BOT_TOKEN` and both channel ids |
 | `IncidentLog`, `Runbooks` | Notion | `NOTION_TOKEN`, `NOTION_PARENT_PAGE_ID` |
@@ -181,14 +185,14 @@ cp .env.example .env
 
 `.env.example` describes every variable. The groups are all-or-nothing:
 
-- Server: `PORT`, `SENTRY_WEBHOOK_SECRET` (required even in fake mode; any value works there), `HUD_TOKEN` (required; generate it with `openssl rand -hex 32`), `SERVICES`, `STATE_FILE`. The server keeps the next incident number in `.data/state.json` (or `STATE_FILE`), so a restart continues the numbering instead of starting again at INC-204. The file belongs to one checkout; another checkout starts at INC-204.
+- Server: `PORT`, `SENTRY_WEBHOOK_SECRET` (required even in fake mode; any value works there), `HUD_TOKEN` (required; generate it with `openssl rand -hex 32`), `SERVICES`, `STATE_FILE`, `MAX_AGENTS`, `WATCH_MS`, `WATCH_GRACE_MS`. The server keeps the open incidents, the ten latest closed ones and the next incident number in `.data/state.json` (or `STATE_FILE`), rewritten after every change, so a restart picks the open incidents up again and continues the numbering instead of starting again at INC-204. After a restart a diagnosis or revision that was running starts over or is dropped with a note on the card, and an accept in its undo window must be made again. The file belongs to one checkout; another checkout starts at INC-204.
 - GitHub: `GITHUB_REPO` (owner/name of the demo repository) with either the GitHub App group (`GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY_FILE`, `GITHUB_APP_INSTALLATION_ID`; `github:app-setup` writes them, see below) or `GITHUB_TOKEN` with contents and pull request write access. The App wins when both are set; a half-filled App group stops the server with the names of the missing variables. `ACCEPT_MODE` is `merge` or `ready`.
 - Claude: `ANTHROPIC_API_KEY` and `ANTHROPIC_MODEL`; `ANTHROPIC_BASE_URL` and `ANTHROPIC_EFFORT` are optional. The agent also needs the GitHub group.
 - Slack: `SLACK_BOT_TOKEN` (scopes `chat:write`, `chat:write.public`), `SLACK_INCIDENTS_CHANNEL`, `SLACK_STATUS_CHANNEL`. `ONCALL_HANDLE` and `BACKUP_HANDLE` are the names the messages mention.
 - Notion: `NOTION_TOKEN` and `NOTION_PARENT_PAGE_ID` of a page shared with the integration.
 - Sentry: `SENTRY_ORG`, `SENTRY_PROJECT`, `SENTRY_CLIENT_ID`, `SENTRY_INSTALLATION_ID` with `SENTRY_WEBHOOK_SECRET`; `sentry:setup` writes the last three. `SENTRY_DSN` is for the demo app. With the group set, the server polls the issue list every `SENTRY_POLL_INTERVAL_MS` (default 1000, at least 500); `SENTRY_POLL=off` leaves only the webhook.
 - Deepgram: `DEEPGRAM_API_KEY`, optional `DEEPGRAM_MODEL`.
-- Demo: `DEMO_APP_URL` makes `trigger-crash` crash the real demo app instead of opening a fake incident.
+- Demo: `DEMO_APP_URL` makes `trigger-crash` crash the real demo app instead of opening a fake incident. Without it the body `{"crash": "checkout" | "inventory" | "checkout-preview"}` picks the fake alert: the first two open two different incidents, and `checkout-preview` is another issue in the same function and release as `checkout`, so it joins that incident.
 
 One-time setup for the live services:
 
@@ -256,7 +260,7 @@ pnpm demo:down      # from another terminal: stops the stack
 
 `pnpm demo:up` runs `npm ci` in `demo/checkout-api` when its dependencies are missing, starts the demo app and the server, waits until both answer `/healthz`, opens the tunnel, points the Sentry webhook at it and waits until the server answers through it. It prints each member's output with a prefix, then the adapters in use and the crash command, and stops the stack on Ctrl-C or when a member exits by itself. `--no-tunnel` leaves the tunnel out. `POST /api/demo/trigger-crash` on the server crashes the demo app when `DEMO_APP_URL` is set, which `demo:up` does.
 
-`pnpm demo:control` serves a control panel on `http://127.0.0.1:8790`. It starts the same stack plus the plugin's Vite server on 5193 and the simulator, triggers the crash, resets the demo after a confirmation, opens the simulator again, and stops the stack. It shows each process, the open incident, the seconds since the crash with the time each phase began, and each process's log. Reset restarts the server only when an incident is still open, because the server forgets an incident only when it closes and would otherwise ignore the next crash as a duplicate. The panel listens only on 127.0.0.1, answers only requests whose `Host` is `127.0.0.1:8790` or `localhost:8790`, and refuses a `POST` without the `X-Demo-Control: 1` header, which a page on another site cannot send without a preflight the panel never answers.
+`pnpm demo:control` serves a control panel on `http://127.0.0.1:8790`. It starts the same stack plus the plugin's Vite server on 5193 and the simulator, triggers the crash, resets the demo after a confirmation, opens the simulator again, and stops the stack. It shows each process, the open incident, the seconds since the crash with the time each phase began, and each process's log. Reset restarts the server only when an incident is still open, and clears the open incidents from the state file while it is down, because an open incident would otherwise count the next crash as one more event of its issue. The panel listens only on 127.0.0.1, answers only requests whose `Host` is `127.0.0.1:8790` or `localhost:8790`, and refuses a `POST` without the `X-Demo-Control: 1` header, which a page on another site cannot send without a preflight the panel never answers.
 
 `demo:up`, `demo:down` and the panel share one module, `apps/server/scripts/demo-stack.ts`. It runs each member in its own process group with its output in `.data/demo-logs/<name>.log`, records the process that started the stack and each member's process group in `.data/demo-up.json`, and stops only those process ids. So the panel shows a stack that `demo:up` started and can stop it, and `demo:down` stops a stack the panel started. Stopping a stack that `demo:up` started asks `demo:up` to stop it, so its terminal says so and it exits.
 
