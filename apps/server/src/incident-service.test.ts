@@ -12,13 +12,8 @@ import {
 import { describe, expect, it } from "vitest";
 import { DEFAULT_HANDLES } from "./chat-text";
 import { demoAlert } from "./demo-alerts";
-import {
-  createFakePorts,
-  type FakePorts,
-  type FakeRepository,
-  type FakeSourceControl,
-} from "./fakes";
-import { type CommandResult, IncidentService } from "./incident-service";
+import { createFakePorts, type FakePorts, FakeRepository, FakeSourceControl } from "./fakes";
+import { type CommandResult, IncidentService, MERGE_POLL_MS } from "./incident-service";
 import { FileStateStore, MemoryStateStore, type StateStore } from "./state";
 
 const T0 = 1_764_000_000_000;
@@ -567,6 +562,67 @@ describe("accept, undo and merge", () => {
         stage: { phase: "escalated", reason: "rejected", escalatedAt: T0 },
       },
     ]);
+  });
+});
+
+describe("ACCEPT_MODE=ready", () => {
+  async function readyMode(): Promise<Harness> {
+    const repository = new FakeRepository();
+    return openReady({
+      repository,
+      sourceControl: new FakeSourceControl(repository, { acceptMode: "ready" }),
+    });
+  }
+
+  it("stays merging until a person merges the PR on GitHub, and watches from then", async () => {
+    const harness = await readyMode();
+    const { ports, clock, incident, chat } = harness;
+    const before = ports.repository.main;
+    await merge(harness, "INC-204");
+    await clock.advance(MERGE_POLL_MS * 3);
+    expect(harness.phaseOf("INC-204")).toBe("merging");
+    expect(ports.repository.pullRequest(412)).toMatchObject({ state: "open", ready: true });
+    expect(ports.repository.main).toBe(before);
+    expect(chat().at(-1)).toBe(
+      "incidents: 👀 @om accepted the fix for INC-204 via Even G2 — PR #412 is ready for review and waits for a merge on GitHub; the watch starts once it is merged.\nhttps://github.com/acme/checkout-api/pull/412",
+    );
+    expect(chat().some((text) => text.includes("merged, watching"))).toBe(false);
+
+    const mergeSha = ports.sourceControl.mergeOnGitHub({ number: 412 });
+    await clock.advance(MERGE_POLL_MS);
+    expect(incident("INC-204").stage).toMatchObject({ phase: "watching", merged: { mergeSha } });
+    expect(chat().at(-1)).toContain("merged, watching errors for 5 min");
+  });
+
+  it("returns to ready when the PR is closed on GitHub instead", async () => {
+    const harness = await readyMode();
+    await merge(harness, "INC-204");
+    harness.ports.repository.close(412);
+    await harness.clock.advance(MERGE_POLL_MS);
+    expect(harness.incident("INC-204").stage).toMatchObject({
+      phase: "ready",
+      notice: "PR #412 was closed on GitHub without a merge",
+    });
+  });
+
+  it("goes on waiting after a restart, and watches once the PR is merged", async () => {
+    const first = await readyMode();
+    await merge(first, "INC-204");
+    first.service.stop();
+    const second = await setup({
+      state: first.state,
+      repository: first.ports.repository,
+      sourceControl: first.ports.sourceControl,
+      start: first.clock.now(),
+    });
+    await second.clock.advance(MERGE_POLL_MS);
+    expect(second.phaseOf("INC-204")).toBe("merging");
+    const mergeSha = second.ports.sourceControl.mergeOnGitHub({ number: 412 });
+    await second.clock.advance(MERGE_POLL_MS);
+    expect(second.incident("INC-204").stage).toMatchObject({
+      phase: "watching",
+      merged: { mergeSha },
+    });
   });
 });
 

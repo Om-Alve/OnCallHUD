@@ -1,11 +1,12 @@
-import type {
-  AlertFacts,
-  Incident,
-  IncidentIn,
-  Proposal,
-  ProposalKind,
-  ReadyStage,
-  TestRun,
+import {
+  type AlertFacts,
+  acceptedProposal,
+  type Incident,
+  type IncidentIn,
+  type Proposal,
+  type ProposalKind,
+  type ReadyStage,
+  type TestRun,
 } from "@oncall-hud/protocol";
 
 /** Who the chat messages name. A chat-native mention such as <@U123> passes through unchanged. */
@@ -86,6 +87,13 @@ export function watchingText(
   const { kind, proposal } = incident.stage.merged;
   const pr = proposal.pullRequest;
   return `✅ ${handles.onCall} approved the ${KIND[kind]} for ${incident.incidentId} (PR #${pr.number}) via Even G2 — merged, watching errors for ${minutes(watchMs)}.\n${pr.url}`;
+}
+
+/** ACCEPT_MODE=ready: the accepted PR is ready for review, and a person merges it on GitHub. */
+export function awaitingMergeText(incident: IncidentIn<"merging">, handles: Handles): string {
+  const { kind } = incident.stage.accepted;
+  const pr = acceptedProposal(incident.stage).pullRequest;
+  return `👀 ${handles.onCall} accepted the ${KIND[kind]} for ${incident.incidentId} via Even G2 — PR #${pr.number} is ready for review and waits for a merge on GitHub; the watch starts once it is merged.\n${pr.url}`;
 }
 
 export function regressedText(incident: IncidentIn<"regressed">, handles: Handles): string {

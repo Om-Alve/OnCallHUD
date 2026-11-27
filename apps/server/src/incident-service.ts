@@ -22,6 +22,7 @@ import {
   mainMovedEvents,
   type Proposal,
   type ProposalKind,
+  type PullRequest,
   pendingWork,
   type RecentIncident,
   restoreAfterRestart,
@@ -34,6 +35,7 @@ import {
   workKey,
 } from "@oncall-hud/protocol";
 import {
+  awaitingMergeText,
   closedNote,
   escalatedText,
   failedText,
@@ -106,6 +108,8 @@ export const NOT_UNDERSTOOD = "Didn't catch that. Hold and speak again.";
 const RECENT_LIMIT = 10;
 // Sentry ingests with a delay, so the newest minute fills in after the alert arrives.
 export const SERIES_REFRESH_MS = 20_000;
+/** How often an accepted PR that a person merges on GitHub (ACCEPT_MODE=ready) is checked. */
+export const MERGE_POLL_MS = 10_000;
 /** How often the watch after a merge asks for the incident's events. */
 export const WATCH_POLL_MS = 5_000;
 
@@ -275,7 +279,7 @@ export class IncidentService {
     const landed = await this.mergedWhileDown();
     const head = await this.readMain();
     this.batch(() => {
-      for (const [entry, mergeSha] of landed) this.landed(entry, mergeSha, true);
+      for (const [entry, mergeSha] of landed) this.landed(entry, mergeSha);
       if (head !== undefined) this.mainMoved(head);
       for (const entry of this.open.values()) this.reconcile(entry);
       this.startAgents();
@@ -1007,16 +1011,61 @@ export class IncidentService {
 
   private merge(entry: Entry, key: string): () => void {
     let cancelled = false;
+    let cancelTimer: (() => void) | undefined;
+    const id = entry.incident.incidentId;
+    const repository = entry.incident.repository;
     const current = () => !cancelled && !this.stopped && entry.work.has(key);
-    this.withMain(entry.incident.repository, async () => {
-      if (current()) await this.mergeNow(entry, key, current);
-    }).catch((error) => this.options.log(`Merging ${entry.incident.incidentId} failed`, error));
+    // ACCEPT_MODE=ready: the PR is marked ready and a person merges it on GitHub. The incident
+    // stays merging until GitHub says it merged, outside the lock so other merges go on.
+    const waitForGitHub = (pullRequest: PullRequest) => {
+      const tick = async () => {
+        if (!current()) return;
+        const { sourceControl } = this.options.ports;
+        let mergeSha: string | undefined;
+        let open = true;
+        try {
+          mergeSha = await sourceControl.mergedSha(pullRequest);
+          if (mergeSha === undefined)
+            open = (await sourceControl.pullRequestHead(pullRequest)).open;
+        } catch (error) {
+          this.options.log(`Asking whether ${id} merged failed`, error);
+        }
+        if (!current()) return;
+        if (mergeSha !== undefined) {
+          const sha = mergeSha;
+          await this.withMain(repository, async () => {
+            if (!current()) return;
+            entry.work.delete(key);
+            this.batch(() => this.landed(entry, sha));
+          });
+        } else if (!open) {
+          this.finish(entry, key, current, {
+            type: "merge_failed",
+            reason: `PR #${pullRequest.number} was closed on GitHub without a merge`,
+          });
+        } else {
+          cancelTimer = this.options.setTimer(() => void tick(), MERGE_POLL_MS);
+        }
+      };
+      cancelTimer = this.options.setTimer(() => void tick(), MERGE_POLL_MS);
+    };
+    this.withMain(repository, async () => {
+      if (!current()) return;
+      const waiting = await this.mergeNow(entry, key, current);
+      if (waiting) waitForGitHub(waiting);
+    }).catch((error) => this.options.log(`Merging ${id} failed`, error));
     return () => {
       cancelled = true;
+      cancelTimer?.();
     };
   }
 
-  private async mergeNow(entry: Entry, key: string, current: () => boolean): Promise<void> {
+  /** Merges the accepted proposal; returns its PR when it was only marked ready for review. */
+  private async mergeNow(
+    entry: Entry,
+    key: string,
+    current: () => boolean,
+  ): Promise<PullRequest | undefined> {
     const stage = entry.incident.stage;
     if (stage.phase !== "merging") return;
     const id = entry.incident.incidentId;
@@ -1024,7 +1073,6 @@ export class IncidentService {
     const proposal = acceptedProposal(stage);
     const pullRequest = proposal.pullRequest;
     let mergeSha: string | undefined;
-    let movesMain = true;
     try {
       // After a restart the merge may already have happened before the crash.
       mergeSha = await sourceControl.mergedSha(pullRequest);
@@ -1041,12 +1089,16 @@ export class IncidentService {
           });
           return;
         }
-        const merged = await sourceControl.mergePullRequest(pullRequest);
-        mergeSha = merged.mergeSha;
+        mergeSha = (await sourceControl.mergePullRequest(pullRequest)).mergeSha;
         if (mergeSha === undefined) {
-          // ACCEPT_MODE=ready: the PR is only marked ready, so main did not move.
-          mergeSha = pullRequest.headSha;
-          movesMain = false;
+          this.options.log(
+            `PR #${pullRequest.number} of ${id} is ready for review; waiting for a merge on GitHub`,
+          );
+          if (current()) {
+            const merging = entry.incident as IncidentIn<"merging">;
+            this.postToChat(entry, "incidents", awaitingMergeText(merging, this.options.handles));
+          }
+          return pullRequest;
         }
       }
     } catch (error) {
@@ -1078,11 +1130,11 @@ export class IncidentService {
     const sha = mergeSha;
     if (!current()) return;
     entry.work.delete(key);
-    this.batch(() => this.landed(entry, sha, movesMain));
+    this.batch(() => this.landed(entry, sha));
   }
 
   /** The accepted proposal is on main: the incident moves on, and every other one hears of it. */
-  private landed(entry: Entry, mergeSha: string, movesMain: boolean): void {
+  private landed(entry: Entry, mergeSha: string): void {
     const id = entry.incident.incidentId;
     const now = this.options.now();
     const result = this.dispatch(id, {
@@ -1091,7 +1143,7 @@ export class IncidentService {
       mergeSha,
       watchUntil: now + this.options.watch.ms,
     });
-    if (!result.ok || !movesMain) return;
+    if (!result.ok) return;
     this.main = mergeSha;
     const incidents = [...this.open.values()].map((open) => open.incident);
     const merge = { incidentId: id, repository: entry.incident.repository, mergeSha };
