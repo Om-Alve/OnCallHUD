@@ -116,6 +116,7 @@ await runServerScenario("sim:e2e board", { port: SERVER_PORT, env }, async (rig)
       row(p, b, "inventory-api", "Waiting for agent", "RangeError: Invalid array length"),
   );
   rig.pass(`before the diagnosis each row names its alert: ${JSON.stringify(rows(waiting))}`);
+  await sleep(300);
   rig.pass(`saved ${await rig.screenshot("board-0-inbox-alerts")}`);
   await rig.input("down");
   await rig.input("click");
@@ -129,6 +130,7 @@ await runServerScenario("sim:e2e board", { port: SERVER_PORT, env }, async (rig)
       has(p, "RangeError: Invalid array length · POST /inventory/reserve"),
   );
   rig.pass(`${b} waits for the agent ${a} holds: ${JSON.stringify(queued.texts.slice(3, 5))}`);
+  await sleep(300);
   rig.pass(`saved ${await rig.screenshot("board-0-queued")}`);
   const backToA = await rig.mark();
   await rig.input("double_click");
