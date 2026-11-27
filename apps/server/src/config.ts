@@ -4,6 +4,7 @@ import { DEFAULT_HANDLES, type Handles } from "./chat-text";
 import type { DeepgramConfig } from "./deepgram";
 import { DEFAULT_FAKE_TRANSCRIPT } from "./fakes";
 import type { NotionConfig } from "./notion";
+import { DEFAULT_POLL_INTERVAL_MS } from "./sentry-poller";
 import type { SlackConfig } from "./slack";
 import { DEFAULT_STATE_FILE } from "./state";
 
@@ -100,6 +101,15 @@ const EnvSchema = z.object({
   DEMO_CRASH_COUNT: z.coerce.number().int().positive().default(12),
   DEMO_CRASH_SPREAD_MS: z.coerce.number().int().nonnegative().default(2000),
   STATE_FILE: z.preprocess(unsetIfBlank, z.string().default(DEFAULT_STATE_FILE)),
+  SENTRY_POLL: z.preprocess(unsetIfBlank, z.enum(["on", "off"]).default("on")),
+  SENTRY_POLL_INTERVAL_MS: z.preprocess(
+    unsetIfBlank,
+    z.coerce
+      .number()
+      .int()
+      .min(500, "SENTRY_POLL_INTERVAL_MS must be at least 500.")
+      .default(DEFAULT_POLL_INTERVAL_MS),
+  ),
 });
 
 export interface Config {
@@ -124,6 +134,8 @@ export interface Config {
   github?: { repo: string; token: string; acceptMode: "merge" | "ready" };
   slack?: SlackConfig;
   sentry?: SentryConfig;
+  /** Polling Sentry's issue list; present when the Sentry group is set and SENTRY_POLL is not off. */
+  sentryPoll?: { intervalMs: number };
   demoApp?: { url: string; crashes: number; spreadMs: number };
   voice: VoiceConfig;
 }
@@ -180,6 +192,8 @@ export function loadConfig(env: Env): Config {
     }),
     slack: loadSlackConfig(env),
     ...(sentry && { sentry }),
+    ...(sentry &&
+      data.SENTRY_POLL === "on" && { sentryPoll: { intervalMs: data.SENTRY_POLL_INTERVAL_MS } }),
     ...(data.DEMO_APP_URL && {
       demoApp: {
         url: data.DEMO_APP_URL,

@@ -29,12 +29,14 @@ const server = await startServer(config, {
   log,
 });
 console.log(`OnCall HUD server listening on ${server.url}`);
+const stopAlertSource = ports.alertSource.start((alert) => server.service.openFromAlert(alert));
 
 let stopping = false;
 async function shutdown(signal: NodeJS.Signals): Promise<void> {
   if (stopping) return;
   stopping = true;
   log(`${signal}: stopping`);
+  stopAlertSource();
   await server.close();
   await ports.fixer.releaseAll().catch((error) => log("Removing fixer workspaces failed", error));
   process.exit(0);

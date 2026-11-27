@@ -27,6 +27,7 @@ import type {
   Transcriber,
 } from "./ports";
 import { SentryApi, SentryMetrics } from "./sentry-api";
+import { type AlertSource, FakeAlertSource, SentryIssuePoller } from "./sentry-poller";
 import { SlackChannel } from "./slack";
 
 interface Chosen<T> {
@@ -37,6 +38,8 @@ interface Chosen<T> {
 }
 
 export interface BuiltPorts extends Ports {
+  /** Opens incidents beside the webhook; main starts it once the incident service exists. */
+  alertSource: AlertSource;
   /** Rejects with the first adapter's reason when one cannot work. */
   ready(): Promise<void>;
 }
@@ -77,9 +80,17 @@ function runbooks(config: Config, log: Logger): Chosen<Runbooks> {
   return { adapter: "notion", port: notionAdapters(config.notion, log).runbooks };
 }
 
-function metrics(config: Config, _log: Logger): Chosen<Metrics> {
-  if (!config.sentry) return { adapter: "fake", port: new FakeMetrics() };
-  return { adapter: "sentry", port: new SentryMetrics(new SentryApi(config.sentry)) };
+function metrics(config: Config, _log: Logger, sentry?: SentryApi): Chosen<Metrics> {
+  if (!sentry) return { adapter: "fake", port: new FakeMetrics() };
+  return { adapter: "sentry", port: new SentryMetrics(sentry) };
+}
+
+function alertSource(config: Config, log: Logger, sentry?: SentryApi): Chosen<AlertSource> {
+  if (!sentry || !config.sentryPoll) {
+    return { adapter: sentry ? "off" : "fake", port: new FakeAlertSource() };
+  }
+  const { intervalMs } = config.sentryPoll;
+  return { adapter: "sentry-poll", port: new SentryIssuePoller({ api: sentry, intervalMs, log }) };
 }
 
 function transcriber(config: Config, _log: Logger): Chosen<Transcriber> {
@@ -92,13 +103,16 @@ function transcriber(config: Config, _log: Logger): Chosen<Transcriber> {
 /** Builds every port and logs one line naming the adapter each one uses. */
 export function buildPorts(config: Config, log: Logger): BuiltPorts {
   const chosenRunbooks = runbooks(config, log);
+  // One client, because each token it mints for the installation revokes the one before.
+  const sentry = config.sentry && new SentryApi(config.sentry);
   const chosen = {
     fixer: fixer(config, log, chosenRunbooks.port),
     sourceControl: sourceControl(config, log),
     chat: chat(config, log),
     incidentLog: incidentLog(config, log),
     runbooks: chosenRunbooks,
-    metrics: metrics(config, log),
+    metrics: metrics(config, log, sentry),
+    alertSource: alertSource(config, log, sentry),
     transcriber: transcriber(config, log),
   };
   const summary = Object.entries(chosen)
@@ -117,5 +131,6 @@ export function buildPorts(config: Config, log: Logger): BuiltPorts {
     runbooks: chosen.runbooks.port,
     metrics: chosen.metrics.port,
     transcriber: chosen.transcriber.port,
+    alertSource: chosen.alertSource.port,
   };
 }

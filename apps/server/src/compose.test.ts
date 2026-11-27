@@ -13,6 +13,7 @@ import {
   tweakedFixLine,
 } from "./fakes";
 import { SentryMetrics } from "./sentry-api";
+import { FakeAlertSource, SentryIssuePoller } from "./sentry-poller";
 
 describe("buildPorts", () => {
   it("uses every fake and says so in one line when no credentials are set", () => {
@@ -29,7 +30,7 @@ describe("buildPorts", () => {
     expect(ports.runbooks).toBeInstanceOf(FakeRunbooks);
     expect(ports.metrics).toBeInstanceOf(FakeMetrics);
     expect(logged).toEqual([
-      "adapters: fixer=fake sourceControl=fake chat=fake incidentLog=fake runbooks=fake metrics=fake transcriber=fake",
+      "adapters: fixer=fake sourceControl=fake chat=fake incidentLog=fake runbooks=fake metrics=fake alertSource=fake transcriber=fake",
     ]);
   });
 });
@@ -86,6 +87,57 @@ describe("Sentry config", () => {
         SENTRY_ORG: "none-w04",
       }),
     ).toThrow("SENTRY_PROJECT is required when SENTRY_AUTH_TOKEN and SENTRY_ORG are set.");
+  });
+});
+
+describe("polling Sentry", () => {
+  const SENTRY = {
+    SENTRY_WEBHOOK_SECRET: "x",
+    HUD_TOKEN: "0123456789abcdef0123456789abcdef",
+    SENTRY_AUTH_TOKEN: "t",
+    SENTRY_ORG: "none-w04",
+    SENTRY_PROJECT: "checkout-api",
+  };
+
+  it("is on, once a second, when the Sentry group is set", () => {
+    const logged: string[] = [];
+    const config = loadConfig(SENTRY);
+    expect(config.sentryPoll).toEqual({ intervalMs: 1000 });
+    const ports = buildPorts(config, (message) => logged.push(message));
+    expect(ports.alertSource).toBeInstanceOf(SentryIssuePoller);
+    expect(logged[0]).toContain(" alertSource=sentry-poll ");
+  });
+
+  it("takes its interval from SENTRY_POLL_INTERVAL_MS and refuses one under 500 ms", () => {
+    expect(loadConfig({ ...SENTRY, SENTRY_POLL_INTERVAL_MS: "2000" }).sentryPoll).toEqual({
+      intervalMs: 2000,
+    });
+    expect(() => loadConfig({ ...SENTRY, SENTRY_POLL_INTERVAL_MS: "200" })).toThrow(
+      "SENTRY_POLL_INTERVAL_MS must be at least 500.",
+    );
+  });
+
+  it("is off with SENTRY_POLL=off, leaving the webhook alone to open incidents", () => {
+    const logged: string[] = [];
+    const config = loadConfig({ ...SENTRY, SENTRY_POLL: "off" });
+    expect(config.sentryPoll).toBeUndefined();
+    const ports = buildPorts(config, (message) => logged.push(message));
+    expect(ports.alertSource).toBeInstanceOf(FakeAlertSource);
+    expect(logged[0]).toContain(" metrics=sentry alertSource=off ");
+  });
+
+  it("stays off without the Sentry group, whatever the poll variables say", () => {
+    const config = loadConfig({
+      SENTRY_WEBHOOK_SECRET: "x",
+      HUD_TOKEN: "0123456789abcdef0123456789abcdef",
+      SENTRY_POLL: "on",
+      SENTRY_POLL_INTERVAL_MS: "1000",
+    });
+    expect(config.sentryPoll).toBeUndefined();
+  });
+
+  it("refuses a SENTRY_POLL other than on or off", () => {
+    expect(() => loadConfig({ ...SENTRY, SENTRY_POLL: "yes" })).toThrow("SENTRY_POLL");
   });
 });
 
