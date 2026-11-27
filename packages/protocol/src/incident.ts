@@ -251,7 +251,7 @@ export type MergedChange = z.infer<typeof MergedChangeSchema>;
 
 export const QueuedStageSchema = z.strictObject({
   phase: z.literal("queued"),
-  /** Orders the queue together with severity and error rate; see compareInbox. */
+  /** When it was queued; the inbox orders by `openedAt`, not this. */
   queuedAt: z.number(),
 });
 
@@ -409,7 +409,6 @@ export const OPEN_PHASES = [
   "regressed",
 ] as const satisfies readonly Phase[];
 export type OpenPhase = (typeof OPEN_PHASES)[number];
-export type ClosedPhase = Exclude<Phase, OpenPhase>;
 
 export function isOpen(incident: Incident): boolean {
   return (OPEN_PHASES as readonly Phase[]).includes(incident.stage.phase);

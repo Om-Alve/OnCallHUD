@@ -1,8 +1,6 @@
 export const ROOT_CAUSE_MAX_CHARS = 38;
 export const FIX_MAX_CHARS = 42;
 export const TEXT_CONTAINER_MAX_BYTES = 999;
-export const LIST_ITEM_MAX_BYTES = 63;
-export const LIST_MAX_ITEMS = 20;
 export const GLASS_WIDTH = 576;
 export const GLASS_HEIGHT = 288;
 export const SPARKLINE_WIDTH = 288;
@@ -22,12 +20,11 @@ export function fitToGlass(text: string, maxChars: number): string {
 
 // Glyphs measured to render on the lens (docs/even-hub-notes.md, "Glyphs"); everything else is blank.
 const LENS_SYMBOLS = "·•●○√×▲▼▶↑→←»›…—–°±≥─│┌┐└┘├┼━▁▄█■□◆";
-const ARROW: [RegExp, string] = [/->/g, "→"];
-
 const MARK_REPLACEMENTS: [RegExp, string][] = [
   [/[✓✔]/gu, "√"],
   [/[✗❌]/gu, "×"],
 ];
+const GLYPH_REPLACEMENTS: [RegExp, string][] = [...MARK_REPLACEMENTS, [/->/g, "→"]];
 
 function drawable(ch: string): boolean {
   return ch === "\n" || (ch >= " " && ch <= "~") || LENS_SYMBOLS.includes(ch);
@@ -36,7 +33,7 @@ function drawable(ch: string): boolean {
 /** Maps text from people and agents to glyphs the lens draws: ✓ to √, ✗ to ×, -> to →; drops the rest. */
 export function toLensGlyphs(text: string): string {
   let out = text;
-  for (const [pattern, replacement] of [...MARK_REPLACEMENTS, ARROW]) {
+  for (const [pattern, replacement] of GLYPH_REPLACEMENTS) {
     out = out.replace(pattern, replacement);
   }
   let kept = "";

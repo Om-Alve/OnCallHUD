@@ -1,4 +1,4 @@
-import { type Acceptability, acceptable } from "./accept";
+import { acceptable } from "./accept";
 import {
   type CommitRef,
   type DeviceIdentity,
@@ -86,8 +86,8 @@ export type TransitionResult =
   | { ok: true; incident: Incident }
   | { ok: false; error: TransitionError };
 
-// A handler returns null when its phase takes the event but the payload does not apply, and a
-// string when an accept is refused with that reason.
+// A handler returns null when its phase takes the event but the payload does not apply, and
+// `{ refused }` when an accept is refused with that reason.
 type Handler<P extends Phase, T extends IncidentEventType> = (
   incident: IncidentIn<P>,
   event: IncidentEventOf<T>,
@@ -101,41 +101,31 @@ function withStage(incident: Incident, stage: Stage): Incident {
 
 // --- Slots ---------------------------------------------------------------------------------
 
-function toRetesting<S extends Slot>(slot: S, proposal: Proposal, main: MainRef): S {
+function commitOf(slot: Slot): { commit?: CommitRef } {
+  return "commit" in slot ? { commit: slot.commit } : {};
+}
+
+/** A tested or re-testing proposal that was not tested on the main the incident knows re-tests. */
+function retestIfStale<S extends Slot>(slot: S, main: MainRef | undefined): S {
+  if (main === undefined) return slot;
+  if (slot.status !== "tested" && slot.status !== "retesting") return slot;
+  if (slot.proposal.testedOn === main.sha) return slot;
   return {
-    ...("commit" in slot ? { commit: slot.commit } : {}),
+    ...commitOf(slot),
     status: "retesting",
-    proposal,
+    proposal: slot.proposal,
     ...(main.mergedBy === undefined ? {} : { mergedBy: main.mergedBy }),
   } as S;
 }
 
-/** A slot whose proposal was tested on an older main than the one the incident knows re-tests. */
-function settle<S extends Slot>(slot: S, main: MainRef | undefined): S {
-  if (slot.status !== "tested" || main === undefined) return slot;
-  if (slot.proposal.testedOn === main.sha) return slot;
-  return toRetesting(slot, slot.proposal, main);
+function tested<S extends Slot>(slot: S, value: Proposal): S {
+  return { ...commitOf(slot), status: "tested", proposal: value } as S;
 }
 
-/** After main moved: every tested or re-testing proposal not tested on the new main re-tests. */
-function restale<S extends Slot>(slot: S, main: MainRef): S {
-  if (slot.status !== "tested" && slot.status !== "retesting") return slot;
-  if (slot.proposal.testedOn === main.sha) return slot;
-  return toRetesting(slot, slot.proposal, main);
-}
-
-function tested<S extends RevertSlot | RollbackSlot>(slot: S, value: Proposal): S {
-  const commit = "commit" in slot ? { commit: slot.commit } : {};
-  return { ...commit, status: "tested", proposal: value } as S;
-}
-
-function failed<S extends RevertSlot | RollbackSlot>(
-  slot: S,
-  reason: string,
-  proposal?: Proposal,
-): S {
-  const commit = "commit" in slot ? { commit: slot.commit } : {};
-  return { ...commit, status: "failed", reason, ...(proposal ? { proposal } : {}) } as S;
+/** A re-test that failed keeps the slot's PR; a preparing slot has none. */
+function failed<S extends RevertSlot | RollbackSlot>(slot: S, reason: string): S {
+  const proposal = "proposal" in slot ? { proposal: slot.proposal } : {};
+  return { ...commitOf(slot), status: "failed", reason, ...proposal } as S;
 }
 
 // --- Ready and regressed stages -----------------------------------------------------------
@@ -159,13 +149,13 @@ function deadEnd(stage: ReadyStage): string | null {
 function readyMainMoved(stage: ReadyStage, main: MainRef): ReadyStage {
   return {
     ...stage,
-    ...(stage.fix ? { fix: restale(stage.fix, main) } : {}),
-    ...(stage.revert ? { revert: restale(stage.revert, main) } : {}),
+    ...(stage.fix ? { fix: retestIfStale(stage.fix, main) } : {}),
+    ...(stage.revert ? { revert: retestIfStale(stage.revert, main) } : {}),
   };
 }
 
 function regressedMainMoved(stage: RegressedStage, main: MainRef): RegressedStage {
-  return { ...stage, rollback: restale(stage.rollback, main) };
+  return { ...stage, rollback: retestIfStale(stage.rollback, main) };
 }
 
 type StageResult<S> = S | null | { failed: string };
@@ -185,19 +175,19 @@ function readyProposalReady(
       };
       const appliedTweaks = [...(fix.proposal.appliedTweaks ?? []), tweak];
       const proposal = { ...event.value, appliedTweaks };
-      return withoutNotice({ ...stage, fix: settle({ status: "tested", proposal }, main) });
+      return withoutNotice({ ...stage, fix: retestIfStale({ status: "tested", proposal }, main) });
     }
     if (fix?.status === "retesting") {
       const appliedTweaks = fix.proposal.appliedTweaks;
       const proposal = appliedTweaks ? { ...event.value, appliedTweaks } : event.value;
-      return { ...stage, fix: settle({ status: "tested", proposal }, main) };
+      return { ...stage, fix: retestIfStale({ status: "tested", proposal }, main) };
     }
     return null;
   }
   if (event.proposal === "revert") {
     const revert = stage.revert;
     if (revert?.status !== "preparing" && revert?.status !== "retesting") return null;
-    return { ...stage, revert: settle(tested(revert, event.value), main) };
+    return { ...stage, revert: retestIfStale(tested(revert, event.value), main) };
   }
   return null;
 }
@@ -218,10 +208,8 @@ function readyProposalFailed(
     next = { ...stage, fix: { status: "failed", proposal: fix.proposal, reason: event.reason } };
   } else if (event.proposal === "revert") {
     const revert = stage.revert;
-    if (revert?.status === "preparing") next = { ...stage, revert: failed(revert, event.reason) };
-    else if (revert?.status === "retesting") {
-      next = { ...stage, revert: failed(revert, event.reason, revert.proposal) };
-    } else return null;
+    if (revert?.status !== "preparing" && revert?.status !== "retesting") return null;
+    next = { ...stage, revert: failed(revert, event.reason) };
   } else return null;
   const dead = deadEnd(next);
   return dead === null ? next : { failed: dead };
@@ -235,7 +223,7 @@ function regressedProposalReady(
   const rollback = stage.rollback;
   if (event.proposal !== "rollback") return null;
   if (rollback.status !== "preparing" && rollback.status !== "retesting") return null;
-  return { ...stage, rollback: settle(tested(rollback, event.value), main) };
+  return { ...stage, rollback: retestIfStale(tested(rollback, event.value), main) };
 }
 
 function regressedProposalFailed(
@@ -244,12 +232,8 @@ function regressedProposalFailed(
 ): StageResult<RegressedStage> {
   const rollback = stage.rollback;
   if (event.proposal !== "rollback") return null;
-  if (rollback.status === "preparing")
-    return { ...stage, rollback: failed(rollback, event.reason) };
-  if (rollback.status === "retesting") {
-    return { ...stage, rollback: failed(rollback, event.reason, rollback.proposal) };
-  }
-  return null;
+  if (rollback.status !== "preparing" && rollback.status !== "retesting") return null;
+  return { ...stage, rollback: failed(rollback, event.reason) };
 }
 
 /** The slot that holds `value`'s PR, now tested at `value`; null when no slot holds that PR. */
@@ -260,8 +244,7 @@ function recovered<S extends Slot>(
 ): S | null {
   if (slot === undefined || !("proposal" in slot) || slot.proposal === undefined) return null;
   if (slot.proposal.pullRequest.number !== value.pullRequest.number) return null;
-  const commit = "commit" in slot ? { commit: slot.commit } : {};
-  return settle({ ...commit, status: "tested", proposal: value } as S, main);
+  return retestIfStale(tested(slot, value), main);
 }
 
 function readyProposalRecovered(
@@ -311,7 +294,7 @@ function accept(
   incident: IncidentIn<"ready"> | IncidentIn<"regressed">,
   event: IncidentEventOf<"accept">,
 ): Incident | { refused: string } {
-  const verdict: Acceptability = acceptable(incident, event.proposal);
+  const verdict = acceptable(incident, event.proposal);
   if (!verdict.ok) return { refused: verdict.reason };
   if (verdict.proposal.pullRequest.headSha !== event.headSha) {
     return { refused: "The PR changed since the lens showed it" };
@@ -331,17 +314,17 @@ function accept(
 
 /** The proposal an undo window or merge is about; acceptable() guaranteed it was tested. */
 export function acceptedProposal(stage: StageIn<"undo_window"> | StageIn<"merging">): Proposal {
-  const { accepted } = stage;
-  const slot =
-    accepted.kind === "rollback"
-      ? accepted.before.rollback
-      : accepted.kind === "fix"
-        ? accepted.before.fix
-        : accepted.before.revert;
+  const slot = acceptedSlot(stage);
   if (slot === undefined || !("proposal" in slot) || slot.proposal === undefined) {
-    throw new Error(`accepted ${accepted.kind} has no proposal`);
+    throw new Error(`accepted ${stage.accepted.kind} has no proposal`);
   }
   return slot.proposal;
+}
+
+function acceptedSlot(stage: StageIn<"undo_window"> | StageIn<"merging">): Slot | undefined {
+  const { accepted } = stage;
+  if (accepted.kind === "rollback") return accepted.before.rollback;
+  return accepted.kind === "fix" ? accepted.before.fix : accepted.before.revert;
 }
 
 function merged(
@@ -454,6 +437,25 @@ const everyOpenPhase = {
     recordMain(incident, main),
 };
 
+type AcceptedIncident = IncidentIn<"undo_window"> | IncidentIn<"merging">;
+
+const acceptedPhase = {
+  main_moved: (incident: AcceptedIncident, { main }: IncidentEventOf<"main_moved">) =>
+    mainMovedUnderAccept(incident, main),
+  proposal_ready: (incident: AcceptedIncident, event: IncidentEventOf<"proposal_ready">) =>
+    underAccept(incident, (before) =>
+      before.phase === "ready"
+        ? readyProposalReady(before, event, incident.main)
+        : regressedProposalReady(before, event, incident.main),
+    ),
+  proposal_failed: (incident: AcceptedIncident, event: IncidentEventOf<"proposal_failed">) =>
+    underAccept(incident, (before) =>
+      before.phase === "ready"
+        ? readyProposalFailed(before, event)
+        : regressedProposalFailed(before, event),
+    ),
+};
+
 // --- The table ----------------------------------------------------------------------------
 
 const MAIN_MOVED_NOTICE = "Main moved before the merge · re-testing";
@@ -479,7 +481,7 @@ const table: { [P in Phase]: Handlers<P> } = {
         rootCause,
         ...(fix === undefined
           ? {}
-          : { fix: settle({ status: "tested", proposal: fix }, incident.main) }),
+          : { fix: retestIfStale({ status: "tested", proposal: fix }, incident.main) }),
         ...(suspectCommit === undefined
           ? {}
           : { revert: { status: "preparing", commit: suspectCommit } }),
@@ -530,37 +532,13 @@ const table: { [P in Phase]: Handlers<P> } = {
         ...(by === undefined ? {} : { by }),
       });
     },
-    main_moved: (incident, { main }) => mainMovedUnderAccept(incident, main),
-    proposal_ready: (incident, event) =>
-      underAccept(incident, (before) =>
-        before.phase === "ready"
-          ? readyProposalReady(before, event, incident.main)
-          : regressedProposalReady(before, event, incident.main),
-      ),
-    proposal_failed: (incident, event) =>
-      underAccept(incident, (before) =>
-        before.phase === "ready"
-          ? readyProposalFailed(before, event)
-          : regressedProposalFailed(before, event),
-      ),
+    ...acceptedPhase,
   },
   merging: {
     ...everyOpenPhase,
     merged,
     merge_failed: (incident, { reason }) => back(incident, reason),
-    main_moved: (incident, { main }) => mainMovedUnderAccept(incident, main),
-    proposal_ready: (incident, event) =>
-      underAccept(incident, (before) =>
-        before.phase === "ready"
-          ? readyProposalReady(before, event, incident.main)
-          : regressedProposalReady(before, event, incident.main),
-      ),
-    proposal_failed: (incident, event) =>
-      underAccept(incident, (before) =>
-        before.phase === "ready"
-          ? readyProposalFailed(before, event)
-          : regressedProposalFailed(before, event),
-      ),
+    ...acceptedPhase,
   },
   watching: {
     ...everyOpenPhase,
@@ -620,14 +598,8 @@ function mainMovedUnderAccept(
     before.phase === "ready" ? readyMainMoved(before, main) : regressedMainMoved(before, main);
   const accepted = { ...recorded.stage.accepted, before: moved } as typeof recorded.stage.accepted;
   const stage = { ...recorded.stage, accepted };
-  if (acceptedSlotStatus(stage) === "tested") return withStage(recorded, stage);
+  if (acceptedSlot(stage)?.status === "tested") return withStage(recorded, stage);
   return withStage(recorded, withNotice(moved, MAIN_MOVED_NOTICE));
-}
-
-function acceptedSlotStatus(stage: StageIn<"undo_window"> | StageIn<"merging">) {
-  const { accepted } = stage;
-  if (accepted.kind === "rollback") return accepted.before.rollback.status;
-  return (accepted.kind === "fix" ? accepted.before.fix : accepted.before.revert)?.status;
 }
 
 type AnyHandler = (

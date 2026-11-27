@@ -4,6 +4,7 @@ import {
   DeviceIdentitySchema,
   IncidentIdSchema,
   IncidentSchema,
+  ProposalKindSchema,
   ShaSchema,
 } from "./incident";
 import type { IncidentEvent } from "./transition";
@@ -83,7 +84,7 @@ export const ClientMessageSchema = z.discriminatedUnion("type", [
     type: z.literal("ACCEPT"),
     incidentId,
     /** Which proposal: the fix, the revert of the blamed commit, or the rollback of a merge. */
-    proposal: z.enum(["fix", "revert", "rollback"]),
+    proposal: ProposalKindSchema,
     /** The PR head the lens showed; the server refuses if the proposal has moved on. */
     headSha: ShaSchema,
     device,

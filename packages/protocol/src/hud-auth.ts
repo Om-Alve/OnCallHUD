@@ -95,9 +95,6 @@ export const PairClaimAnswerSchema = z.discriminatedUnion("status", [
 ]);
 export type PairClaimAnswer = z.infer<typeof PairClaimAnswerSchema>;
 
-/** GET /api/device: who the presented token belongs to. */
-export const DeviceAnswerSchema = z.object({ device: DeviceIdentitySchema });
-
 /** The device names the owner may give: what Slack, Notion and GitHub will print. */
 export const DeviceNameSchema = z
   .string()

@@ -1,5 +1,6 @@
 export * from "./accept";
 export * from "./board";
+export * from "./duration";
 export * from "./glass";
 export * from "./grouping";
 export * from "./hud-auth";

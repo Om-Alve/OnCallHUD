@@ -20,7 +20,6 @@ export const IncidentNotesSchema = z.strictObject({
   /** The incident's chat thread on each channel, in the server's channel order; null where none. */
   threads: z.array(z.string().min(1).nullable()).optional(),
 });
-export type IncidentNotes = z.infer<typeof IncidentNotesSchema>;
 
 /**
  * A branch the workshop pushed for an incident, recorded before each push so that a push the
@@ -42,7 +41,6 @@ export const ClosedIssueSchema = z.strictObject({
   issueId: z.string().min(1),
   incidentId: IncidentIdSchema,
 });
-export type ClosedIssue = z.infer<typeof ClosedIssueSchema>;
 
 /**
  * Something closing an incident owes the world: its last chat message (the resolved note, the
