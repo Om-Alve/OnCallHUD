@@ -53,7 +53,10 @@ function fixer(config: Config, log: Logger, runbooks: Runbooks): Chosen<Fixer> {
 
 function sourceControl(config: Config, _log: Logger): Chosen<SourceControl> {
   if (!config.github) return { adapter: "fake", port: new FakeSourceControl() };
-  return { adapter: "github", port: new GitHubSourceControl(config.github) };
+  const github = new GitHubSourceControl(config.github);
+  if ("token" in config.github.auth) return { adapter: "github", port: github };
+  // Minting the first installation token proves the app id, key and installation before start.
+  return { adapter: "github-app", port: github, ready: async () => void (await github.token()) };
 }
 
 function chat(config: Config, log: Logger): Chosen<ChatChannel[]> {

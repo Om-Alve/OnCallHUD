@@ -21,7 +21,7 @@ These services are called for real when their credentials are set. Each one has 
 | --- | --- | --- |
 | Sentry | Receives the issue alert webhook (HMAC-checked), reads errors per minute from `events-stats`, resolves open issues on `demo:reset` | `apps/server/src/sentry.ts`, `sentry-api.ts` |
 | Claude | Runs the remediation agent through the Anthropic Messages API (`messages.create` with tools) | `apps/server/src/fixer/` |
-| GitHub | Pushes the fix branch, opens a Draft PR, marks it ready and squash-merges it, or closes it with a note | `apps/server/src/github.ts` |
+| GitHub | Pushes the fix branch, opens a Draft PR, marks it ready and squash-merges it, or closes it with a note. Authenticates as a GitHub App installation with one-hour tokens, or with a personal token | `apps/server/src/github.ts` |
 | Notion | Searches runbooks, writes the incident log row, marks it as needing a human, writes the post-mortem page | `apps/server/src/notion/` |
 | Slack | Posts the triage message, then threads the ready, tweaked, resolved and escalated messages under it. With one channel for incidents and status, each update is a plain reply in that thread; with two channels, the status updates are also posted at the top of the status channel | `apps/server/src/slack.ts` |
 | Deepgram | Transcribes the voice tweak (pre-recorded API, model `nova-3` unless `DEEPGRAM_MODEL` says otherwise) | `apps/server/src/deepgram.ts` |
@@ -144,7 +144,7 @@ Ports and adapters. Config picks the real adapter when all of its credentials ar
 | Port | Real adapter | Needs |
 | --- | --- | --- |
 | `Fixer` | Claude agent | Anthropic key and model, and GitHub |
-| `SourceControl` | GitHub | `GITHUB_REPO`, `GITHUB_TOKEN` |
+| `SourceControl` | GitHub | `GITHUB_REPO` with the GitHub App group or `GITHUB_TOKEN` |
 | `ChatChannel` | Slack | `SLACK_BOT_TOKEN` and both channel ids |
 | `IncidentLog`, `Runbooks` | Notion | `NOTION_TOKEN`, `NOTION_PARENT_PAGE_ID` |
 | `Metrics` | Sentry stats | the Sentry group (see below) |
@@ -162,6 +162,7 @@ Ports in use:
 | 8796 | The real server with fake adapters in `sim:e2e` |
 | 8790 | The demo control panel (`DEMO_CONTROL_PORT`) |
 | 5193 | The plugin's Vite server when the control panel starts it (`DEMO_PLUGIN_PORT`) |
+| 8797 | The local page of `github:app-setup` while it runs (`--port`) |
 
 ## Setup from zero
 
@@ -175,7 +176,7 @@ cp .env.example .env
 `.env.example` describes every variable. The groups are all-or-nothing:
 
 - Server: `PORT`, `SENTRY_WEBHOOK_SECRET` (required even in fake mode; any value works there), `HUD_TOKEN` (required; generate it with `openssl rand -hex 32`), `SERVICES`, `STATE_FILE`. The server keeps the next incident number in `.data/state.json` (or `STATE_FILE`), so a restart continues the numbering instead of starting again at INC-204. The file belongs to one checkout; another checkout starts at INC-204.
-- GitHub: `GITHUB_REPO` (owner/name of the demo repository) and `GITHUB_TOKEN` with contents and pull request write access. `ACCEPT_MODE` is `merge` or `ready`.
+- GitHub: `GITHUB_REPO` (owner/name of the demo repository) with either the GitHub App group (`GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY_FILE`, `GITHUB_APP_INSTALLATION_ID`; `github:app-setup` writes them, see below) or `GITHUB_TOKEN` with contents and pull request write access. The App wins when both are set; a half-filled App group stops the server with the names of the missing variables. `ACCEPT_MODE` is `merge` or `ready`.
 - Claude: `ANTHROPIC_API_KEY` and `ANTHROPIC_MODEL`; `ANTHROPIC_BASE_URL` and `ANTHROPIC_EFFORT` are optional. The agent also needs the GitHub group.
 - Slack: `SLACK_BOT_TOKEN` (scopes `chat:write`, `chat:write.public`), `SLACK_INCIDENTS_CHANNEL`, `SLACK_STATUS_CHANNEL`. `ONCALL_HANDLE` and `BACKUP_HANDLE` are the names the messages mention.
 - Notion: `NOTION_TOKEN` and `NOTION_PARENT_PAGE_ID` of a page shared with the integration.
@@ -188,9 +189,31 @@ One-time setup for the live services:
 ```
 pnpm --filter @oncall-hud/server notion:setup    # creates the Runbooks and Incident Log databases
 pnpm --filter @oncall-hud/server sentry:setup    # creates the integration and alert, writes ids to .env
+pnpm --filter @oncall-hud/server github:app-setup  # creates the GitHub App, waits for you to install it
 (cd demo/checkout-api && npm ci)                 # dependencies for pnpm demo:app
 pnpm demo:reset                                  # pushes the buggy 2.14.3 history to GITHUB_REPO
 ```
+
+### GitHub App
+
+`github:app-setup` registers a private GitHub App from a manifest and connects it to `GITHUB_REPO` (or `--repo owner/name`):
+
+1. It serves a page on `http://127.0.0.1:8797` and prints its address. Open it and press **Create the app on GitHub**. GitHub shows the app's name (`oncall-hud-<owner>`, editable) and its permissions; press **Create GitHub App**. The app is registered under the account or organization that owns the repository.
+2. GitHub sends the browser back to the page. The script exchanges the code and writes `GITHUB_REPO`, `GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY_FILE` and `GITHUB_APP_WEBHOOK_SECRET` to `.env`. The private key goes to `~/.config/oncall-hud/<app>.private-key.pem` with mode 600, outside the repository. The webhook secret is stored for later; the server receives no GitHub webhooks yet.
+3. The one manual step: install the app. The page and the terminal show the link (`https://github.com/apps/<app>/installations/new`). Choose **Only select repositories**, pick the repository and press **Install**.
+4. The script asks GitHub every 3 s for the repository's installation, writes `GITHUB_APP_INSTALLATION_ID`, mints an installation token and lists the repository's branches with it to prove it works. It waits up to 15 minutes; run it again to resume, and it reuses the app already in `.env`.
+
+It prints no key, secret or token. `GITHUB_TOKEN` can then be deleted from `.env`.
+
+The server signs a JWT with the key, exchanges it for an installation token scoped to `GITHUB_REPO` alone, and uses that token for the REST calls and for each git clone, fetch and push of the agent, minting a new one when less than 5 minutes are left. PRs show the app as their author. The permissions it asks for, from the calls `github.ts` and the agent make:
+
+| Permission | Why |
+| --- | --- |
+| Contents: write | Clone the repository and push the fix branch; squash-merge the PR on accept; delete the branch on reject; list branches for `demo:reset` |
+| Pull requests: write | Open the Draft PR, read it, mark it ready for review, comment on it and close it on reject |
+| Metadata: read | Required of every GitHub App |
+
+The flow has been tested only against a fake GitHub (`apps/server/src/github-app-setup.test.ts`); no app has been created with it yet.
 
 ### Fake mode, no credentials
 

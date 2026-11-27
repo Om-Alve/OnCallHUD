@@ -69,7 +69,7 @@ function fixer(input: {
     pullRequests: opener,
     remoteUrl: input.remote,
     workspace: {
-      gitEnv: {},
+      gitEnv: async () => ({}),
       ...(input.parentDir ? { parentDir: input.parentDir } : {}),
     },
     maxTurns: input.maxTurns ?? 4,

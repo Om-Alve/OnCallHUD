@@ -4,8 +4,8 @@
 // regresses the issue and its alert fires.
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { loadSentryConfig } from "../src/config";
-import { GitHubSourceControl, gitAuthEnv, gitRemoteUrl } from "../src/github";
+import { loadGitHubConfig, loadSentryConfig } from "../src/config";
+import { GitHubSourceControl, gitRemoteUrl } from "../src/github";
 import { resetIssues, SentryApi } from "../src/sentry-api";
 
 const DEMO_SENTRY_PROJECT = "checkout-api";
@@ -28,18 +28,15 @@ if (sentry) {
   console.log("Sentry group not set; Sentry issues left as they are.");
 }
 
-const repo = process.env.GITHUB_REPO;
-const token = process.env.GITHUB_TOKEN;
-if (!repo || !token) {
-  console.error("demo:reset needs GITHUB_REPO and GITHUB_TOKEN in oncall-hud/.env; nothing done.");
+const githubConfig = loadGitHubConfig(process.env);
+if (!githubConfig) {
+  console.error(
+    "demo:reset needs GITHUB_REPO with the GitHub App group or GITHUB_TOKEN in oncall-hud/.env; nothing done.",
+  );
   process.exit(1);
 }
-if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) {
-  console.error(`GITHUB_REPO must look like owner/name, got ${repo}; nothing done.`);
-  process.exit(1);
-}
-
-const github = new GitHubSourceControl({ repo, token, acceptMode: "merge" });
+const repo = githubConfig.repo;
+const github = new GitHubSourceControl(githubConfig);
 
 for (const pull of await github.listOpenPullRequests()) {
   await github.closePullRequest({ number: pull.number }, "Closed by `pnpm demo:reset`.");
@@ -57,7 +54,7 @@ const script = fileURLToPath(
 );
 const result = spawnSync("bash", [script, gitRemoteUrl(repo), "main"], {
   stdio: "inherit",
-  env: { ...process.env, ...gitAuthEnv(token), DEMO_REPO_GUARD: repo },
+  env: { ...process.env, ...(await github.gitAuthEnv()), DEMO_REPO_GUARD: repo },
 });
 if (result.status !== 0) {
   console.error(`build-history.sh exited with ${result.status ?? result.signal}`);

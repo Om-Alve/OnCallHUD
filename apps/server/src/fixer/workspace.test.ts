@@ -26,7 +26,7 @@ async function clone(remoteUrl: string, branch = "main", parentDir?: string): Pr
     remoteUrl,
     branch,
     base: "main",
-    options: { gitEnv: {}, ...(parentDir ? { parentDir } : {}) },
+    options: { gitEnv: async () => ({}), ...(parentDir ? { parentDir } : {}) },
   });
   workspaces.push(ws);
   return ws;

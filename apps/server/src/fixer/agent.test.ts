@@ -32,7 +32,7 @@ async function tinyWorkspace(files = TINY_REPO): Promise<Workspace> {
     remoteUrl: bareRepo(files),
     branch: "main",
     base: "main",
-    options: { gitEnv: {} },
+    options: { gitEnv: async () => ({}) },
   });
   workspaces.push(ws);
   return ws;

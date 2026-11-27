@@ -1,5 +1,5 @@
 import type { Config } from "../config";
-import { GitHubSourceControl, gitAuthEnv, gitRemoteUrl } from "../github";
+import { GitHubSourceControl, gitRemoteUrl } from "../github";
 import type { Logger } from "../incident-service";
 import type { Runbooks } from "../ports";
 import { AnthropicModel } from "./anthropic-model";
@@ -11,6 +11,7 @@ export function createClaudeFixer(
   runbooks: Runbooks,
   log: Logger,
 ): ClaudeFixer {
+  const source = new GitHubSourceControl(github);
   return new ClaudeFixer({
     model: new AnthropicModel({
       apiKey: anthropic.apiKey,
@@ -19,9 +20,9 @@ export function createClaudeFixer(
       ...(anthropic.baseUrl ? { baseUrl: anthropic.baseUrl } : {}),
     }),
     runbooks,
-    pullRequests: new GitHubSourceControl(github),
+    pullRequests: source,
     remoteUrl: gitRemoteUrl(github.repo),
-    workspace: { gitEnv: gitAuthEnv(github.token) },
+    workspace: { gitEnv: () => source.gitAuthEnv() },
     maxTurns: anthropic.maxTurns,
     budgetMs: anthropic.budgetMs,
     log,

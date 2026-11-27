@@ -1,8 +1,12 @@
+import { generateKeyPairSync, verify } from "node:crypto";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { PullRequest } from "@oncall-hud/protocol";
 import { describe, expect, it } from "vitest";
 import { buildPorts } from "./compose";
 import { loadConfig } from "./config";
-import { type AcceptMode, GitHubSourceControl, type HttpFetch } from "./github";
+import { type AcceptMode, appJwt, GitHubSourceControl, type HttpFetch } from "./github";
 import { HeadMovedError } from "./ports";
 
 const PR: PullRequest = {
@@ -31,27 +35,30 @@ function pull(overrides: Record<string, unknown> = {}) {
 type Reply = { status: number; body?: unknown };
 
 /** Answers each "METHOD /path" from a script and records every call. */
-function scriptedFetch(script: Record<string, Reply>) {
+function scriptedFetch(script: Record<string, Reply | (() => Reply)>) {
   const calls: string[] = [];
   const bodies: unknown[] = [];
+  const bearers: string[] = [];
   const fetch: HttpFetch = async (url, init) => {
     const key = `${init.method} ${url.replace("https://api.github.com", "")}`;
     calls.push(key);
     bodies.push(init.body === undefined ? undefined : JSON.parse(String(init.body)));
-    const reply = script[key];
-    if (!reply) throw new Error(`unscripted request ${key}`);
+    bearers.push(String(new Headers(init.headers).get("Authorization")).replace(/^Bearer /, ""));
+    const entry = script[key];
+    if (!entry) throw new Error(`unscripted request ${key}`);
+    const reply = typeof entry === "function" ? entry() : entry;
     return new Response(reply.body === undefined ? null : JSON.stringify(reply.body), {
       status: reply.status,
     });
   };
-  return { fetch, calls, bodies };
+  return { fetch, calls, bodies, bearers };
 }
 
 function github(script: Record<string, Reply>, acceptMode: AcceptMode = "merge") {
   const scripted = scriptedFetch(script);
   const client = new GitHubSourceControl({
     repo: "acme/demo",
-    token: "t",
+    auth: { token: "t" },
     acceptMode,
     fetch: scripted.fetch,
   });
@@ -233,6 +240,18 @@ describe("GitHubSourceControl.openDraftPullRequest", () => {
   });
 });
 
+describe("GitHubSourceControl.gitAuthEnv", () => {
+  it("hands git the personal token as a basic auth header for github.com, asking GitHub nothing", async () => {
+    const { client, calls } = github({});
+    const env = await client.gitAuthEnv();
+    expect(env.GIT_CONFIG_KEY_0).toBe("http.https://github.com/.extraheader");
+    expect(env.GIT_CONFIG_VALUE_0).toBe(
+      `AUTHORIZATION: basic ${Buffer.from("x-access-token:t").toString("base64")}`,
+    );
+    expect(calls).toEqual([]);
+  });
+});
+
 describe("GitHub wiring", () => {
   const base = { SENTRY_WEBHOOK_SECRET: "x", HUD_TOKEN: "0123456789abcdef0123456789abcdef" };
 
@@ -255,8 +274,210 @@ describe("GitHub wiring", () => {
   it("defaults ACCEPT_MODE to merge", () => {
     expect(loadConfig({ ...base, GITHUB_REPO: "acme/demo", GITHUB_TOKEN: "t" }).github).toEqual({
       repo: "acme/demo",
-      token: "t",
+      auth: { token: "t" },
       acceptMode: "merge",
     });
+  });
+});
+
+const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+const NOW = Date.parse("2026-11-27T10:00:00Z");
+const MINT = "POST /app/installations/99/access_tokens";
+
+function decodeJwt(jwt: string) {
+  const [header, payload, signature] = jwt.split(".");
+  return {
+    header: JSON.parse(Buffer.from(String(header), "base64url").toString()),
+    payload: JSON.parse(Buffer.from(String(payload), "base64url").toString()),
+    valid: verify(
+      "sha256",
+      Buffer.from(`${header}.${payload}`),
+      publicKey,
+      Buffer.from(String(signature), "base64url"),
+    ),
+  };
+}
+
+/** A fake GitHub that mints ghs_1, ghs_2, ... each living one hour from the fake clock. */
+function app(script: Record<string, Reply> = {}) {
+  const clock = { now: NOW };
+  let mints = 0;
+  const scripted = scriptedFetch({
+    ...script,
+    [MINT]: () => {
+      mints += 1;
+      return {
+        status: 201,
+        body: { token: `ghs_${mints}`, expires_at: new Date(clock.now + 3_600_000).toISOString() },
+      };
+    },
+  });
+  const client = new GitHubSourceControl({
+    repo: "acme/demo",
+    auth: { appId: "1234", privateKey, installationId: "99" },
+    acceptMode: "merge",
+    fetch: scripted.fetch,
+    now: () => clock.now,
+  });
+  return { client, clock, mints: () => mints, ...scripted };
+}
+
+function basicToken(env: Record<string, string>): string {
+  const basic = String(env.GIT_CONFIG_VALUE_0).replace("AUTHORIZATION: basic ", "");
+  return Buffer.from(basic, "base64").toString().replace("x-access-token:", "");
+}
+
+describe("appJwt", () => {
+  it("signs an RS256 JWT for the app, backdated a minute and valid for at most ten", () => {
+    const jwt = decodeJwt(appJwt("1234", privateKey, NOW));
+    expect(jwt.valid).toBe(true);
+    expect(jwt.header).toEqual({ alg: "RS256", typ: "JWT" });
+    expect(jwt.payload).toEqual({ iss: "1234", iat: NOW / 1000 - 60, exp: NOW / 1000 + 540 });
+  });
+});
+
+describe("GitHubSourceControl with a GitHub App", () => {
+  it("exchanges a signed JWT for a token scoped to the repository, then calls with that token", async () => {
+    const { client, calls, bodies, bearers } = app({
+      [GET_PR]: { status: 200, body: pull({ merged: true }) },
+    });
+    expect(await client.mergePullRequest(PR)).toBe("MERGED");
+    expect(calls).toEqual([MINT, GET_PR]);
+    expect(bodies[0]).toEqual({ repositories: ["demo"] });
+    const jwt = decodeJwt(String(bearers[0]));
+    expect(jwt.valid).toBe(true);
+    expect(jwt.payload.iss).toBe("1234");
+    expect(bearers[1]).toBe("ghs_1");
+  });
+
+  it("mints once for concurrent requests and reuses the token while it has time left", async () => {
+    const { client, clock, mints } = app({
+      "GET /repos/acme/demo/branches?per_page=100": { status: 200, body: [] },
+    });
+    await Promise.all([client.listBranches(), client.listBranches(), client.token()]);
+    clock.now += 54 * 60_000;
+    expect(await client.token()).toBe("ghs_1");
+    expect(mints()).toBe(1);
+  });
+
+  it("mints a new token once less than five minutes are left", async () => {
+    const { client, clock } = app();
+    expect(await client.token()).toBe("ghs_1");
+    clock.now += 55 * 60_000 + 1;
+    expect(await client.token()).toBe("ghs_2");
+  });
+
+  it("gives each git command a token that is still fresh, never the one from startup", async () => {
+    const { client, clock } = app();
+    const first = await client.gitAuthEnv();
+    expect(first.GIT_CONFIG_KEY_0).toBe("http.https://github.com/.extraheader");
+    expect(basicToken(first)).toBe("ghs_1");
+    clock.now += 2 * 3_600_000;
+    expect(basicToken(await client.gitAuthEnv())).toBe("ghs_2");
+  });
+
+  it("tries again after a failed mint instead of keeping the failure", async () => {
+    let fail = true;
+    const clock = { now: NOW };
+    const fetch: HttpFetch = async () =>
+      fail
+        ? new Response(JSON.stringify({ message: "Bad credentials" }), { status: 401 })
+        : new Response(
+            JSON.stringify({
+              token: "ghs_ok",
+              expires_at: new Date(NOW + 3_600_000).toISOString(),
+            }),
+            {
+              status: 201,
+            },
+          );
+    const client = new GitHubSourceControl({
+      repo: "acme/demo",
+      auth: { appId: "1234", privateKey, installationId: "99" },
+      acceptMode: "merge",
+      fetch,
+      now: () => clock.now,
+    });
+    await expect(client.token()).rejects.toThrow(
+      "GitHub rejected the app's credentials (401) trying to get an installation token for acme/demo; check GITHUB_APP_ID and GITHUB_APP_PRIVATE_KEY_FILE",
+    );
+    fail = false;
+    expect(await client.token()).toBe("ghs_ok");
+  });
+
+  it("names the installation's permissions when GitHub answers 403", async () => {
+    const { client } = app({
+      [GET_PR]: { status: 403, body: { message: "Resource not accessible by integration" } },
+    });
+    await expect(client.mergePullRequest(PR)).rejects.toThrow(
+      "GitHub denied permission (403) to read PR #7 in acme/demo: Resource not accessible by integration; the app's installation needs Contents and Pull requests write access",
+    );
+  });
+});
+
+describe("GitHub App config", () => {
+  const base = { SENTRY_WEBHOOK_SECRET: "x", HUD_TOKEN: "0123456789abcdef0123456789abcdef" };
+  const dir = mkdtempSync(join(tmpdir(), "oncall-github-app-"));
+  const keyFile = join(dir, "app.pem");
+  writeFileSync(keyFile, privateKey.export({ type: "pkcs1", format: "pem" }), { mode: 0o600 });
+  const appGroup = {
+    GITHUB_REPO: "acme/demo",
+    GITHUB_APP_ID: "1234",
+    GITHUB_APP_PRIVATE_KEY_FILE: keyFile,
+    GITHUB_APP_INSTALLATION_ID: "99",
+  };
+
+  it("picks the App over GITHUB_TOKEN when its group is complete", () => {
+    const logged: string[] = [];
+    const config = loadConfig({ ...base, ...appGroup, GITHUB_TOKEN: "t" });
+    expect(config.github?.auth).toMatchObject({ appId: "1234", installationId: "99" });
+    expect(config.github?.auth).not.toHaveProperty("token");
+    buildPorts(config, (message) => logged.push(message));
+    expect(logged[0]).toContain("fixer=fake sourceControl=github-app");
+  });
+
+  it("loads the key so it signs a JWT the matching public key verifies", () => {
+    const auth = loadConfig({ ...base, ...appGroup }).github?.auth;
+    if (!auth || "token" in auth) throw new Error("expected App auth");
+    expect(decodeJwt(appJwt(auth.appId, auth.privateKey, NOW)).valid).toBe(true);
+  });
+
+  it("refuses a half-filled App group, naming what is missing, even with GITHUB_TOKEN set", () => {
+    expect(() =>
+      loadConfig({ ...base, GITHUB_REPO: "acme/demo", GITHUB_TOKEN: "t", GITHUB_APP_ID: "1234" }),
+    ).toThrow(
+      "GITHUB_APP_PRIVATE_KEY_FILE and GITHUB_APP_INSTALLATION_ID are required when GITHUB_REPO and GITHUB_APP_ID are set.",
+    );
+  });
+
+  it("refuses the App group without GITHUB_REPO", () => {
+    const { GITHUB_REPO: _, ...withoutRepo } = appGroup;
+    expect(() => loadConfig({ ...base, ...withoutRepo })).toThrow("GITHUB_REPO is required when");
+  });
+
+  it("refuses an id that is not a number", () => {
+    expect(() => loadConfig({ ...base, ...appGroup, GITHUB_APP_INSTALLATION_ID: "abc" })).toThrow(
+      "GITHUB_APP_INSTALLATION_ID must be a number, got abc.",
+    );
+  });
+
+  it("names a key file it cannot read without showing any key material", () => {
+    const missing = join(dir, "missing.pem");
+    expect(() =>
+      loadConfig({ ...base, ...appGroup, GITHUB_APP_PRIVATE_KEY_FILE: missing }),
+    ).toThrow(`GITHUB_APP_PRIVATE_KEY_FILE ${missing} cannot be read (ENOENT).`);
+  });
+
+  it("names a file that is not a PEM key, without echoing its contents", () => {
+    const notKey = join(dir, "not-a-key.pem");
+    writeFileSync(notKey, "secret-looking-text");
+    let message = "";
+    try {
+      loadConfig({ ...base, ...appGroup, GITHUB_APP_PRIVATE_KEY_FILE: notKey });
+    } catch (error) {
+      message = String(error);
+    }
+    expect(message).toContain(`GITHUB_APP_PRIVATE_KEY_FILE ${notKey} is not a PEM private key.`);
+    expect(message).not.toContain("secret-looking-text");
   });
 });

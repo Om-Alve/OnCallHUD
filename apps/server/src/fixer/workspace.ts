@@ -124,8 +124,8 @@ export function isTestFile(path: string): boolean {
 }
 
 export interface WorkspaceOptions {
-  /** Extra git environment, e.g. authentication for the remote. */
-  gitEnv: Record<string, string>;
+  /** Extra git environment, e.g. authentication for the remote; asked for before each command. */
+  gitEnv: () => Promise<Record<string, string>>;
   /** Where checkouts are made; the system temp directory by default. */
   parentDir?: string;
 }
@@ -360,7 +360,11 @@ export class Workspace {
 
 async function runGit(
   args: string[],
-  options: { cwd: string; gitEnv: Record<string, string>; signal: AbortSignal | undefined },
+  options: {
+    cwd: string;
+    gitEnv: () => Promise<Record<string, string>>;
+    signal: AbortSignal | undefined;
+  },
 ): Promise<string> {
   const result = await run("git", args, {
     cwd: options.cwd,
@@ -370,7 +374,7 @@ async function runGit(
       GIT_CONFIG_GLOBAL: "/dev/null",
       GIT_CONFIG_NOSYSTEM: "1",
       GIT_TERMINAL_PROMPT: "0",
-      ...options.gitEnv,
+      ...(await options.gitEnv()),
     },
     timeoutMs: 60_000,
     ...(options.signal ? { signal: options.signal } : {}),
