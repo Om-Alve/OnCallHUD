@@ -129,13 +129,13 @@ Advance widths in px, measured by drawing each character 20 times (`src/text.ts`
 
 ### Timing
 
-- A hold measured end to end: the hub received `ACCEPT_FIX` 2006–2009 ms after the rig posted `long_press`, with the plugin scheduling one tick exactly at the 2 s threshold (and 100 ms frames for the bar before it).
+- A hold measured end to end: the hub received `ACCEPT_FIX` (now `ACCEPT`) 2006–2009 ms after the rig posted `long_press`, with the plugin scheduling one tick exactly at the 2 s threshold (and 100 ms frames for the bar before it).
 - The undo bar redraws every 100 ms with `textContainerUpgrade` on two containers; nothing visibly lags on the simulator ☆ (BLE on hardware will be slower; the countdown is driven by `undoDeadline`, so a slow frame never stretches the window).
 
 ### Real server (`sim:e2e`)
 
-- `apps/server` runs from source with its own `tsx` in a process group, with only `PATH`, `HOME`, `PORT`, `SENTRY_WEBHOOK_SECRET` and `FAKE_AGENT_STEP_MS` in its environment, so every adapter is fake. `tsx` starts the server as a child process: stopping only the parent leaves port 8796 held, so the rig kills the group.
-- The fake metrics adapter delivers the error series while the incident is still triaging, so the diagnosing screen already shows `peak 42/min ▲`.
+- `apps/server` runs from source with its own `tsx` in a process group, with only `PATH`, `HOME`, `PORT`, `HUD_TOKEN`, a `STATE_FILE` in a fresh temporary directory and the scenario's own settings (`SENTRY_WEBHOOK_SECRET`, `FAKE_AGENT_STEP_MS`, the watch and agent limits) in its environment, so every adapter is fake. Before the state file was its own, the server shared the developer's `.data/state.json`: a failed run left its incident open there, and the next run would have restored it beside the new one. `tsx` starts the server as a child process: stopping only the parent leaves port 8796 held, so the rig kills the group.
+- The fake metrics adapter delivers the error series while the incident is still diagnosing, so the diagnosing screen already shows `peak 42/min ▲`.
 
 ## P11 findings (voice, 2026-11-25)
 
@@ -161,7 +161,7 @@ From `sim:restore`, `sim:build` and throwaway probes on simulator 0.9.5.
 ### What a restored snapshot may do
 
 - A restored snapshot is shown at once, before the socket connects, with the hint `Saved HH:MM · waiting for the server`. The connection mark shows `WS …` or `WS ×`.
-- Until a snapshot arrives from the server over an open socket, no command except `SYNC` is sent: `ACCEPT_FIX`, `REJECT_FIX`, `UNDO_ACCEPT`, `RUNBOOK_STEP_CHECK` and a voice recording are refused with `× Not live · nothing sent`, and the accept hold never starts. Navigation between screens still works. The same rule holds whenever the socket is not open, and a hold in progress when the socket drops is cancelled.
+- Until a snapshot arrives from the server over an open socket, no command except `SYNC` is sent: `ACCEPT`, `REJECT`, `UNDO_ACCEPT`, `RUNBOOK_STEP_CHECK` and a voice recording are refused with `× Not live · nothing sent`, and the accept hold never starts. Navigation between screens still works. The same rule holds whenever the socket is not open, and a hold in progress when the socket drops is cancelled.
 - A restored undo window shows `Accepted PR #N · outcome not known yet` with an empty bar and no countdown, because the server decided the outcome long ago.
 
 ### Lifecycle and reconnect
