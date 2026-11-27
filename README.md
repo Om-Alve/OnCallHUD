@@ -2,9 +2,11 @@
 
 Fix production crashes from your glasses. When your app breaks, a Claude agent writes a fix and tests it, and you approve it on your Even G2 with a two-second hold.
 
-**Demo:** [watch it on YouTube](https://youtu.be/a02BT1VoLOs)
+**Live demo:** [watch it on YouTube](https://youtu.be/YsiW6j8bgGM)
 
-[![Watch the demo](https://img.youtube.com/vi/a02BT1VoLOs/maxresdefault.jpg)](https://youtu.be/a02BT1VoLOs)
+[![Watch the live demo](https://img.youtube.com/vi/YsiW6j8bgGM/maxresdefault.jpg)](https://youtu.be/YsiW6j8bgGM)
+
+<sub>There's also an [anime short film](https://youtu.be/a02BT1VoLOs) about it.</sub>
 
 I built this for the [Even Realities Heads Up Hackathon](https://dorahacks.io/hackathon/even-realities/), in the AI Assistants & Work track. Nothing in this project existed before November 23, 2026. I started work on it on November 25.
 
