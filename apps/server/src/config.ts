@@ -81,6 +81,7 @@ const EnvSchema = z.object({
       "HUD_TOKEN must be at least 32 letters, digits, - or _. Generate one with `openssl rand -hex 32`.",
     ),
   FAKE_AGENT_STEP_MS: z.coerce.number().int().nonnegative().default(1500),
+  FAKE_RETEST_MS: z.preprocess(unsetIfBlank, z.coerce.number().int().nonnegative().optional()),
   SERVICES: z
     .string()
     .default("checkout-api,auth-api,worker")
@@ -153,6 +154,8 @@ export interface Config {
   /** The shared secret the paired plugin presents; required on /ws/hud and every /api route. */
   hudToken: string;
   fakeAgentStepMs: number;
+  /** How long a fake re-test takes; FAKE_AGENT_STEP_MS unless FAKE_RETEST_MS is set. */
+  fakeRetestMs: number;
   services: string[];
   /** JSON file holding the open incidents and the next incident number across restarts. */
   stateFile: string;
@@ -220,6 +223,7 @@ export function loadConfig(env: Env): Config {
     sentryWebhookSecret: result.data.SENTRY_WEBHOOK_SECRET,
     hudToken: data.HUD_TOKEN,
     fakeAgentStepMs: result.data.FAKE_AGENT_STEP_MS,
+    fakeRetestMs: result.data.FAKE_RETEST_MS ?? result.data.FAKE_AGENT_STEP_MS,
     services: result.data.SERVICES,
     stateFile: data.STATE_FILE,
     repository: github?.repo ?? FAKE_REPOSITORY,

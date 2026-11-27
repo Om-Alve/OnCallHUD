@@ -11,11 +11,12 @@
     "sim:standby": "node --import ./sim/register.ts sim/standby.ts",
     "sim:probe": "node --import ./sim/register.ts sim/probe.ts",
     "sim:screens": "node --import ./sim/register.ts sim/screens.ts",
-    "sim:e2e": "node --import ./sim/register.ts sim/e2e.ts",
+    "sim:e2e": "node --import ./sim/register.ts sim/e2e.ts && node --import ./sim/register.ts sim/e2e-board.ts",
     "sim:restore": "node --import ./sim/register.ts sim/restore.ts",
     "sim:build": "node --import ./sim/register.ts sim/build.ts",
     "sim:live": "node --import ./sim/register.ts sim/live.ts",
-    "sim:film-lens": "node --import ./sim/register.ts sim/film-lens.ts"
+    "sim:film-lens": "node --import ./sim/register.ts sim/film-lens.ts",
+    "sim:e2e-board": "node --import ./sim/register.ts sim/e2e-board.ts"
   },
   "dependencies": {
     "@evenrealities/even_hub_sdk": "0.0.16",

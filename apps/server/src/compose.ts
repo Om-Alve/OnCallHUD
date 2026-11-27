@@ -54,7 +54,11 @@ function workshop(
   if (!config.anthropic || !config.github || !github) {
     return {
       adapter: "fake",
-      port: new FakeWorkshop({ repository, stepMs: config.fakeAgentStepMs }),
+      port: new FakeWorkshop({
+        repository,
+        stepMs: config.fakeAgentStepMs,
+        retestMs: config.fakeRetestMs,
+      }),
     };
   }
   return {

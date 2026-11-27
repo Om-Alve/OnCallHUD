@@ -167,6 +167,8 @@ export interface FakeWorkshopOptions {
   repository: FakeRepository;
   /** Delay per progress step and per mechanical job. */
   stepMs: number;
+  /** Delay of a re-test, when it should differ from stepMs. */
+  retestMs?: number;
   /** Whether the agent names the commit it blames, which adds a revert beside the fix. */
   blame?: boolean;
   /** Whether the agent manages a fix; without one, only the revert is offered (if blamed). */
@@ -227,7 +229,9 @@ export class FakeWorkshop implements Workshop {
   private async start(kind: WorkKind, incidentId: string, signal: AbortSignal): Promise<void> {
     await Promise.all(this.held(kind, incidentId));
     if (signal.aborted) throw new Error("aborted");
-    await delay(this.options.stepMs, signal);
+    const ms =
+      kind === "retest" ? (this.options.retestMs ?? this.options.stepMs) : this.options.stepMs;
+    await delay(ms, signal);
     if (signal.aborted) throw new Error("aborted");
     const reason = this.failures.get(kind)?.shift();
     if (reason !== undefined) throw new Error(reason);

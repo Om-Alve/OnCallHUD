@@ -267,6 +267,21 @@ describe("the board's limits", () => {
   });
 });
 
+describe("the fake workshop's timing", () => {
+  const base = { SENTRY_WEBHOOK_SECRET: "x", HUD_TOKEN: "0123456789abcdef0123456789abcdef" };
+
+  it("re-tests as fast as an agent step unless FAKE_RETEST_MS says otherwise", () => {
+    expect(loadConfig({ ...base, FAKE_AGENT_STEP_MS: "200" })).toMatchObject({
+      fakeAgentStepMs: 200,
+      fakeRetestMs: 200,
+    });
+    expect(
+      loadConfig({ ...base, FAKE_AGENT_STEP_MS: "200", FAKE_RETEST_MS: "9000" }),
+    ).toMatchObject({ fakeAgentStepMs: 200, fakeRetestMs: 9000 });
+    expect(loadConfig({ ...base, FAKE_RETEST_MS: "" })).toMatchObject({ fakeRetestMs: 1500 });
+  });
+});
+
 describe("FakeWorkshop revisions", () => {
   it("derive the fix line from the instruction within 42 characters", () => {
     expect(tweakedFixLine("Also log a warning before returning 400.")).toBe(
