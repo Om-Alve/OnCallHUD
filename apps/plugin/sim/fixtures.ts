@@ -11,8 +11,9 @@ import {
 
 export { FIX, LONG_RUNBOOK, REVERT, ROLLBACK, SERIES, SUSPECT };
 
-/** Opened four minutes ago, so the clock on the lens and the incident's times agree. */
-export const OPENED_AT = Date.now() - 4 * 60_000;
+/** Opened twelve minutes ago, so the merge (5 min in) and the end of its watch (10 min in) are in
+ * the past and the clock on the lens agrees with every time a card shows. */
+export const OPENED_AT = Date.now() - 12 * 60_000;
 
 const f = fixtures(OPENED_AT);
 export const { stages, closed } = f;
