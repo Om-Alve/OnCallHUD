@@ -121,6 +121,17 @@ export const LONG_RUNBOOK: NonNullable<Incident["runbook"]> = {
   checkedSteps: [0, 1],
 };
 
+export const ISSUE: Incident["issues"][number] = {
+  issueId: "7867363950",
+  title: "TypeError: Cannot read properties of undefined (reading 'price')",
+  culprit: "POST /checkout",
+  url: "https://acme.sentry.io/issues/7867363950/",
+  level: "error",
+  events: 1,
+  firstSeenAt: 0,
+  lastSeenAt: 0,
+};
+
 export const SERIES = [2, 1, 2, 3, 2, 1, 2, 2, 3, 2, 4, 9, 18, 31, 42];
 export const ROOT_CAUSE = "Empty cart reaches firstItemPromotion";
 
@@ -214,18 +225,7 @@ export function fixtures(opened: number) {
       repository: "acme/checkout-api",
       groupKey:
         "suspect|checkout-api|checkout-api@2.14.3|/srv/checkout-api/src/checkout.ts|firstItemPromotion",
-      issues: [
-        {
-          issueId: "7867363950",
-          title: "TypeError: Cannot read properties of undefined (reading 'price')",
-          culprit: "POST /checkout",
-          url: "https://acme.sentry.io/issues/7867363950/",
-          level: "error",
-          events: 1,
-          firstSeenAt: opened,
-          lastSeenAt: opened,
-        },
-      ],
+      issues: [{ ...ISSUE, firstSeenAt: opened, lastSeenAt: opened }],
       errorRateSeries: SERIES,
       openedAt: opened,
       runbook: RUNBOOK,
@@ -248,8 +248,7 @@ export function fixtures(opened: number) {
       serverTime: options.serverTime ?? opened + 6 * 60_000,
       services: ["checkout-api", "auth-api", "worker"],
       agents: {
-        running:
-          options.agents ?? incidents.filter((i) => i.stage.phase === "diagnosing").length,
+        running: options.agents ?? incidents.filter((i) => i.stage.phase === "diagnosing").length,
         max: 2,
       },
       incidents,
@@ -321,4 +320,3 @@ export function onCard(
   const first = board.incidents[0] as Incident;
   return stateWith(focusOn(first, nav, seen), board, now);
 }
-

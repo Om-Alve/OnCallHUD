@@ -179,7 +179,11 @@ describe("the cockpit with a fix and a revert", () => {
     expect(step.effects).toEqual([]);
     expect(screenOf(step.state)).toBe("cockpit");
     expect(hintOf(step.state)).toMatch(/^× Re-testing: INC-207 merged first /);
-    const revert = reduce(onCard(retesting, { open: "cockpit", cursor: "revert" }), { type: "tap" }, T0);
+    const revert = reduce(
+      onCard(retesting, { open: "cockpit", cursor: "revert" }),
+      { type: "tap" },
+      T0,
+    );
     expect(hintOf(revert.state)).toMatch(/^× Still preparing and testing /);
   });
 
@@ -190,7 +194,11 @@ describe("the cockpit with a fix and a revert", () => {
         fix: { status: "revising", proposal: FIX, instruction: "Also log it", via: "voice" },
       }),
     ]);
-    const step = reduce(onCard(revising, { open: "cockpit", cursor: "revert" }), { type: "hold_start" }, T0);
+    const step = reduce(
+      onCard(revising, { open: "cockpit", cursor: "revert" }),
+      { type: "hold_start" },
+      T0,
+    );
     expect(micOpen(step.state.lens)).toBe(false);
     expect(hintOf(step.state)).toMatch(/^× The fix is being revised /);
   });
@@ -204,9 +212,7 @@ describe("the cockpit with a fix and a revert", () => {
       }),
     ]);
     const state = onCard(revertOnly);
-    expect(textContents(render(state))[6]).toBe(
-      "▶ REVERT             REJECT             RUNBOOK",
-    );
+    expect(textContents(render(state))[6]).toBe("▶ REVERT             REJECT             RUNBOOK");
     expect(reduce(state, { type: "hold_start" }, T0).effects).toEqual([]);
   });
 });

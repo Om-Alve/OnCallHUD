@@ -247,7 +247,10 @@ function inboxInput(lens: Lens, board: BoardMessage, event: InputEvent): Nav {
   const rows = board.incidents;
   const index = inboxCursorIndex(lens, board);
   const moveTo = (i: number): Nav => ({
-    lens: { ...lens, inboxCursor: rows[Math.max(0, Math.min(rows.length - 1, i))]?.incidentId ?? null },
+    lens: {
+      ...lens,
+      inboxCursor: rows[Math.max(0, Math.min(rows.length - 1, i))]?.incidentId ?? null,
+    },
     effects: [],
   });
   switch (event.type) {

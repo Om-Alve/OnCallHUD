@@ -79,7 +79,10 @@ export function titleLine(title: string, badge: string | null): string {
   const width = FULL_WIDTH - 12;
   if (badge === null) return fitWidth(title, width);
   const left = fitWidth(title, width - textWidth(badge) - 20);
-  const pad = Math.max(2, Math.floor((width - textWidth(left) - textWidth(badge)) / charWidth(" ")));
+  const pad = Math.max(
+    2,
+    Math.floor((width - textWidth(left) - textWidth(badge)) / charWidth(" ")),
+  );
   return `${left}${" ".repeat(pad)}${badge}`;
 }
 
@@ -87,7 +90,9 @@ export function titleLine(title: string, badge: string | null): string {
 export function hintLine(hint: string, now: number, connection: ConnectionStatus): string {
   const status = `${formatClock(now)}   ${CONNECTION_MARK[connection]}`;
   const left = fitWidth(hint, STATUS_X - LEFT - 20);
-  const pad = Math.max(2, Math.round((STATUS_X - LEFT - textWidth(left)) / charWidth(" ")));
+  // The status ends at the right edge, so a wide clock ("22:30") cannot push it onto a new line.
+  const room = FULL_WIDTH - textWidth(left) - textWidth(status);
+  const pad = Math.max(2, Math.floor(room / charWidth(" ")));
   return `${left}${" ".repeat(pad)}${status}`;
 }
 

@@ -97,12 +97,18 @@ export function slotBadge(incident: DecisionIncident, kind: ProposalKind): strin
   const proposal = slotProposal(incident, kind);
   const lone = stage.phase === "ready" && kind === "fix" && stage.revert === undefined;
   const pr = proposal?.pullRequest.number;
-  const head = lone ? `PR #${pr}` : pr === undefined ? KIND_NAME[kind] : `${KIND_NAME[kind]} #${pr}`;
+  const head = lone
+    ? `PR #${pr}`
+    : pr === undefined
+      ? KIND_NAME[kind]
+      : `${KIND_NAME[kind]} #${pr}`;
   if (slot === undefined || proposal === null) {
     return `${head} · ${STATUS_WORD.preparing}`;
   }
   if (slot.status === "tested") {
-    return lone ? testsBadge(pr as number, proposal.tests) : `${head} · ${testResult(proposal.tests)}`;
+    return lone
+      ? testsBadge(pr as number, proposal.tests)
+      : `${head} · ${testResult(proposal.tests)}`;
   }
   return `${head} · ${STATUS_WORD[slot.status]}`;
 }
@@ -324,7 +330,10 @@ export function renderWatching(state: AppState, incident: IncidentIn<"watching">
     incident,
     `WATCHING · ${incident.incidentId} · ${incident.service}`,
     quietHint("Nothing to do · 2×TAP inbox"),
-    [`Merged ${merged.kind} PR #${merged.proposal.pullRequest.number}`, `at ${formatClock(merged.mergedAt)}`],
+    [
+      `Merged ${merged.kind} PR #${merged.proposal.pullRequest.number}`,
+      `at ${formatClock(merged.mergedAt)}`,
+    ],
     [
       left > 0 ? `${clockLeft(left)} left` : "Watch ending…",
       ...wrapBalanced(seen, PANEL_TEXT_PX, 2),

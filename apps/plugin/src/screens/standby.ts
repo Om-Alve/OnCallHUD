@@ -32,7 +32,9 @@ function bodyText(state: AppState, board: BoardMessage | null): string {
   if (recent.length > 0) lines.push("");
   for (const r of recent) {
     const service = fitToGlass(r.service, RECENT_SERVICE_MAX_CHARS);
-    lines.push(`${formatClock(closedAt(r.stage))} · ${r.incidentId} · ${service} · ${r.stage.phase}`);
+    lines.push(
+      `${formatClock(closedAt(r.stage))} · ${r.incidentId} · ${service} · ${r.stage.phase}`,
+    );
   }
   return lines.join("\n");
 }

@@ -112,9 +112,7 @@ describe("HudSocket", () => {
     const h = harness();
     h.client.start();
     h.open();
-    h.latest().handlers.message(
-      JSON.stringify(EMPTY_BOARD),
-    );
+    h.latest().handlers.message(JSON.stringify(EMPTY_BOARD));
     h.latest().handlers.message("not json");
     h.latest().handlers.message(JSON.stringify({ type: "NOPE" }));
     expect(h.events).toEqual([

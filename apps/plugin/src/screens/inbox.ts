@@ -75,17 +75,19 @@ export function renderInbox(
 ): Page {
   const rows = board.incidents.slice(start, start + INBOX_ROWS);
   const now = serverNow(state);
-  const cells: Record<(typeof INBOX_COLUMNS)[number]["name"], (i: Incident, row: number) => string> =
-    {
-      severity: (i, row) => `${start + row === cursor ? "▶ " : "     "}${i.severity}`,
-      // The count of Sentry issues survives a long service name.
-      service: (i) => {
-        const count = i.issues.length > 1 ? ` ×${i.issues.length}` : "";
-        return `${fitWidth(i.service, INBOX_COLUMNS[1].width - 8 - textWidth(count))}${count}`;
-      },
-      status: (i) => inboxStatus(i, now),
-      rate: (i) => rateWithTrend(i.errorRateSeries),
-    };
+  const cells: Record<
+    (typeof INBOX_COLUMNS)[number]["name"],
+    (i: Incident, row: number) => string
+  > = {
+    severity: (i, row) => `${start + row === cursor ? "▶ " : "     "}${i.severity}`,
+    // The count of Sentry issues survives a long service name.
+    service: (i) => {
+      const count = i.issues.length > 1 ? ` ×${i.issues.length}` : "";
+      return `${fitWidth(i.service, INBOX_COLUMNS[1].width - 8 - textWidth(count))}${count}`;
+    },
+    status: (i) => inboxStatus(i, now),
+    rate: (i) => rateWithTrend(i.errorRateSeries),
+  };
   return chrome(
     "inbox",
     state,
