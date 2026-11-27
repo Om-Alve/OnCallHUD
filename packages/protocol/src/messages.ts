@@ -6,6 +6,7 @@ import {
   IncidentSchema,
   ProposalKindSchema,
   ShaSchema,
+  TweakSourceSchema,
 } from "./incident";
 import type { IncidentEvent } from "./transition";
 
@@ -34,6 +35,10 @@ const PcmBase64Schema = z
     "pcmBase64 is not base64",
   )
   .refine((value) => base64DecodedLength(value) % 2 === 0, "pcmBase64 is not whole 16-bit samples");
+
+/** The client's number for one recording, echoed in its TRANSCRIPT so a late answer to a take the
+ * wearer dropped is not shown as the answer to the next one. */
+const VoiceTakeSchema = z.number().int().nonnegative();
 
 /** A closed incident: what the lens needs for its closed card and for the recent list. */
 export const RecentIncidentSchema = z.strictObject({
@@ -69,6 +74,16 @@ const ServerMessageSchema = z.discriminatedUnion("type", [
     /** The incident the refused command named. */
     incidentId: IncidentIdSchema.optional(),
   }),
+  /**
+   * What the server heard in a VOICE_TWEAK, sent only to the socket that asked. Nothing is revised
+   * yet: the wearer reads it and sends it back as a TWEAK_TEXT, records again, or drops it.
+   */
+  z.object({
+    type: z.literal("TRANSCRIPT"),
+    incidentId: IncidentIdSchema,
+    take: VoiceTakeSchema,
+    transcript: z.string().min(1),
+  }),
 ]);
 export type ServerMessage = z.infer<typeof ServerMessageSchema>;
 export type BoardMessage = Extract<ServerMessage, { type: "BOARD" }>;
@@ -91,10 +106,19 @@ const ClientMessageSchema = z.discriminatedUnion("type", [
   }),
   z.object({ type: z.literal("UNDO_ACCEPT"), incidentId, device }),
   z.object({ type: z.literal("REJECT"), incidentId, device }),
-  z.object({ type: z.literal("TWEAK_TEXT"), incidentId, instruction: z.string().min(1), device }),
+  z.object({
+    type: z.literal("TWEAK_TEXT"),
+    incidentId,
+    instruction: z.string().min(1),
+    /** "voice" for a transcript the wearer confirmed; absent means typed. */
+    via: TweakSourceSchema.optional(),
+    device,
+  }),
+  /** Asks what a recording says. The answer is a TRANSCRIPT or an ERROR, never a revision. */
   z.object({
     type: z.literal("VOICE_TWEAK"),
     incidentId,
+    take: VoiceTakeSchema,
     sampleRate: z.literal(VOICE_SAMPLE_RATE),
     pcmBase64: PcmBase64Schema,
     device,
@@ -126,7 +150,7 @@ export function parseClientMessage(input: unknown): ParseResult<ClientMessage> {
   return parseWith(ClientMessageSchema, input);
 }
 
-/** The commands that become one incident event; VOICE_TWEAK becomes one after transcription. */
+/** The commands that become one incident event; VOICE_TWEAK only asks for a transcript. */
 export type IncidentCommand = Exclude<ClientMessage, { type: "SYNC" | "VOICE_TWEAK" }>;
 
 /** The event a command asks for, stamped with the server's clock. */
@@ -140,7 +164,11 @@ export function commandEvent(command: IncidentCommand, at: number): IncidentEven
     case "REJECT":
       return { type: "reject", at, ...by };
     case "TWEAK_TEXT":
-      return { type: "revise_requested", instruction: command.instruction, via: "text" };
+      return {
+        type: "revise_requested",
+        instruction: command.instruction,
+        via: command.via ?? "text",
+      };
     case "RUNBOOK_STEP_CHECK":
       return {
         type: "runbook_step_checked",

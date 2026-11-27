@@ -60,9 +60,10 @@ import type { StateStore } from "./state";
 import type { Diagnosed, WorkContext } from "./workshop";
 
 export type VoiceTweak = Extract<ClientMessage, { type: "VOICE_TWEAK" }>;
-export type CommandResult =
-  | { ok: true }
-  | { ok: false; code: string; message: string; incidentId: string };
+export type Refusal = { ok: false; code: string; message: string; incidentId: string };
+export type CommandResult = { ok: true } | Refusal;
+/** The words of a spoken tweak, for the wearer to confirm. */
+export type Heard = { ok: true; transcript: string } | Refusal;
 /** What an alert did: opened an incident, counted again on one, or joined one by its group. */
 export type IntakeResult = { incidentId: string; outcome: "opened" | "seen" | "joined" };
 export type Logger = (message: string, error?: unknown) => void;
@@ -614,7 +615,7 @@ export class IncidentService {
   }
 
   /** A failed dispatch leaves the incident as it was, so the refusal reads its current stage. */
-  private refused(command: IncidentCommand | VoiceTweak): CommandResult {
+  private refused(command: IncidentCommand | VoiceTweak): Refusal {
     const { incidentId } = command;
     const entry = this.open.get(incidentId);
     return entry
@@ -627,8 +628,12 @@ export class IncidentService {
       : { ok: false, code: "unknown_incident", message: NOT_ACTIVE, incidentId };
   }
 
-  /** Transcribes a spoken tweak and starts it if the fix can still be revised when the words arrive. */
-  async voiceTweak(command: VoiceTweak): Promise<CommandResult> {
+  /**
+   * Transcribes a spoken tweak. It revises nothing: the wearer confirms the words with a
+   * TWEAK_TEXT. A fix that cannot be revised, before or after the transcription, is refused here,
+   * so the wearer is not asked to confirm words that could not be sent.
+   */
+  async voiceTweak(command: VoiceTweak): Promise<Heard> {
     const incidentId = command.incidentId;
     if (!this.revisable(incidentId)) return this.refused(command);
     const pcm = Buffer.from(command.pcmBase64, "base64");
@@ -646,14 +651,7 @@ export class IncidentService {
       return { ok: false, code: "not_understood", message: NOT_UNDERSTOOD, incidentId };
     }
     if (!this.revisable(incidentId)) return this.refused(command);
-    this.batch(() =>
-      this.dispatch(incidentId, {
-        type: "revise_requested",
-        instruction: transcript,
-        via: "voice",
-      }),
-    );
-    return { ok: true };
+    return { ok: true, transcript };
   }
 
   private revisable(incidentId: string): boolean {

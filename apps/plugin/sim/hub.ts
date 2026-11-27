@@ -95,6 +95,12 @@ export class ScriptedHub {
     this.push(snapshot);
   }
 
+  /** Sends `message` to every connected client without making it the snapshot, as the server
+   * answers one command. */
+  answer(message: Exclude<ServerMessage, { type: "BOARD" }>): void {
+    this.push(message);
+  }
+
   private push(message: ServerMessage): void {
     for (const socket of this.wss?.clients ?? []) this.send(socket, message);
   }

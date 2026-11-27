@@ -555,7 +555,8 @@ await runScenario("sim:screens", { snapshot: STANDBY }, async (rig) => {
     (p) => !(p.texts[6] ?? "").includes("RUNBOOK"),
   );
 
-  // 16. Voice: from the menu, then hold on the cockpit; the board then shows the revision.
+  // 16. Voice: from the menu, then hold on the cockpit; the lens shows the words it gets back and
+  // sends them on a tap; the board then shows the revision.
   await show(rig, board([ready]), "cockpit", "a fresh cockpit for voice", cursorOn("ACCEPT"));
   await input(rig, "down", "cockpit", "cursor on VOICE", cursorOn("VOICE"));
   await input(rig, "click", "voice", "the idle voice screen", (p) => has(p, "Hold the ring"));
@@ -603,6 +604,39 @@ await runScenario("sim:screens", { snapshot: STANDBY }, async (rig) => {
   rig.pass(
     `one VOICE_TWEAK for INC-212 with ${audioMs} ms of 16 kHz PCM, input level ${pcmLevel(pcm)}`,
   );
+  const spoken = "Also log a warning before returning 400";
+  const reviewMark = await rig.mark();
+  rig.hub.answer({
+    type: "TRANSCRIPT",
+    incidentId: voiceMessage.incidentId,
+    take: voiceMessage.take,
+    transcript: spoken,
+  });
+  await rig.waitForPage(
+    "the review screen",
+    reviewMark,
+    (p) => p.screen === "voice" && has(p, "Heard") && has(p, `"${spoken}"`),
+  );
+  await shot(rig, "16-voice-review", "voice screen with the words to confirm");
+  await sleep(500);
+  if (rig.hub.sentSince(beforeVoice, "TWEAK_TEXT").length !== 0)
+    fail("the lens sent the words before the tap");
+  await input(rig, "click", "voice", "the words going to Claude", (p) =>
+    has(p, "Sending to Claude"),
+  );
+  const tweaks = await rig.waitFor(
+    "TWEAK_TEXT at the hub",
+    () => {
+      const sent = rig.hub.sentSince(beforeVoice, "TWEAK_TEXT");
+      return sent.length > 0 ? sent : null;
+    },
+    { timeoutMs: 5000 },
+  );
+  const tweak = tweaks[0]?.message;
+  if (tweaks.length !== 1 || tweak?.type !== "TWEAK_TEXT") fail("expected one TWEAK_TEXT");
+  if (tweak.instruction !== spoken || tweak.via !== "voice")
+    fail(`the TWEAK_TEXT is not the reviewed words by voice: ${JSON.stringify(tweak)}`);
+  rig.pass("the tap sent the reviewed words as one TWEAK_TEXT via voice");
   await show(
     rig,
     board([
@@ -611,7 +645,7 @@ await runScenario("sim:screens", { snapshot: STANDBY }, async (rig) => {
         fix: {
           status: "revising",
           proposal: FIX,
-          instruction: "Also log a warning before returning 400",
+          instruction: spoken,
           via: "voice",
         },
       }),

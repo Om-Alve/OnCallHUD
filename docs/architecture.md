@@ -9,7 +9,7 @@ This page follows a crash all the way to a merged PR, then covers the services t
 3. The server posts a triage message in a Slack thread, adds a row to the Notion incident log and looks for a matching Notion runbook. Up to `MAX_AGENTS` agents (2 by default) diagnose at once, and any further incident waits in the queue, most urgent first.
 4. The Claude agent reads the stack trace and the repository, edits the code, adds a test, runs the suite and pushes a branch, and the server opens a Draft PR. If the agent names the commit that introduced the bug, the server also reverts that commit on its own branch, runs the suite and opens a second Draft PR. No model is involved in the revert.
 5. Your glasses show the incident's card, called the cockpit. It has a sparkline of errors per minute, a one-line cause, and the fix and the revert with their test results. When more than one incident is open, a double tap takes you to the inbox, which lists them by what needs you first.
-6. If you want something changed, you can hold the ring and say it. Deepgram transcribes it, the agent revises the same PR and reruns the tests, and the cockpit updates.
+6. If you want something changed, you can hold the ring and say it. Deepgram transcribes it and the lens shows you the words. A tap sends them, a hold records again, and a double tap drops them. Once you send them, the agent revises the same PR and reruns the tests, and the cockpit updates.
 7. You pick the fix or the revert, open the accept screen and hold for 2 seconds. A 3-second undo window follows. A double tap on the accept screen first opens the PR screen, which shows the changed files and the diff six lines at a time.
 8. Merges on a repository run one at a time. The server checks that `main` hasn't moved past the commit the tests ran on, marks the PR ready for review, squash-merges it, closes the other proposal's PR and posts to Slack. Any other open incident whose proposals were tested on the old `main` re-tests them before you can accept them.
 9. The server then watches the incident's errors for `WATCH_MS` (5 minutes by default). If none come in, it resolves the incident and writes a Notion post-mortem. If the errors keep coming, it offers to roll back the merge, behind the same hold. Whether you roll back or keep the merge, the incident then goes to the backup on-call.
@@ -87,7 +87,7 @@ These are typical times from live runs against the real services, with the plugi
 | Crash to Sentry's alert at the webhook | 17 to 25 s |
 | Incident opened to Draft PR: the agent's run, the push and the PR | 13 to 14 s |
 | Crash to the fix on the lens | 20 to 22 s |
-| Voice tweak to the revised fix on the lens | 13 to 16 s |
+| Voice tweak to the revised fix on the lens, without the time you take to confirm the words | 13 to 16 s |
 | Hold released to the merge on GitHub, with the 3 s undo window | 8 to 9 s |
 
 Sentry's alert is the slow step, which is why the server also polls Sentry's issue list once a second. Sentry allows 20 requests a second on that endpoint. On a 429, or any other failure, the poller backs off and doubles its wait, up to 30 s.

@@ -1,10 +1,11 @@
-import { VOICE_MAX_RECORDING_MS } from "@oncall-hud/protocol";
+import { type ServerMessage, VOICE_MAX_RECORDING_MS } from "@oncall-hud/protocol";
 import type { Effect, InputEvent } from "./state";
 import type { CardNav, CardOf, Lens, Voice } from "./view";
 
 /** A release sooner than this is a slip of the finger, not speech. */
 const VOICE_MIN_MS = 400;
-/** How long the lens waits for the board to show the revision, or an ERROR, after sending. */
+/** How long the lens waits for the server's answer: the transcript of a take, then the board
+ * showing the revision once the words are sent. An ERROR ends either wait. */
 const VOICE_ANSWER_TIMEOUT_MS = 8000;
 
 const VOICE_HINTS = {
@@ -39,13 +40,14 @@ export function startRecording(card: ReadyCard, now: number): ReadyCard {
   return withVoice(card, { kind: "recording", since: now, level: 0 });
 }
 
-/** Ends a recording: too short is a slip and sends nothing, otherwise the audio goes out once. */
+/** Ends a recording: too short is a slip and sends nothing, otherwise the audio goes out once, to
+ * be transcribed. The take is numbered by when it began. */
 function finish(card: ReadyCard, since: number, now: number): VoiceNav {
   const heldMs = now - since;
   if (heldMs < VOICE_MIN_MS) return { card: toCockpit(card, VOICE_HINTS.slip), effects: [] };
   return {
-    card: withVoice(card, { kind: "sending", since: now, heldMs }),
-    effects: [{ type: "send_voice", incidentId: card.incident.incidentId }],
+    card: withVoice(card, { kind: "transcribing", since: now, take: since, heldMs }),
+    effects: [{ type: "send_voice", incidentId: card.incident.incidentId, take: since }],
   };
 }
 
@@ -63,6 +65,31 @@ export function voiceInput(
       return stay;
     case "recording":
       if (event.type === "hold_end" || event.type === "tap") return finish(card, voice.since, now);
+      if (event.type === "double_tap") {
+        return { card: toCockpit(card, VOICE_HINTS.cancelled), effects: [] };
+      }
+      return stay;
+    case "transcribing":
+      // The transcript of a take the wearer left is dropped when it arrives.
+      if (event.type === "double_tap") {
+        return { card: toCockpit(card, VOICE_HINTS.cancelled), effects: [] };
+      }
+      return stay;
+    case "review":
+      if (event.type === "tap") {
+        const { transcript } = voice;
+        const incidentId = card.incident.incidentId;
+        return {
+          card: withVoice(card, { kind: "sending", since: now, transcript }),
+          effects: [
+            {
+              type: "send",
+              message: { type: "TWEAK_TEXT", incidentId, instruction: transcript, via: "voice" },
+            },
+          ],
+        };
+      }
+      if (event.type === "hold_start") return { card: startRecording(card, now), effects: [] };
       if (event.type === "double_tap") {
         return { card: toCockpit(card, VOICE_HINTS.cancelled), effects: [] };
       }
@@ -93,7 +120,8 @@ export function advanceVoice(lens: Lens, now: number): { lens: Lens; effects: Ef
     const done = finish(card, voice.since, now);
     return { lens: withCard(lens, done.card), effects: done.effects };
   }
-  if (voice.kind === "sending" && now - voice.since >= VOICE_ANSWER_TIMEOUT_MS) {
+  const waiting = voice.kind === "transcribing" || voice.kind === "sending";
+  if (waiting && now - voice.since >= VOICE_ANSWER_TIMEOUT_MS) {
     return { lens: withCard(lens, toCockpit(card, VOICE_HINTS.noAnswer)), effects: [] };
   }
   return { lens, effects: [] };
@@ -107,19 +135,24 @@ export function voiceTickIn(lens: Lens, now: number, frameMs: number): number | 
   if (voice.kind === "recording") {
     return Math.max(0, Math.min(frameMs, voice.since + VOICE_MAX_RECORDING_MS - now));
   }
-  if (voice.kind === "sending") return Math.max(0, voice.since + VOICE_ANSWER_TIMEOUT_MS - now);
+  if (voice.kind === "transcribing" || voice.kind === "sending") {
+    return Math.max(0, voice.since + VOICE_ANSWER_TIMEOUT_MS - now);
+  }
   return null;
 }
 
-/** The voice screen after the socket dropped: recording stops unsent, a pending send is given up. */
+/** The voice screen after the socket dropped: recording stops unsent and a pending answer is given
+ * up. Words under review stay: they are already here, and send once the lens is live again. */
 export function voiceAfterSocketLoss(lens: Lens): Lens {
   const card = voiceCard(lens);
   if (card === null) return lens;
   switch (card.nav.voice.kind) {
     case "idle":
+    case "review":
       return lens;
     case "recording":
       return withCard(lens, toCockpit(card, VOICE_HINTS.lostWhileRecording));
+    case "transcribing":
     case "sending":
       return withCard(lens, toCockpit(card, VOICE_HINTS.lostWhileSending));
   }
@@ -129,6 +162,18 @@ export function voiceAfterSocketLoss(lens: Lens): Lens {
 export function leaveVoice(lens: Lens): Lens {
   const card = voiceCard(lens);
   return card === null ? lens : withCard(lens, toCockpit(card));
+}
+
+/** Shows the words of the take the voice screen is waiting on; any other transcript is late. */
+export function withTranscript(
+  lens: Lens,
+  heard: Extract<ServerMessage, { type: "TRANSCRIPT" }>,
+): Lens {
+  const card = voiceCard(lens);
+  if (card === null || card.incident.incidentId !== heard.incidentId) return lens;
+  const { voice } = card.nav;
+  if (voice.kind !== "transcribing" || voice.take !== heard.take) return lens;
+  return withCard(lens, withVoice(card, { kind: "review", transcript: heard.transcript }));
 }
 
 export function withLevel(lens: Lens, level: number): Lens {

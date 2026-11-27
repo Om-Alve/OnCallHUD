@@ -200,7 +200,11 @@ function attachHud(
       // The identity is the socket's, whatever the frame claims.
       const command = { ...parsed.message, device };
       if (command.type === "VOICE_TWEAK") {
-        void service.voiceTweak(command).then((result) => sendRefusal(socket, result));
+        const { incidentId, take } = command;
+        void service.voiceTweak(command).then((heard) => {
+          if (!heard.ok) sendRefusal(socket, heard);
+          else send(socket, { type: "TRANSCRIPT", incidentId, take, transcript: heard.transcript });
+        });
         return;
       }
       sendRefusal(socket, service.command(command));

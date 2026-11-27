@@ -40,7 +40,7 @@ const MatchedRunbookSchema = z.object({
 });
 export type MatchedRunbook = z.infer<typeof MatchedRunbookSchema>;
 
-const TweakSourceSchema = z.enum(["voice", "text"]);
+export const TweakSourceSchema = z.enum(["voice", "text"]);
 export type TweakSource = z.infer<typeof TweakSourceSchema>;
 
 /** A revision Claude made to the fix at the wearer's request. */

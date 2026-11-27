@@ -1,5 +1,6 @@
 // The voice-to-PR check without the lens: waits for an incident on <server-url> with a tested fix,
-// sends the stt-smoke sentence as a VOICE_TWEAK, and reports what the server heard and did.
+// sends the stt-smoke sentence as a VOICE_TWEAK, confirms the transcript that comes back as the
+// lens does on a tap, and reports what the server heard and did.
 // Usage: pnpm --filter @oncall-hud/server voice:live http://localhost:8787
 import {
   type FixSlot,
@@ -113,15 +114,34 @@ try {
     JSON.stringify({
       type: "VOICE_TWEAK",
       incidentId,
+      take: 1,
       sampleRate: VOICE_SAMPLE_RATE,
       pcmBase64: Buffer.from(pcm).toString("base64"),
     }),
   );
   console.log(`Sent ${(pcm.length / 32 / 1000).toFixed(2)} s of speech: "${SPOKEN_INSTRUCTION}"`);
 
-  const heard = await next("the revising fix", ready.index, 30_000, (frame) => {
+  const refused = (frame: ServerMessage): void => {
     if (frame.type === "ERROR")
       throw new Error(`The server answered ${frame.code}: ${frame.message}`);
+  };
+  const transcript = await next("the transcript", ready.index, 30_000, (frame) => {
+    refused(frame);
+    return frame.type === "TRANSCRIPT" ? frame.transcript : undefined;
+  });
+  const transcriptS = ((performance.now() - sentAt) / 1000).toFixed(1);
+  console.log(`Transcript to confirm (${transcriptS} s): "${transcript.value}"`);
+  socket.send(
+    JSON.stringify({
+      type: "TWEAK_TEXT",
+      incidentId,
+      instruction: transcript.value,
+      via: "voice",
+    }),
+  );
+
+  const heard = await next("the revising fix", transcript.index, 30_000, (frame) => {
+    refused(frame);
     return fixIn("revising", incidentId)(frame);
   });
   const heardS = ((performance.now() - sentAt) / 1000).toFixed(1);

@@ -190,7 +190,7 @@ You run these scripts by hand against the real services. None of them is part of
 | `pnpm --filter @oncall-hud/server stt:smoke` | Sends one spoken sentence through `DeepgramTranscriber` with the real key, and prints what came back and how long the round trip took. |
 | `pnpm --filter @oncall-hud/server live-fix` | Runs the real workshop's diagnosis once on the fixture alert against `GITHUB_REPO` and prints timings. |
 | `pnpm --filter @oncall-hud/server agent:smoke` | Runs the real workshop's diagnosis once with the real model on a local bare copy of the demo repository, so nothing is pushed and no PR is opened. Prints each turn and tool call, the result, the wall time and the tokens, and writes `artifacts/agent/smoke.json`. Needs `npm ci` in `demo/checkout-api` first. |
-| `pnpm --filter @oncall-hud/server voice:live <server-url>` | The voice-to-PR check without the lens. Waits for an incident on the server with a tested fix, sends the `stt:smoke` sentence as a `VOICE_TWEAK`, and reports what the server heard and did. |
+| `pnpm --filter @oncall-hud/server voice:live <server-url>` | The voice-to-PR check without the lens. Waits for an incident on the server with a tested fix, sends the `stt:smoke` sentence as a `VOICE_TWEAK`, confirms the transcript that comes back, and reports what the server heard and did. |
 
 ## GitHub App
 

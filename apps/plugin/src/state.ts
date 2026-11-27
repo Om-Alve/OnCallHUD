@@ -62,7 +62,7 @@ export type Effect =
   | { type: "mic_start" }
   | { type: "mic_stop" }
   /** Sends the recording the shell holds since the last mic_start as a VOICE_TWEAK. */
-  | { type: "send_voice"; incidentId: string }
+  | { type: "send_voice"; incidentId: string; take: number }
   /** Saves the board as it came from the server, so a restart can show it at once. */
   | { type: "persist"; message: BoardMessage };
 

@@ -336,7 +336,11 @@ export function afterServerError(lens: Lens): Lens {
         return { ...lens, focus: withNav(card, { ...nav, sent: false }) };
       }
       // The ERROR itself ("Didn't catch that…") is what the cockpit then shows.
-      if (card.phase === "ready" && nav.open === "voice" && nav.voice.kind === "sending") {
+      if (
+        card.phase === "ready" &&
+        nav.open === "voice" &&
+        (nav.voice.kind === "transcribing" || nav.voice.kind === "sending")
+      ) {
         return { ...lens, focus: toCockpit(card) };
       }
       return lens;

@@ -9,7 +9,12 @@
 //                                     then check the lens and the board are as before)
 //                      [--cockpit-deadline <seconds>]   (crash to cockpit, default 60)
 import { readFileSync } from "node:fs";
-import { hudSocketProtocols, type Incident, VOICE_SAMPLE_RATE } from "@oncall-hud/protocol";
+import {
+  hudSocketProtocols,
+  type Incident,
+  parseServerMessage,
+  VOICE_SAMPLE_RATE,
+} from "@oncall-hud/protocol";
 import { WebSocket } from "ws";
 import { SPOKEN_INSTRUCTION, spokenPcm } from "../../server/scripts/spoken-pcm";
 import { CONNECTION_MARK } from "../src/screens/chrome";
@@ -293,16 +298,39 @@ await runLiveScenario(`sim:live${REJECT ? " --reject" : ""}`, SERVER, async (rig
     });
     const voiceMark = await rig.mark();
     const voiceSentAt = Date.now();
+    const heard = new Promise<string>((resolve, reject) => {
+      socket.on("message", (data) => {
+        const parsed = parseServerMessage(JSON.parse(String(data)));
+        if (!parsed.ok || parsed.message.type === "BOARD") return;
+        if (parsed.message.type === "TRANSCRIPT") resolve(parsed.message.transcript);
+        else
+          reject(
+            new Error(`the server answered ${parsed.message.code}: ${parsed.message.message}`),
+          );
+      });
+    });
     socket.send(
       JSON.stringify({
         type: "VOICE_TWEAK",
         incidentId: incident.incidentId,
+        take: voiceSentAt,
         sampleRate: VOICE_SAMPLE_RATE,
         pcmBase64: Buffer.from(pcm).toString("base64"),
       }),
     );
     step(`3 sent ${(pcm.length / 32000).toFixed(2)} s of speech: "${SPOKEN_INSTRUCTION}"`);
     try {
+      // The wearer's tap on the review screen: the words go back as they were heard.
+      const transcript = await heard;
+      step(`3 the server heard: "${transcript}"`);
+      socket.send(
+        JSON.stringify({
+          type: "TWEAK_TEXT",
+          incidentId: incident.incidentId,
+          instruction: transcript,
+          via: "voice",
+        }),
+      );
       const revising = await rig.waitForPage(
         "the cockpit revising the fix, with the transcript",
         voiceMark,

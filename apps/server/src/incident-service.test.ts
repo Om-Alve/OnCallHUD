@@ -1300,8 +1300,35 @@ describe("voice tweak", () => {
   const voice = (incidentId = "INC-204") => ({
     type: "VOICE_TWEAK" as const,
     incidentId,
+    take: 1,
     sampleRate: 16000 as const,
     pcmBase64: "AAAAAAAA",
+  });
+
+  it("answers with the words and revises nothing until they come back confirmed", async () => {
+    const { service, ports, incident } = await openReady();
+    ports.workshop.hold("revise");
+    expect(await service.voiceTweak(voice())).toEqual({
+      ok: true,
+      transcript: "Also log a warning before returning 400",
+    });
+    expect(incident("INC-204").stage).toMatchObject({ phase: "ready", fix: { status: "tested" } });
+    expect(ports.workshop.count("revise")).toBe(0);
+    expect(
+      service.command({
+        type: "TWEAK_TEXT",
+        incidentId: "INC-204",
+        instruction: "Also log a warning before returning 400",
+        via: "voice",
+      }),
+    ).toEqual({ ok: true });
+    expect(incident("INC-204").stage).toMatchObject({
+      fix: {
+        status: "revising",
+        instruction: "Also log a warning before returning 400",
+        via: "voice",
+      },
+    });
   });
 
   it("is refused while diagnosing without calling the transcriber", async () => {

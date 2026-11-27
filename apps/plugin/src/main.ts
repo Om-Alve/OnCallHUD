@@ -195,7 +195,7 @@ async function runHud(shell: Shell, stored: StoredDevice): Promise<AuthRefusal> 
     });
   }
 
-  const sendVoice = (incidentId: string): void => {
+  const sendVoice = (incidentId: string, take: number): void => {
     const pcm = recorded;
     recorded = null;
     if (pcm === null) return;
@@ -207,6 +207,7 @@ async function runHud(shell: Shell, stored: StoredDevice): Promise<AuthRefusal> 
     socket.send({
       type: "VOICE_TWEAK",
       incidentId,
+      take,
       sampleRate: VOICE_SAMPLE_RATE,
       pcmBase64: toBase64(pcm),
     });
@@ -235,7 +236,7 @@ async function runHud(shell: Shell, stored: StoredDevice): Promise<AuthRefusal> 
         closeMic();
         break;
       case "send_voice":
-        sendVoice(effect.incidentId);
+        sendVoice(effect.incidentId, effect.take);
         break;
       case "persist":
         writeSaved(bridge, web, effect.message, Date.now(), warn("persist"));

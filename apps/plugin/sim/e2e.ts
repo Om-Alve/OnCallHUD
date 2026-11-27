@@ -41,20 +41,30 @@ await runServerScenario("sim:e2e", { port: SERVER_PORT, env }, async (rig) => {
   await sleep(300);
   rig.pass(`saved ${await rig.screenshot("e2e-3-cockpit")}`);
 
-  // Voice: hold on the cockpit, the server's fake transcriber hears its sentence, the fake fixer
-  // rewrites the fix line from it. The card stays the cockpit, with the fix revising meanwhile.
+  // Voice: hold on the cockpit, the server's fake transcriber hears its sentence, the lens shows
+  // it for review, and a tap sends it. The fake fixer rewrites the fix line from it, with the
+  // cockpit showing the fix revising meanwhile.
   const voiceMark = await rig.mark();
   const holdAt = Date.now();
   await rig.input("long_press");
   await rig.waitForPage("the recording screen", voiceMark, (p) => p.screen === "voice");
   await sleep(1500 - (Date.now() - holdAt));
   await rig.input("long_press_release");
+  const review = await rig.waitForPage(
+    "the review screen with the transcript",
+    voiceMark,
+    (p) => p.screen === "voice" && has(p, "Heard") && has(p, '"Also log a warning'),
+  );
+  rig.pass(`the lens asks to confirm the words: ${JSON.stringify(review.texts[4])}`);
+  await sleep(300);
+  rig.pass(`saved ${await rig.screenshot("e2e-3a-voice-review")}`);
+  await rig.input("click");
   const revising = await rig.waitForPage(
     "the cockpit with the fix revising",
     voiceMark,
     (p) => p.screen === "cockpit" && has(p, "revising…") && has(p, '"Also log a warning'),
   );
-  rig.pass(`a 1.5 s hold on the cockpit led to revising: ${JSON.stringify(revising.texts[5])}`);
+  rig.pass(`the tap on the review led to revising: ${JSON.stringify(revising.texts[5])}`);
   rig.pass(`saved ${await rig.screenshot("e2e-3b-revising")}`);
   const tweaked = await rig.waitForPage(
     "the cockpit with the tweaked fix line",

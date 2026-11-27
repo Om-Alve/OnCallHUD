@@ -90,7 +90,7 @@ Run each one as `pnpm <script>`.
 `sim:e2e` makes two runs against the real server with fake adapters, each with its own state file. The first run follows one incident:
 
 1. `trigger-crash` through to the cockpit with a fix and a revert.
-2. A voice tweak that revises the fix.
+2. A voice tweak: the lens shows the transcript, and a tap sends it to revise the fix.
 3. The accept, the merge and a short watch (`WATCH_MS=6000`) to resolved, then back to standby.
 
 The second run, which you can also run on its own with `pnpm sim:e2e-board`, uses one agent:
@@ -184,7 +184,7 @@ Each step is checked with a screenshot in `artifacts/sim/live-<run>-<step>.png` 
 
 1. Standby shows the live server's status.
 2. After `POST /api/demo/trigger-crash`, the lens reaches diagnosing and then the cockpit, with a real PR number and a sparkline. Both have to happen within one deadline counted from the trigger. It's 60 s, and `--cockpit-deadline <seconds>` changes it. A late cockpit fails the run with the seconds that had passed. The sparkline's box must have more lit pixels than a bare baseline, and fewer than half its area.
-3. A voice tweak. The rig synthesizes the sentence with macOS `say` and sends it as a `VOICE_TWEAK` itself, because the simulator records from the Mac's microphone, which hears no speech in an automated run. The lens shows revising with the transcript, then the cockpit with a changed fix line.
+3. A voice tweak. The rig synthesizes the sentence with macOS `say` and sends it as a `VOICE_TWEAK` itself, because the simulator records from the Mac's microphone, which hears no speech in an automated run. It then confirms the transcript the server answers with, as a tap on the lens's review screen does. The lens shows revising with the transcript, then the cockpit with a changed fix line.
 4. The accept screen, the PR screen and one page down, and back.
 5. A 2.3 s hold, the undo window, resolved, and a tap back to standby.
 

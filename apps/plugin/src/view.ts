@@ -27,13 +27,17 @@ export type Hold =
   | { kind: "sent" };
 
 /**
- * Voice input on the voice screen. The microphone is open exactly while the state is "recording";
- * "sending" waits for the board to show the fix revising, or an ERROR.
+ * Voice input on the voice screen. The microphone is open exactly while the state is "recording".
+ * "transcribing" waits for the TRANSCRIPT of the take it names, or an ERROR. "review" shows the
+ * words as the server heard them and sends nothing until the wearer taps. "sending" waits for the
+ * board to show the fix revising, or an ERROR.
  */
 export type Voice =
   | { kind: "idle" }
   | { kind: "recording"; since: number; level: number }
-  | { kind: "sending"; since: number; heldMs: number };
+  | { kind: "transcribing"; since: number; take: number; heldMs: number }
+  | { kind: "review"; transcript: string }
+  | { kind: "sending"; since: number; transcript: string };
 
 /** The cockpit's cursor survives every sub-screen, so closing one lands where the wearer left it.
  * `hint` says what just happened (a refused accept, a voice slip) until the next input. The accept
@@ -161,7 +165,7 @@ function carryCard(nav: CardNav, incident: DecisionIncident, before: DecisionInc
     case "voice": {
       const stage = incident.stage;
       if (stage.phase !== "ready" || stage.fix === undefined) return { open: "cockpit", cursor };
-      // The server took the recording: the card shows the revision from here.
+      // The server took the confirmed words: the card shows the revision from here.
       if (nav.voice.kind === "sending" && stage.fix.status === "revising") {
         return { open: "cockpit", cursor };
       }

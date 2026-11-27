@@ -698,14 +698,30 @@ describe("server", () => {
     const voice = (pcmBase64: string) => ({
       type: "VOICE_TWEAK",
       incidentId: "INC-204",
+      take: 7,
       sampleRate: 16000,
       pcmBase64,
     });
 
-    it("takes 10.5 s of audio in one frame and revises the PR with the transcript", async () => {
+    it("takes 10.5 s of audio in one frame, answers with the transcript, and revises the PR once it is confirmed", async () => {
       const { url, ports } = await start();
       const client = await openToReady(url);
       client.send(voice(capped));
+      expect(await client.waitFor((frame) => frame.type === "TRANSCRIPT")).toEqual({
+        type: "TRANSCRIPT",
+        incidentId: "INC-204",
+        take: 7,
+        transcript: "Also log a warning before returning 400",
+      });
+      expect(await getActive(url)).toMatchObject({
+        incidents: [{ stage: { phase: "ready", fix: { status: "tested" } } }],
+      });
+      client.send({
+        type: "TWEAK_TEXT",
+        incidentId: "INC-204",
+        instruction: "Also log a warning before returning 400",
+        via: "voice",
+      });
       const revising = await client.waitFor((frame) => {
         if (frame.type !== "BOARD") return false;
         const stage = frame.incidents[0]?.stage;

@@ -13,7 +13,7 @@ I built this for the [Even Realities Heads Up Hackathon](https://dorahacks.io/ha
 1. A request crashes the demo app, `checkout-api`. Sentry picks up the error and the server opens an incident.
 2. A Claude agent reads the stack trace and the repo, fixes the bug, adds a test, runs the suite and opens a draft PR. If it can tell which commit introduced the bug, the server also prepares a revert of that commit.
 3. Your glasses show the incident on one card, with the error rate, the cause, and the fix with its test results.
-4. You accept with a 2-second hold, reject, or hold the ring and say what you want changed.
+4. You accept with a 2-second hold, reject, or hold the ring and say what you want changed. The lens shows what it heard, and nothing reaches the agent until you confirm it.
 5. The server merges the commit that was tested and keeps watching the errors. If they don't stop, it offers a rollback.
 
 The fix shows up on the lens about 20 seconds after the crash. [Architecture](docs/architecture.md) goes through the whole flow.

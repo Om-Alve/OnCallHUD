@@ -196,6 +196,11 @@ describe("pages under stress", () => {
       ),
       error: "e".repeat(2000),
     },
+    onCard(board([incident(stages.ready)]), {
+      open: "voice",
+      cursor: "voice",
+      voice: { kind: "review", transcript: long },
+    }),
     stateWith(closedLens(closed({ ...stages.failed, reason: long })), board([])),
     stateWith(
       initialLens,

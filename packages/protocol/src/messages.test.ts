@@ -17,6 +17,7 @@ describe("parseClientMessage", () => {
     const voice = (pcmBase64: string, sampleRate = 16000) => ({
       type: "VOICE_TWEAK",
       incidentId: "INC-204",
+      take: 1,
       sampleRate,
       pcmBase64,
     });

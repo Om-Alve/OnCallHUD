@@ -23,7 +23,14 @@ import {
   sameStage,
   withSeen,
 } from "./view";
-import { advanceVoice, leaveVoice, voiceAfterSocketLoss, voiceTickIn, withLevel } from "./voice";
+import {
+  advanceVoice,
+  leaveVoice,
+  voiceAfterSocketLoss,
+  voiceTickIn,
+  withLevel,
+  withTranscript,
+} from "./voice";
 
 /** Frame time for the hold and undo bars; the hold threshold itself is scheduled exactly. */
 const ANIMATION_FRAME_MS = 100;
@@ -42,6 +49,9 @@ function receive(state: AppState, raw: ServerMessage): Step {
       state: { ...state, error: toLensGlyphs(raw.message), lens: afterServerError(state.lens) },
       effects: [],
     };
+  }
+  if (raw.type === "TRANSCRIPT") {
+    return { state: { ...state, lens: withTranscript(state.lens, raw) }, effects: [] };
   }
   const board = boardForLens(raw);
   const lens = lensAfterBoard(state.lens, state.board, board);
