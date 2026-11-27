@@ -95,9 +95,12 @@ function incidentLog(notion: NotionAdapters | undefined, log: Logger): Chosen<In
   return { adapter: "notion", port: notion.incidentLog, ready: notion.ready };
 }
 
-function runbooks(notion: NotionAdapters | undefined): Chosen<Runbooks> {
-  if (!notion) return { adapter: "fake", port: new FakeRunbooks() };
-  return { adapter: "notion", port: notion.runbooks };
+/** Without Notion, the fake runbooks go with the fake agent, whose stories they belong to. A real
+ * agent's incident gets no runbook: the fake ones would match its error by a word or two. */
+function runbooks(notion: NotionAdapters | undefined, scripted: boolean): Chosen<Runbooks> {
+  if (notion) return { adapter: "notion", port: notion.runbooks };
+  if (scripted) return { adapter: "fake", port: new FakeRunbooks() };
+  return { adapter: "none", port: { search: async () => [] } };
 }
 
 function metrics(sentry?: SentryApi): Chosen<Metrics> {
@@ -131,12 +134,13 @@ export function buildPorts(config: Config, log: Logger): BuiltPorts {
     file: fakeRepositoryFile(config.stateFile),
   });
   const notion = config.notion && notionAdapters(config.notion, log);
+  const agent = workshop(config, log, github, repository);
   const chosen = {
-    workshop: workshop(config, log, github, repository),
+    workshop: agent,
     sourceControl: sourceControl(config, github, repository),
     chat: chat(config, log),
     incidentLog: incidentLog(notion, log),
-    runbooks: runbooks(notion),
+    runbooks: runbooks(notion, agent.adapter === "fake"),
     metrics: metrics(sentry),
     alertSource: alertSource(config, log, sentry),
     transcriber: transcriber(config),

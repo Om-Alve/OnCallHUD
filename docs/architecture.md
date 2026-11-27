@@ -65,7 +65,7 @@ The plugin only keeps track of what the wearer is doing: the card in focus, the 
 
 ## Ports and adapters
 
-Config picks the real adapter for a port when all of its credentials are set, and the fake one otherwise (`apps/server/src/compose.ts`).
+Config picks the real adapter for a port when all of its credentials are set, and the fake one otherwise (`apps/server/src/compose.ts`). The one exception is `Runbooks` without Notion. The fake runbooks belong to the fake agent's stories, so they only go with the fake `Workshop`. A real agent's incident gets no runbook.
 
 | Port | Real adapter | Needs |
 | --- | --- | --- |

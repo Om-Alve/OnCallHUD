@@ -71,7 +71,7 @@ I've only run the server live against the demo repository, `checkout-api`. Treat
    | Service | Without it | To add it |
    | --- | --- | --- |
    | Slack | No triage thread and no updates for the team | The [Slack](#slack) variables |
-   | Notion | No incident log or post-mortem. The lens shows the demo's checkout runbook for an error that mentions a cart, a price, `null` or `undefined`, and none otherwise | The [Notion](#notion) variables, then `pnpm --filter @oncall-hud/server notion:setup` |
+   | Notion | No runbook, incident log or post-mortem | The [Notion](#notion) variables, then `pnpm --filter @oncall-hud/server notion:setup` |
    | Deepgram | A voice tweak hears the demo's fixed sentence | `DEEPGRAM_API_KEY`. Without it, set `FAKE_TRANSCRIPT=` to an empty value, so a voice tweak fails instead |
 
    Set `SERVICES` to the names the standby screen should list.
@@ -84,7 +84,7 @@ I've only run the server live against the demo repository, `checkout-api`. Treat
    pnpm --filter @oncall-hud/server start
    ```
 
-   Its first line lists each adapter as real or `fake`. A `fake` you didn't expect means that service's variables are incomplete.
+   Its first line lists each adapter as real or `fake`. A `fake` you didn't expect means that service's variables are incomplete. `runbooks=none` is what a real agent gets without Notion.
 
 8. **Connect your glasses.** See [Reaching the server from the glasses](#reaching-the-server-from-the-glasses).
 
