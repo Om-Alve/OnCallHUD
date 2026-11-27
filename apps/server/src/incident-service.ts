@@ -140,6 +140,14 @@ function slotProposal(incident: Incident, kind: ProposalKind): Proposal | undefi
   return slot && "proposal" in slot ? slot.proposal : undefined;
 }
 
+/**
+ * The incident as the workshop needs it: with the stage the engineer decided on, so work that
+ * goes on under an undo window or a merge sees the ready or regressed stage it belongs to.
+ */
+function forWork(incident: Incident): Incident {
+  return { ...incident, stage: decisionStage(incident.stage) };
+}
+
 /** Every PR a stage's proposals hold, which closing the incident must close. */
 function openPullRequests(stage: Stage): PullRequest[] {
   const decided = decisionStage(stage);
@@ -168,7 +176,8 @@ export class IncidentService {
   /** The closed incident each issue last belonged to, for previousIncidentId. */
   private readonly closedIssues = new Map<string, string>();
   private readonly subscribers = new Set<(message: BoardMessage) => void>();
-  private readonly mergeQueue = new Map<string, Promise<void>>();
+  /** Per repository: merges, and reads of main that may move incidents, run one at a time. */
+  private readonly mainLocks = new Map<string, Promise<void>>();
   private recent: RecentIncident[];
   private nextNumber: number;
   /** Main of the repository as the server last read it or merged it. */
@@ -203,12 +212,35 @@ export class IncidentService {
       this.refreshSeries(entry);
       this.options.log(`restored ${entry.incident.incidentId} (${entry.incident.stage.phase})`);
     }
+    const landed = await this.mergedWhileDown();
     const head = await this.readMain();
     this.batch(() => {
+      for (const [entry, mergeSha] of landed) this.landed(entry, mergeSha, true);
       if (head !== undefined) this.mainMoved(head);
       for (const entry of this.open.values()) this.reconcile(entry);
       this.startAgents();
     });
+  }
+
+  /**
+   * Merges GitHub completed before the server stopped. They are dispatched before main is
+   * compared, or the incident's own merge would look like a push and send it back to re-test.
+   */
+  private async mergedWhileDown(): Promise<[Entry, string][]> {
+    const landed: [Entry, string][] = [];
+    for (const entry of this.open.values()) {
+      const stage = entry.incident.stage;
+      if (stage.phase !== "merging") continue;
+      try {
+        const mergeSha = await this.options.ports.sourceControl.mergedSha(
+          acceptedProposal(stage).pullRequest,
+        );
+        if (mergeSha !== undefined) landed.push([entry, mergeSha]);
+      } catch (error) {
+        this.options.log(`Asking whether ${entry.incident.incidentId} merged failed`, error);
+      }
+    }
+    return landed;
   }
 
   /** Cancels every timer and running job; nothing is dispatched or written afterwards. */
@@ -256,7 +288,7 @@ export class IncidentService {
           events: (issue?.events ?? 0) + 1,
           lastSeenAt: alert.firstSeenAt ?? now,
         });
-        this.errorsAfterMerge(id, now);
+        this.errorsAfterMerge(id, alert.firstSeenAt ?? now, now);
       });
       return { incidentId: id, outcome: "seen" };
     }
@@ -267,7 +299,7 @@ export class IncidentService {
       this.alerts.set(alert.issueId, alert);
       this.batch(() => {
         this.dispatch(id, { type: "issue_joined", issue: issueFrom(alert, now) });
-        this.errorsAfterMerge(id, now);
+        this.errorsAfterMerge(id, alert.firstSeenAt ?? now, now);
       });
       return { incidentId: id, outcome: "joined" };
     }
@@ -275,36 +307,23 @@ export class IncidentService {
   }
 
   /**
-   * An absolute event count for a known issue, such as a poller reads from Sentry. Counts never
-   * go down, so a repeated or late report changes nothing. Unknown issues are ignored.
+   * An alert's event for an incident that merged: it counts once the grace period is over, by
+   * the time the event happened, so a late webhook for an event before the merge never does.
    */
-  issueCount(issueId: string, events: number, lastSeenAt: number): void {
-    const owner = [...this.open.values()].find((entry) =>
-      entry.incident.issues.some((issue) => issue.issueId === issueId),
-    );
-    const issue = owner?.incident.issues.find((known) => known.issueId === issueId);
-    if (!owner || !issue || events <= issue.events) return;
-    const id = owner.incident.incidentId;
-    this.batch(() => {
-      this.dispatch(id, { type: "issue_seen", issueId, events, lastSeenAt });
-      this.errorsAfterMerge(id, this.options.now(), events - issue.events);
-    });
-  }
-
-  /** A new event for an incident that merged: counted after the grace period, shown before. */
-  private errorsAfterMerge(incidentId: string, now: number, added = 1): void {
+  private errorsAfterMerge(incidentId: string, eventAt: number, now: number): void {
     const stage = this.open.get(incidentId)?.incident.stage;
     if (stage?.phase === "watching") {
-      const eventsSinceMerge = stage.eventsSinceMerge + added;
-      if (now >= stage.merged.mergedAt + this.options.watch.graceMs) {
+      if (eventAt < stage.merged.mergedAt) return;
+      const eventsSinceMerge = stage.eventsSinceMerge + 1;
+      if (eventAt >= stage.merged.mergedAt + this.options.watch.graceMs) {
         this.dispatch(incidentId, { type: "errors_continued", at: now, eventsSinceMerge });
       } else {
         this.dispatch(incidentId, { type: "watch_progress", eventsSinceMerge });
       }
-    } else if (stage?.phase === "regressed") {
+    } else if (stage?.phase === "regressed" && eventAt >= stage.merged.mergedAt) {
       this.dispatch(incidentId, {
         type: "watch_progress",
-        eventsSinceMerge: stage.eventsSinceMerge + added,
+        eventsSinceMerge: stage.eventsSinceMerge + 1,
       });
     }
   }
@@ -502,13 +521,28 @@ export class IncidentService {
   }
 
   /**
+   * Runs `body` after everything already queued on this repository's main, so a merge in flight
+   * is never sent back to ready by a main read meanwhile.
+   */
+  private withMain(repository: string, body: () => Promise<void>): Promise<void> {
+    const turn = (this.mainLocks.get(repository) ?? Promise.resolve()).then(body);
+    this.mainLocks.set(
+      repository,
+      turn.catch(() => {}),
+    );
+    return turn;
+  }
+
+  /**
    * Before a tested proposal lands: if it was tested on a main the server has not heard of, main
    * is read again, so the proposal is compared with the main as it is, not as it was.
    */
-  private async catchUpMain(testedOn: string): Promise<void> {
-    if (testedOn === this.main) return;
-    const head = await this.readMain();
-    if (head !== undefined && head !== this.main) this.dispatchMain(head);
+  private catchUpMain(repository: string, testedOn: string): Promise<void> {
+    if (testedOn === this.main) return Promise.resolve();
+    return this.withMain(repository, async () => {
+      const head = await this.readMain();
+      if (head !== undefined && head !== this.main) this.dispatchMain(head);
+    });
   }
 
   private dispatchMain(sha: string): void {
@@ -543,7 +577,11 @@ export class IncidentService {
         return this.job(entry, key, (context) =>
           this.mechanical(entry, key, work.proposal, context.current, () =>
             this.options.ports.workshop.prepare(
-              { incident: entry.incident, proposal: work.proposal, revertOf: work.revertOf },
+              {
+                incident: forWork(entry.incident),
+                proposal: work.proposal,
+                revertOf: work.revertOf,
+              },
               context,
             ),
           ),
@@ -554,7 +592,7 @@ export class IncidentService {
             const proposal = slotProposal(entry.incident, work.proposal);
             if (!proposal) throw new Error(`No ${work.proposal} to re-test`);
             return this.options.ports.workshop.retest(
-              { incident: entry.incident, proposal },
+              { incident: forWork(entry.incident), proposal },
               context,
             );
           }),
@@ -630,13 +668,16 @@ export class IncidentService {
     }
     let diagnosed: Awaited<ReturnType<Ports["workshop"]["diagnose"]>>;
     try {
-      diagnosed = await this.options.ports.workshop.diagnose({ incident, alert }, context);
+      diagnosed = await this.options.ports.workshop.diagnose(
+        { incident: forWork(incident), alert },
+        context,
+      );
     } catch (error) {
       this.finish(entry, key, context.current, failed(oneLine(error)));
       return;
     }
     if (!context.current()) return;
-    if (diagnosed.fix) await this.catchUpMain(diagnosed.fix.testedOn);
+    if (diagnosed.fix) await this.catchUpMain(incident.repository, diagnosed.fix.testedOn);
     entry.rootCause = diagnosed.rootCause;
     const result = this.finish(entry, key, context.current, {
       type: "diagnosed",
@@ -662,7 +703,7 @@ export class IncidentService {
     let proposal: Proposal;
     try {
       proposal = await this.options.ports.workshop.revise(
-        { incident: entry.incident, instruction: work.instruction },
+        { incident: forWork(entry.incident), instruction: work.instruction },
         context,
       );
     } catch (error) {
@@ -675,7 +716,7 @@ export class IncidentService {
       return;
     }
     if (!context.current()) return;
-    await this.catchUpMain(proposal.testedOn);
+    await this.catchUpMain(entry.incident.repository, proposal.testedOn);
     const result = this.finish(entry, key, context.current, {
       type: "proposal_ready",
       proposal: "fix",
@@ -714,7 +755,7 @@ export class IncidentService {
       return;
     }
     if (!current()) return;
-    await this.catchUpMain(proposal.testedOn);
+    await this.catchUpMain(entry.incident.repository, proposal.testedOn);
     const result = this.finish(entry, key, current, {
       type: "proposal_ready",
       proposal: kind,
@@ -733,13 +774,9 @@ export class IncidentService {
   private merge(entry: Entry, key: string): () => void {
     let cancelled = false;
     const current = () => !cancelled && !this.stopped && entry.work.has(key);
-    const repository = entry.incident.repository;
-    const previous = this.mergeQueue.get(repository) ?? Promise.resolve();
-    const turn = previous.then(() => (current() ? this.mergeNow(entry, key, current) : undefined));
-    const settled = turn.catch((error) =>
-      this.options.log(`Merging ${entry.incident.incidentId} failed`, error),
-    );
-    this.mergeQueue.set(repository, settled);
+    this.withMain(entry.incident.repository, async () => {
+      if (current()) await this.mergeNow(entry, key, current);
+    }).catch((error) => this.options.log(`Merging ${entry.incident.incidentId} failed`, error));
     return () => {
       cancelled = true;
     };
@@ -763,7 +800,11 @@ export class IncidentService {
           if (!current()) return;
           entry.work.delete(key);
           this.options.log(`Main moved to ${head} before ${id} merged; re-testing`);
-          this.dispatchMain(head);
+          if (this.stopped) return;
+          this.batch(() => {
+            this.dispatch(id, { type: "main_moved", main: { sha: head } });
+            this.mainMoved(head);
+          });
           return;
         }
         const merged = await sourceControl.mergePullRequest(pullRequest);
@@ -786,29 +827,33 @@ export class IncidentService {
       });
       return;
     }
-    const now = this.options.now();
     const sha = mergeSha;
     if (!current()) return;
     entry.work.delete(key);
-    this.batch(() => {
-      const result = this.dispatch(id, {
-        type: "merged",
-        at: now,
-        mergeSha: sha,
-        watchUntil: now + this.options.watch.ms,
-      });
-      if (!result.ok || !movesMain) return;
-      this.main = sha;
-      const incidents = [...this.open.values()].map((open) => open.incident);
-      const merge = { incidentId: id, repository: entry.incident.repository, mergeSha: sha };
-      for (const moved of mainMovedEvents(incidents, merge)) {
-        this.dispatch(moved.incidentId, moved.event);
-      }
-      // The incident that merged learns the new main too, so a rollback tested on it is current.
-      if (this.open.has(id)) {
-        this.dispatch(id, { type: "main_moved", main: { sha, mergedBy: id } });
-      }
+    this.batch(() => this.landed(entry, sha, movesMain));
+  }
+
+  /** The accepted proposal is on main: the incident moves on, and every other one hears of it. */
+  private landed(entry: Entry, mergeSha: string, movesMain: boolean): void {
+    const id = entry.incident.incidentId;
+    const now = this.options.now();
+    const result = this.dispatch(id, {
+      type: "merged",
+      at: now,
+      mergeSha,
+      watchUntil: now + this.options.watch.ms,
     });
+    if (!result.ok || !movesMain) return;
+    this.main = mergeSha;
+    const incidents = [...this.open.values()].map((open) => open.incident);
+    const merge = { incidentId: id, repository: entry.incident.repository, mergeSha };
+    for (const moved of mainMovedEvents(incidents, merge)) {
+      this.dispatch(moved.incidentId, moved.event);
+    }
+    // The incident that merged learns the new main too, so a rollback tested on it is current.
+    if (this.open.has(id)) {
+      this.dispatch(id, { type: "main_moved", main: { sha: mergeSha, mergedBy: id } });
+    }
   }
 
   // --- The watch (6.7) -------------------------------------------------------------------

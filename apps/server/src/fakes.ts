@@ -175,28 +175,38 @@ export interface FakeWorkshopOptions {
 
 /**
  * A scripted workshop: the agent always finds the null cart, and mechanical jobs succeed on the
- * fake repository's main. Tests can hold a kind of job until they release it, or make the next
+ * main the incident names. Tests can hold a kind of job until they release it, or make the next
  * one fail.
  */
 export class FakeWorkshop implements Workshop {
   readonly calls: { kind: WorkKind; incidentId: string; detail?: string }[] = [];
   readonly released: string[] = [];
-  private readonly holds = new Map<WorkKind, { wait: Promise<void>; release: () => void }>();
+  private readonly holds = new Map<string, { wait: Promise<void>; release: () => void }>();
   private readonly failures = new Map<WorkKind, string[]>();
 
   constructor(private readonly options: FakeWorkshopOptions) {}
 
-  /** Jobs of this kind wait, from now on, until the returned function is called. */
-  hold(kind: WorkKind): () => void {
+  /**
+   * Jobs of this kind, or only those of one incident, wait from now on until the returned
+   * function is called.
+   */
+  hold(kind: WorkKind, incidentId?: string): () => void {
+    const key = incidentId === undefined ? kind : `${kind}:${incidentId}`;
     let release!: () => void;
     const wait = new Promise<void>((resolve) => {
       release = resolve;
     });
-    this.holds.set(kind, { wait, release });
+    this.holds.set(key, { wait, release });
     return () => {
-      if (this.holds.get(kind)?.wait === wait) this.holds.delete(kind);
+      if (this.holds.get(key)?.wait === wait) this.holds.delete(key);
       release();
     };
+  }
+
+  private held(kind: WorkKind, incidentId: string): Promise<void>[] {
+    return [this.holds.get(kind), this.holds.get(`${kind}:${incidentId}`)].flatMap((held) =>
+      held ? [held.wait] : [],
+    );
   }
 
   /** The next job of this kind fails with this one-line reason. */
@@ -204,14 +214,19 @@ export class FakeWorkshop implements Workshop {
     this.failures.set(kind, [...(this.failures.get(kind) ?? []), reason]);
   }
 
+  /** Like the real workshop, work is based on the main the incident names, else main's tip. */
+  private base(incident: Incident): string {
+    return incident.main?.sha ?? this.options.repository.main;
+  }
+
   /** How many jobs of this kind have started. */
   count(kind: WorkKind): number {
     return this.calls.filter((call) => call.kind === kind).length;
   }
 
-  private async start(kind: WorkKind, signal: AbortSignal): Promise<void> {
-    const held = this.holds.get(kind);
-    if (held) await held.wait;
+  private async start(kind: WorkKind, incidentId: string, signal: AbortSignal): Promise<void> {
+    await Promise.all(this.held(kind, incidentId));
+    if (signal.aborted) throw new Error("aborted");
     await delay(this.options.stepMs, signal);
     if (signal.aborted) throw new Error("aborted");
     const reason = this.failures.get(kind)?.shift();
@@ -223,10 +238,11 @@ export class FakeWorkshop implements Workshop {
     { signal, onStep }: WorkContext,
   ): Promise<Diagnosed> {
     this.calls.push({ kind: "diagnose", incidentId: incident.incidentId, detail: alert.issueId });
-    const held = this.holds.get("diagnose");
+    const held = this.held("diagnose", incident.incidentId);
     for (const step of FAKE_STEPS) {
       onStep({ ...step, status: "running" });
-      if (held && step.id === "fix") await held.wait;
+      if (step.id === "fix") await Promise.all(held);
+      if (signal.aborted) throw new Error("aborted");
       await delay(this.options.stepMs, signal);
       if (step.id === "fix") {
         const reason = this.failures.get("diagnose")?.shift();
@@ -245,7 +261,7 @@ export class FakeWorkshop implements Workshop {
               FAKE_FIX_DETAIL,
             ),
             tests: { kind: "counted", command: "npm test", passed: 18, total: 18 },
-            testedOn: repository.main,
+            testedOn: this.base(incident),
           };
     return {
       rootCause: FAKE_ROOT_CAUSE,
@@ -259,7 +275,7 @@ export class FakeWorkshop implements Workshop {
     { signal }: WorkContext,
   ): Promise<Proposal> {
     this.calls.push({ kind: "revise", incidentId: incident.incidentId, detail: instruction });
-    await this.start("revise", signal);
+    await this.start("revise", incident.incidentId, signal);
     const previous = slotProposal(incident, "fix");
     return {
       summary: tweakedFixLine(instruction),
@@ -269,7 +285,7 @@ export class FakeWorkshop implements Workshop {
         detail: tweakedDetail(instruction),
       },
       tests: { kind: "counted", command: "npm test", passed: 19, total: 19 },
-      testedOn: this.options.repository.main,
+      testedOn: this.base(incident),
     };
   }
 
@@ -279,7 +295,7 @@ export class FakeWorkshop implements Workshop {
   ): Promise<Proposal> {
     const { incident, proposal, revertOf } = input;
     this.calls.push({ kind: "prepare", incidentId: incident.incidentId, detail: proposal });
-    await this.start("prepare", signal);
+    await this.start("prepare", incident.incidentId, signal);
     const short = revertOf.slice(0, 7);
     const subject = proposal === "revert" ? ` ${FAKE_SUSPECT.subject}` : "";
     return {
@@ -288,7 +304,7 @@ export class FakeWorkshop implements Workshop {
         `${proposal}/${incident.incidentId.toLowerCase()}-${short}`,
       ),
       tests: { kind: "counted", command: "npm test", passed: 17, total: 17 },
-      testedOn: this.options.repository.main,
+      testedOn: this.base(incident),
     };
   }
 
@@ -297,11 +313,11 @@ export class FakeWorkshop implements Workshop {
     { signal }: WorkContext,
   ): Promise<Proposal> {
     this.calls.push({ kind: "retest", incidentId: incident.incidentId, detail: proposal.summary });
-    await this.start("retest", signal);
+    await this.start("retest", incident.incidentId, signal);
     return {
       ...proposal,
       pullRequest: { ...proposal.pullRequest, headSha: this.options.repository.commit() },
-      testedOn: this.options.repository.main,
+      testedOn: this.base(incident),
     };
   }
 
