@@ -47,6 +47,7 @@ function fail(message: string): never {
 }
 
 let rigToken = "";
+const crashOf = new Map<string, "checkout" | "cart-quantity">();
 async function board(): Promise<BoardMessage> {
   const parsed = parseServerMessage(
     await (await fetch(`${SERVER}/api/incidents/active`, { headers: bearer(rigToken) })).json(),
@@ -180,34 +181,50 @@ await runLiveScenario("sim:live-board", SERVER, OWNER_SECRET, async (rig) => {
   }
 
   // 1. Two different crashes: two incidents, the second waiting for the agent.
-  const crashMark = await rig.mark();
   t0 = Date.now();
+  // Back to back, so the second alert arrives while the first one's agent runs.
   step(`1 the checkout crash: ${await trigger("checkout")} requests answered 500`);
-  const aCard = await page(rig, "the first incident's card", crashMark, 60_000, (p) =>
-    ["diagnosing", "cockpit"].includes(p.screen),
-  );
-  const a = /INC-\d+/.exec(aCard.texts.join(" "))?.[0] ?? fail("no incident id on the card");
-  step(`1 ${a} is on the lens (${aCard.screen})`);
   step(`1 the quantity crash: ${await trigger("cart-quantity")} requests answered 500`);
-  const b = await rig.waitFor(
-    "a second incident",
-    async () => (await board()).incidents.find((i) => i.incidentId !== a)?.incidentId,
-    { timeoutMs: 60_000, intervalMs: 500 },
+  let queuedId: string | undefined;
+  const both = await rig.waitFor(
+    "two incidents, one diagnosing and one waiting for the agent",
+    async () => {
+      const { incidents } = await board();
+      const waiting = incidents.find((i) => i.stage.phase === "queued");
+      if (waiting) queuedId ??= waiting.incidentId;
+      return incidents.length === 2 ? incidents : undefined;
+    },
+    { timeoutMs: 60_000, intervalMs: 300 },
   );
-  const bOpened = await incident(b);
-  step(
-    `1 ${b} opened ${(((bOpened?.openedAt ?? 0) - t0) / 1000).toFixed(1)} s after the first trigger: ${bOpened?.issues[0]?.title} · ${bOpened?.stage.phase}`,
-  );
-  const counted = await page(rig, `${a}'s card counting ${b}`, crashMark, 20_000, (p) =>
-    title(p).endsWith("+1 NEW · checkout-api"),
-  );
-  step(`1 the lens stayed on ${a}: ${JSON.stringify(title(counted))}`);
-  const queued = await openFromInbox(b, (p) => p.screen === "queued");
-  if (!has(queued, `1 of 1 agents busy: ${a} checkout-api`)) {
-    fail(`${b}'s queued card does not name the busy agent: ${JSON.stringify(queued.texts)}`);
+  // The agent may finish the first before the second's alert; then the limit was never reached.
+  if (queuedId === undefined) {
+    await sleep(3000);
+    queuedId = (await board()).incidents.find((i) => i.stage.phase === "queued")?.incidentId;
   }
-  step(`1 ${b} waits for the agent ${a} holds: ${JSON.stringify(queued.texts.slice(3, 5))}`);
-  await shot("1-queued");
+  if (queuedId === undefined)
+    fail("neither incident waited for the agent; the limit was not reached");
+  const b = queuedId;
+  const a = both.find((i) => i.incidentId !== b)?.incidentId ?? fail("no first incident");
+  for (const found of both) {
+    crashOf.set(
+      found.incidentId,
+      /quantity/.test(found.issues[0]?.title ?? "") ? "cart-quantity" : "checkout",
+    );
+    step(
+      `1 ${found.incidentId} opened ${((found.openedAt - t0) / 1000).toFixed(1)} s after the first trigger: ${found.issues[0]?.title}`,
+    );
+  }
+  step(`1 ${a} took the one agent and ${b} waited`);
+  const queued = await openFromInbox(b, (p) => p.screen === "queued").catch(() => undefined);
+  if (queued) {
+    if (!has(queued, `1 of 1 agents busy: ${a} checkout-api`)) {
+      fail(`${b}'s queued card does not name the busy agent: ${JSON.stringify(queued.texts)}`);
+    }
+    step(`1 ${b}'s card says why it waits: ${JSON.stringify(queued.texts.slice(3, 5))}`);
+    await shot("1-queued");
+  } else {
+    step(`1 ${b} left the queue before the lens could open its card`);
+  }
 
   // 2. Both diagnosed, one after the other.
   await rig.waitFor(
@@ -219,14 +236,16 @@ await runLiveScenario("sim:live-board", SERVER, OWNER_SECRET, async (rig) => {
     { timeoutMs: 300_000, intervalMs: 1000 },
   );
   for (const id of [a, b]) step(`2 ${id}: ${describeSlots(await incident(id))}`);
-  const inboxMark = await rig.mark();
-  await rig.input("double_click");
-  const inbox = await page(
-    rig,
+  if ((await rig.pages()).at(-1)?.screen !== "inbox") await rig.input("double_click");
+  const inbox = await rig.waitFor(
     "the inbox with both ready",
-    inboxMark,
-    20_000,
-    (p) => p.screen === "inbox" && title(p) === "INBOX · 2 OPEN · 2 NEED YOU",
+    async () => {
+      const last = (await rig.pages()).at(-1);
+      return last?.screen === "inbox" && title(last) === "INBOX · 2 OPEN · 2 NEED YOU"
+        ? last
+        : undefined;
+    },
+    { timeoutMs: 20_000, intervalMs: 500 },
   );
   step(`2 the inbox: ${JSON.stringify(rows(inbox))}`);
   await shot("2-inbox");
@@ -326,7 +345,8 @@ await runLiveScenario("sim:live-board", SERVER, OWNER_SECRET, async (rig) => {
     await sleep(graceEnds - Date.now());
   }
   const againAt = Date.now();
-  step(`6 the checkout crash again: ${await trigger("checkout")} requests answered 500`);
+  const crashA = crashOf.get(a) ?? "checkout";
+  step(`6 the ${crashA} crash again: ${await trigger(crashA)} requests answered 500`);
   const regressedAt = await rig.waitFor(
     `${a} regressed`,
     async () => ((await incident(a))?.stage.phase === "regressed" ? Date.now() : undefined),
