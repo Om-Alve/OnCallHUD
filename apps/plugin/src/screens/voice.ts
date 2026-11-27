@@ -12,13 +12,13 @@ import {
   LEFT,
   loudHint,
   quietHint,
+  TEXT_PX,
   text,
 } from "./chrome";
 
 export const LEVEL_CELLS = 20;
 // The width of "● " and "▶ ", so the meter starts under the headline's words.
 const LAMP_WIDTH = 26;
-const TEXT_PX = FULL_WIDTH - 12;
 
 const seconds = (ms: number) => `${(Math.max(0, ms) / 1000).toFixed(1)} s`;
 

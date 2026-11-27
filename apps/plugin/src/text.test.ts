@@ -1,5 +1,5 @@
+import { formatDuration } from "@oncall-hud/protocol";
 import { describe, expect, it } from "vitest";
-import { formatDuration } from "./format";
 import { fitWidth, glassText, textWidth, wrapBalanced } from "./text";
 
 describe("wrapBalanced", () => {

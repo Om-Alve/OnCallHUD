@@ -1,5 +1,6 @@
 import {
   AudioInputSource,
+  type EvenAppBridge,
   type EvenHubEvent,
   waitForEvenAppBridge,
 } from "@evenrealities/even_hub_sdk";
@@ -44,11 +45,9 @@ function webStorage(): WebStorage | null {
 
 const warn = (tag: string) => (message: string) => console.warn(`[${tag}] ${message}`);
 
-type Bridge = Awaited<ReturnType<typeof waitForEvenAppBridge>>;
-
 interface Shell {
   config: Config;
-  bridge: Bridge;
+  bridge: EvenAppBridge;
   web: WebStorage | null;
   glass: GlassDriver;
   /** Where the bridge's events go: the pairing screen or the HUD, whichever runs. */
@@ -201,7 +200,9 @@ async function runHud(shell: Shell, stored: StoredDevice): Promise<AuthRefusal> 
     recorded = null;
     if (pcm === null) return;
     if (import.meta.env.DEV) {
-      console.log(`[voice] ${JSON.stringify({ bytes: pcm.length, ms: pcm.length / 32 })}`);
+      console.log(
+        `[voice] ${JSON.stringify({ bytes: pcm.length, ms: (pcm.length / 2 / VOICE_SAMPLE_RATE) * 1000 })}`,
+      );
     }
     socket.send({
       type: "VOICE_TWEAK",

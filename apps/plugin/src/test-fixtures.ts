@@ -18,7 +18,6 @@ export const at = (h: number, m: number, s = 0) => new Date(2026, 10, 25, h, m, 
 
 export const SHA = {
   main: "1111111111111111111111111111111111111111",
-  mainAfter: "2222222222222222222222222222222222222222",
   fix: "4f6c2a1e9b0d3c5a7e8f9a0b1c2d3e4f5a6b7c8d",
   fixRevised: "9d0e1f2a3b4c5d6e7f8091a2b3c4d5e6f7a8b9c0",
   revert: "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678",
@@ -256,13 +255,13 @@ export function fixtures(opened: number) {
     };
   }
 
-  return { stages, incident, closed, board, mergedFix };
+  return { stages, incident, closed, board };
 }
 
 export const OPENED = at(19, 14);
 export const NOW = at(19, 20);
 const atOpened = fixtures(OPENED);
-export const { stages, incident, closed, board, mergedFix } = atOpened;
+export const { stages, incident, closed, board } = atOpened;
 
 export const STANDBY = board([], {
   recent: [closed(stages.resolved, "INC-203")],

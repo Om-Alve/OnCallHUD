@@ -9,7 +9,6 @@
     "pack": "node --import ./sim/register.ts scripts/pack.ts",
     "typecheck": "tsc --noEmit -p . && tsc --noEmit -p sim && tsc --noEmit -p scripts",
     "sim:standby": "node --import ./sim/register.ts sim/standby.ts",
-    "sim:probe": "node --import ./sim/register.ts sim/probe.ts",
     "sim:screens": "node --import ./sim/register.ts sim/screens.ts",
     "sim:e2e": "node --import ./sim/register.ts sim/e2e.ts && node --import ./sim/register.ts sim/e2e-board.ts",
     "sim:restore": "node --import ./sim/register.ts sim/restore.ts",

@@ -8,12 +8,11 @@ const JITTER = 0.2;
 export class Backoff {
   private attempt = 0;
 
-  constructor(private readonly random: (() => number) | null = Math.random) {}
+  constructor(private readonly random: () => number = Math.random) {}
 
   next(): number {
     const base = Math.min(BACKOFF_CAP_MS, BACKOFF_BASE_MS * 2 ** this.attempt);
     this.attempt += 1;
-    if (this.random === null) return base;
     const spread = 1 + JITTER * (2 * this.random() - 1);
     return Math.min(BACKOFF_CAP_MS, Math.round(base * spread));
   }
@@ -85,7 +84,6 @@ export class HudSocket {
   }
 
   start(): void {
-    this.stopped = false;
     this.connect();
   }
 

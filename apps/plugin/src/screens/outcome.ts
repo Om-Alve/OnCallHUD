@@ -1,15 +1,15 @@
 import {
   acceptedProposal,
+  formatDuration,
   type IncidentIn,
   type ProposalKind,
-  type RecentIncident,
   UNDO_WINDOW_MS,
 } from "@oncall-hud/protocol";
-import { formatClock, formatDuration } from "../format";
+import { formatClock } from "../format";
 import type { Brightness, Page } from "../page";
 import { type AppState, serverNow } from "../state";
 import { glassText, wrapBalanced } from "../text";
-import type { ScreenId } from "../view";
+import type { ClosedRecent, ScreenId } from "../view";
 import {
   BODY_TOP,
   bar,
@@ -18,13 +18,15 @@ import {
   FULL_WIDTH,
   type Hint,
   LEFT,
+  LINE_PX,
   loudHint,
+  NOTHING,
   quietHint,
+  TEXT_PX,
   text,
 } from "./chrome";
-import { testsBadge } from "./cockpit";
+import { KIND_NAME, testsBadge } from "./cockpit";
 
-const TEXT_PX = FULL_WIDTH - 12;
 export const UNDO_CELLS = 26;
 
 interface Block {
@@ -57,7 +59,7 @@ function statusPage(
       id: 6,
       name: "detail",
       x: LEFT,
-      y: headlineY + 27 * 3 + 16,
+      y: headlineY + LINE_PX * 3 + 16,
       width: FULL_WIDTH,
       lines: 3,
       content: detail.lines.join("\n"),
@@ -67,7 +69,6 @@ function statusPage(
 }
 
 const BACK = quietHint("TAP back");
-const NOTHING = quietHint("Nothing to do · 2×TAP inbox");
 
 /** Whole seconds left in the undo window, as the countdown shows them. */
 export function undoSecondsLeft(deadline: number, now: number): number {
@@ -174,17 +175,7 @@ export function renderMerging(state: AppState, incident: IncidentIn<"merging">):
   );
 }
 
-type Closed<P extends RecentIncident["stage"]["phase"]> = RecentIncident & {
-  stage: Extract<RecentIncident["stage"], { phase: P }>;
-};
-
-const KIND_NAME: Record<ProposalKind, string> = {
-  fix: "Fix",
-  revert: "Revert",
-  rollback: "Rollback",
-};
-
-export function renderResolved(state: AppState, recent: Closed<"resolved">): Page {
+export function renderResolved(state: AppState, recent: ClosedRecent<"resolved">): Page {
   const { merged, resolvedAt } = recent.stage;
   return statusPage(
     "resolved",
@@ -206,7 +197,7 @@ export function renderResolved(state: AppState, recent: Closed<"resolved">): Pag
 }
 
 /** Rejected on the lens, or errors continued and the engineer kept the merge. */
-export function renderEscalated(state: AppState, recent: Closed<"escalated">): Page {
+export function renderEscalated(state: AppState, recent: ClosedRecent<"escalated">): Page {
   const { stage } = recent;
   const kept = stage.merged?.proposal.pullRequest.number;
   return statusPage(
@@ -233,7 +224,7 @@ export function renderEscalated(state: AppState, recent: Closed<"escalated">): P
   );
 }
 
-export function renderRolledBack(state: AppState, recent: Closed<"escalated">): Page {
+export function renderRolledBack(state: AppState, recent: ClosedRecent<"escalated">): Page {
   const { stage } = recent;
   const merged = stage.merged?.proposal.pullRequest.number;
   const rollback = stage.rollback;
@@ -263,7 +254,7 @@ export function renderRolledBack(state: AppState, recent: Closed<"escalated">): 
   );
 }
 
-export function renderFailed(state: AppState, recent: Closed<"failed">): Page {
+export function renderFailed(state: AppState, recent: ClosedRecent<"failed">): Page {
   return statusPage(
     "failed",
     state,

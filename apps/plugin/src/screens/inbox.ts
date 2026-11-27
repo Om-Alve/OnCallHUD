@@ -9,15 +9,22 @@ import type { Page } from "../page";
 import { type AppState, serverNow } from "../state";
 import { fitWidth, glassText, textWidth } from "../text";
 import { INBOX_ROWS } from "../view";
-import { BODY_TOP, chrome, FULL_WIDTH, LEFT, linesHeight, quietHint, spread, text } from "./chrome";
+import {
+  BODY_TOP,
+  CURSOR,
+  chrome,
+  FULL_WIDTH,
+  LEFT,
+  linesHeight,
+  NO_CURSOR,
+  quietHint,
+  spread,
+  TEXT_PX,
+  text,
+} from "./chrome";
 import { clockLeft, rateWithTrend } from "./cockpit";
 import { undoSecondsLeft } from "./outcome";
 
-/** The text budget of a row's line, as the title line has. */
-export const ROW_PX = FULL_WIDTH - 12;
-const CURSOR = "▶ ";
-// As wide as the cursor, so the severities line up.
-const NO_CURSOR = "     ";
 // The second line starts under the incident id.
 const INDENT = " ".repeat(11);
 /** The least room between a line's text and what it shows at the right end. */
@@ -88,7 +95,9 @@ export function fitErrorTitle(title: string, maxWidth: number): string {
  * that fits whole: "RangeError: Invalid array length · POST /inventory/reserve". The culprit is
  * dropped first; the title gives up its middle only when it alone is too long.
  */
-export function alertLine(issue: Incident["issues"][number], maxWidth: number): string {
+export function alertLine(incident: Incident, maxWidth: number): string {
+  // The protocol requires at least one issue.
+  const issue = incident.issues[0] as Incident["issues"][number];
   const title = fitErrorTitle(glassText(issue.title.trim()), maxWidth);
   const culprit = glassText(issue.culprit.trim());
   if (title === "") return fitWidth(culprit, maxWidth);
@@ -109,15 +118,14 @@ export function incidentWhat(incident: Incident, maxWidth: number): string {
     case "undo_window":
     case "merging": {
       const before = stage.accepted.before;
-      return before.phase === "ready"
-        ? fitWidth(glassText(before.rootCause), maxWidth)
-        : fitWidth(glassText(before.merged.proposal.summary), maxWidth);
+      const what = before.phase === "ready" ? before.rootCause : before.merged.proposal.summary;
+      return fitWidth(glassText(what), maxWidth);
     }
     case "watching":
     case "regressed":
       return fitWidth(glassText(stage.merged.proposal.summary), maxWidth);
     default:
-      return alertLine(incident.issues[0] as Incident["issues"][number], maxWidth);
+      return alertLine(incident, maxWidth);
   }
 }
 
@@ -131,11 +139,15 @@ export function inboxRow(incident: Incident, cursor: boolean, now: number): [str
   const status = inboxStatus(incident, now);
   const count = incident.issues.length > 1 ? ` ×${incident.issues.length}` : "";
   const head = `${cursor ? CURSOR : NO_CURSOR}${incident.severity}  ${incident.incidentId} · `;
-  const serviceRoom = ROW_PX - textWidth(head) - textWidth(count) - textWidth(status) - GAP_PX;
-  const first = spread(`${head}${fitWidth(incident.service, serviceRoom)}${count}`, status, ROW_PX);
+  const serviceRoom = TEXT_PX - textWidth(head) - textWidth(count) - textWidth(status) - GAP_PX;
+  const first = spread(
+    `${head}${fitWidth(incident.service, serviceRoom)}${count}`,
+    status,
+    TEXT_PX,
+  );
   const rate = rateWithTrend(incident.errorRateSeries);
-  const whatRoom = ROW_PX - textWidth(INDENT) - textWidth(rate) - GAP_PX;
-  const second = spread(`${INDENT}${incidentWhat(incident, whatRoom)}`, rate, ROW_PX);
+  const whatRoom = TEXT_PX - textWidth(INDENT) - textWidth(rate) - GAP_PX;
+  const second = spread(`${INDENT}${incidentWhat(incident, whatRoom)}`, rate, TEXT_PX);
   return [first, second];
 }
 

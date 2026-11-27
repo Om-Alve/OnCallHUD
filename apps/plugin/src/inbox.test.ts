@@ -2,7 +2,7 @@ import type { Incident } from "@oncall-hud/protocol";
 import { describe, expect, it } from "vitest";
 import type { TextContainer } from "./page";
 import { reduce, render } from "./reduce";
-import { ROW_PX } from "./screens/inbox";
+import { TEXT_PX } from "./screens/chrome";
 import type { AppState } from "./state";
 import { board, incident, issueOf, NOW, OTHERS, onCard, stages, stateWith } from "./test-fixtures";
 import { textWidth } from "./text";
@@ -128,7 +128,7 @@ describe("an inbox row", () => {
       inboxOf(OTHERS.cart),
     ]) {
       for (const line of linesOf(state).flatMap((row) => row.split("\n"))) {
-        expect(textWidth(line), line).toBeLessThanOrEqual(ROW_PX);
+        expect(textWidth(line), line).toBeLessThanOrEqual(TEXT_PX);
       }
     }
   });

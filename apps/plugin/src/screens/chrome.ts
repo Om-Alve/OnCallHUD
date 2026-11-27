@@ -28,6 +28,8 @@ export const restoredHint = (savedAt: number) =>
 export const LEFT = 16;
 export const RIGHT = 560;
 export const FULL_WIDTH = RIGHT - LEFT;
+/** The text budget of a full-width line, a margin under the container so the lens never wraps it. */
+export const TEXT_PX = FULL_WIDTH - 12;
 export const LINE_PX = 27;
 /** The top of the area between the title rule and the hint line. */
 export const BODY_TOP = 50;
@@ -73,6 +75,11 @@ export interface Hint {
 
 export const quietHint = (value: string): Hint => ({ text: value, brightness: 1 });
 export const loudHint = (value: string): Hint => ({ text: value, brightness: 4 });
+export const NOTHING = quietHint("Nothing to do · 2×TAP inbox");
+
+export const CURSOR = "▶ ";
+// Five spaces are as wide as "▶ " (about 26 px), so text does not shift when the cursor moves.
+export const NO_CURSOR = "     ";
 
 /** `left`, then spaces, then `right` ending near `width` px; at least two spaces between them. */
 export function spread(left: string, right: string, width: number): string {
@@ -99,10 +106,9 @@ function badgeText(title: string, badge: OthersBadge, width: number): string {
  * title is cut only when even the bare count does not fit beside it.
  */
 export function titleLine(title: string, badge: OthersBadge | string | null): string {
-  const width = FULL_WIDTH - 12;
-  if (badge === null) return fitWidth(title, width);
-  const right = typeof badge === "string" ? badge : badgeText(title, badge, width);
-  return spread(fitWidth(title, width - textWidth(right) - 20), right, width);
+  if (badge === null) return fitWidth(title, TEXT_PX);
+  const right = typeof badge === "string" ? badge : badgeText(title, badge, TEXT_PX);
+  return spread(fitWidth(title, TEXT_PX - textWidth(right) - 20), right, TEXT_PX);
 }
 
 /** The hint text on the left of the bottom line and the clock with the connection mark on the right. */
@@ -113,15 +119,72 @@ export function hintLine(hint: string, now: number, connection: ConnectionStatus
 }
 
 /**
- * Every screen shares the title line at the top (on a card, with the other open incidents' count at
- * its right end), a rule under it, and one line at the bottom with
- * the hint on the left and the clock and connection mark on the right. A server ERROR replaces the
- * hint until the next board or input, and a restored board replaces it until the server answers.
- * A screen that is not a card may put its own `badge` at the title's right end.
+ * The title line, the input container and the rule under the title, which every page starts with.
  *
  * Input goes to a container of its own that holds one space, in the right margin. The simulator
  * shifts the text of the capturing container by a few pixels on some scrolls, so that container
  * must show nothing; and a container with no text at all receives no scrolls.
+ */
+export function header(title: string): Container[] {
+  return [
+    text({
+      id: 1,
+      name: "title",
+      x: LEFT,
+      y: 4,
+      width: FULL_WIDTH,
+      lines: 1,
+      content: title,
+      brightness: 4,
+    }),
+    {
+      kind: "text",
+      id: 2,
+      name: "input",
+      x: INPUT_X,
+      y: 0,
+      width: GLASS_WIDTH - INPUT_X,
+      height: GLASS_HEIGHT,
+      captures: true,
+      content: " ",
+      brightness: 0,
+    },
+    {
+      kind: "text",
+      id: 3,
+      name: "rule",
+      x: LEFT,
+      y: 42,
+      width: FULL_WIDTH,
+      height: 1,
+      captures: false,
+      content: "",
+      brightness: 4,
+      frame: { borderWidth: 1, borderColor: 8, borderRadius: 0, padding: 0 },
+    },
+  ];
+}
+
+/** The hint line every page ends with. */
+export function footer(content: string, brightness: Brightness): TextContainer {
+  return text({
+    id: 4,
+    name: "hint",
+    x: LEFT,
+    y: HINT_Y,
+    width: FULL_WIDTH,
+    lines: 1,
+    content,
+    brightness,
+  });
+}
+
+/**
+ * Every screen shares the title line at the top (on a card, with the other open incidents' count at
+ * its right end), a rule under it, and one line at the bottom with the hint on the left and the
+ * clock and connection mark on the right. A server ERROR replaces the hint until the next board or
+ * input, and a restored board replaces it until the server answers. A screen that is not a card may
+ * put its own `badge` at the title's right end.
  */
 export function chrome(
   screen: ScreenId,
@@ -141,52 +204,12 @@ export function chrome(
   return {
     screen,
     containers: [
-      text({
-        id: 1,
-        name: "title",
-        x: LEFT,
-        y: 4,
-        width: FULL_WIDTH,
-        lines: 1,
-        content: titleLine(title, badge ?? othersBadge(state.lens, state.board)),
-        brightness: 4,
-      }),
-      {
-        kind: "text",
-        id: 2,
-        name: "input",
-        x: INPUT_X,
-        y: 0,
-        width: GLASS_WIDTH - INPUT_X,
-        height: GLASS_HEIGHT,
-        captures: true,
-        content: " ",
-        brightness: 0,
-      },
-      {
-        kind: "text",
-        id: 3,
-        name: "rule",
-        x: LEFT,
-        y: 42,
-        width: FULL_WIDTH,
-        height: 1,
-        captures: false,
-        content: "",
-        brightness: 4,
-        frame: { borderWidth: 1, borderColor: 8, borderRadius: 0, padding: 0 },
-      },
+      ...header(titleLine(title, badge ?? othersBadge(state.lens, state.board))),
       ...body,
-      text({
-        id: 4,
-        name: "hint",
-        x: LEFT,
-        y: HINT_Y,
-        width: FULL_WIDTH,
-        lines: 1,
-        content: hintLine(shownHint.text, state.now, state.connection),
-        brightness: offline ? 4 : shownHint.brightness,
-      }),
+      footer(
+        hintLine(shownHint.text, state.now, state.connection),
+        offline ? 4 : shownHint.brightness,
+      ),
     ],
   };
 }

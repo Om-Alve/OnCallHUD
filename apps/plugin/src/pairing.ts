@@ -60,12 +60,6 @@ export class Pairing {
     if (this.view.kind === "expired" || this.view.kind === "unreachable") void this.ask();
   }
 
-  stop(): void {
-    this.generation += 1;
-    this.done = null;
-    this.clearTimer();
-  }
-
   private set(view: PairView): void {
     this.view = view;
     this.options.show(view);

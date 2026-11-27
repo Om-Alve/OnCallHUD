@@ -4,8 +4,6 @@ import {
   ImageContainerProperty,
   ImageRawDataUpdate,
   ImageRawDataUpdateResult,
-  ListContainerProperty,
-  ListItemContainerProperty,
   RebuildPageContainer,
   StartUpPageCreateResult,
   TextContainerProperty,
@@ -41,7 +39,6 @@ function frameFields(frame: Frame | undefined) {
 
 function toContainers(page: Page) {
   const textObject: TextContainerProperty[] = [];
-  const listObject: ListContainerProperty[] = [];
   const imageObject: ImageContainerProperty[] = [];
   for (const c of page.containers) {
     const base = {
@@ -65,20 +62,6 @@ function toContainers(page: Page) {
           }),
         );
         break;
-      case "list":
-        listObject.push(
-          new ListContainerProperty({
-            ...base,
-            ...frameFields(c.frame),
-            isEventCapture: capture,
-            itemContainer: new ListItemContainerProperty({
-              itemCount: c.items.length,
-              itemName: c.items,
-              isItemSelectBorderEn: 1,
-            }),
-          }),
-        );
-        break;
       case "image":
         imageObject.push(new ImageContainerProperty(base));
         break;
@@ -87,7 +70,6 @@ function toContainers(page: Page) {
   return {
     containerTotalNum: page.containers.length,
     ...(textObject.length > 0 ? { textObject } : {}),
-    ...(listObject.length > 0 ? { listObject } : {}),
     ...(imageObject.length > 0 ? { imageObject } : {}),
   };
 }
@@ -99,11 +81,8 @@ function layoutKey(page: Page): string {
         const { content: _content, brightness: _brightness, ...layout } = c;
         return layout;
       }
-      if (c.kind === "image") {
-        const { pixels: _pixels, ...layout } = c;
-        return layout;
-      }
-      return c;
+      const { pixels: _pixels, ...layout } = c;
+      return layout;
     }),
   );
 }

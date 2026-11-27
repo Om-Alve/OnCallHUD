@@ -4,7 +4,18 @@ import type { Page } from "../page";
 import type { AppState } from "../state";
 import { fitWidth, glassText } from "../text";
 import type { ScreenId } from "../view";
-import { BODY_TOP, chrome, type Hint, LEFT, quietHint, RIGHT, text } from "./chrome";
+import {
+  BODY_TOP,
+  chrome,
+  FULL_WIDTH,
+  type Hint,
+  LEFT,
+  NOTHING,
+  quietHint,
+  RIGHT,
+  TEXT_PX,
+  text,
+} from "./chrome";
 import { peakRate } from "./cockpit";
 import { alertLine } from "./inbox";
 
@@ -58,9 +69,9 @@ function agentPage(
       name: "alert",
       x: LEFT,
       y: 170,
-      width: RIGHT - LEFT,
+      width: FULL_WIDTH,
       lines: 1,
-      content: alertLine(incident.issues[0] as Incident["issues"][number], RIGHT - LEFT - 12),
+      content: alertLine(incident, TEXT_PX),
       brightness: 3,
     }),
     text({
@@ -68,7 +79,7 @@ function agentPage(
       name: "meta",
       x: LEFT,
       y: 205,
-      width: RIGHT - LEFT,
+      width: FULL_WIDTH,
       lines: 1,
       content: [incident.incidentId, `opened ${formatClock(incident.openedAt)}`, rate]
         .filter((part) => part !== null)
@@ -119,7 +130,7 @@ export function renderQueued(
     "queued",
     state,
     incident,
-    quietHint("Nothing to do · 2×TAP inbox"),
+    NOTHING,
     ["○"],
     [
       "Waiting for a free agent",

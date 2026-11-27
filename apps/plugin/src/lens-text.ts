@@ -4,7 +4,7 @@ import {
   type Incident,
   type MergedChange,
   type Proposal,
-  type ServerMessage,
+  type Slot,
   type Stage,
   toLensCode,
   toLensGlyphs,
@@ -40,19 +40,13 @@ function proposalForLens(proposal: Proposal): Proposal {
 }
 
 /** Maps the proposal and the free text of a slot, whatever its status. */
-function slotForLens<S extends { status: string }>(slot: S): S {
+function slotForLens<S extends Slot>(slot: S): S {
   const out: Record<string, unknown> = { ...slot };
-  if ("proposal" in slot && slot.proposal !== undefined) {
-    out.proposal = proposalForLens(slot.proposal as Proposal);
-  }
-  if ("reason" in slot && typeof slot.reason === "string") out.reason = g(slot.reason);
-  if ("instruction" in slot && typeof slot.instruction === "string") {
-    out.instruction = g(slot.instruction);
-  }
-  if ("commit" in slot && typeof slot.commit === "object" && slot.commit !== null) {
-    const commit = slot.commit as { sha: string; subject: string };
-    out.commit = { ...commit, subject: g(commit.subject) };
-  }
+  if ("proposal" in slot && slot.proposal !== undefined)
+    out.proposal = proposalForLens(slot.proposal);
+  if ("reason" in slot) out.reason = g(slot.reason);
+  if ("instruction" in slot) out.instruction = g(slot.instruction);
+  if ("commit" in slot) out.commit = { ...slot.commit, subject: g(slot.commit.subject) };
   return out as S;
 }
 
@@ -115,6 +109,7 @@ function incidentForLens(incident: Incident): Incident {
   };
 }
 
+/** Every string in a board, in glyphs the lens draws. Applied once, where boards enter the state. */
 export function boardForLens(board: BoardMessage): BoardMessage {
   return {
     ...board,
@@ -126,14 +121,4 @@ export function boardForLens(board: BoardMessage): BoardMessage {
       stage: stageForLens<ClosedStage>(r.stage),
     })),
   };
-}
-
-/** Every string the server sends, in glyphs the lens draws. Applied once, where messages enter the state. */
-export function messageForLens(message: ServerMessage): ServerMessage {
-  switch (message.type) {
-    case "ERROR":
-      return { ...message, message: g(message.message) };
-    case "BOARD":
-      return boardForLens(message);
-  }
 }

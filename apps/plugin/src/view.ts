@@ -3,15 +3,14 @@ import {
   type BoardMessage,
   type Incident,
   type IncidentIn,
+  type MatchedRunbook,
   type OpenPhase,
   type Phase,
   type Proposal,
   type ProposalKind,
+  type PullRequestDetail,
   type RecentIncident,
 } from "@oncall-hud/protocol";
-
-export type PullRequestDetail = NonNullable<Proposal["pullRequest"]["detail"]>;
-export type MatchedRunbook = NonNullable<Incident["runbook"]>;
 
 export function inPhase<P extends Phase>(incident: Incident, phase: P): incident is IncidentIn<P> {
   return incident.stage.phase === phase;
@@ -328,7 +327,7 @@ export function othersBadge(lens: Lens, board: BoardMessage | null): OthersBadge
   return { count: `+${others.length} NEW`, newest: newest.service };
 }
 
-type ClosedRecent<P extends RecentIncident["stage"]["phase"]> = RecentIncident & {
+export type ClosedRecent<P extends RecentIncident["stage"]["phase"]> = RecentIncident & {
   stage: Extract<RecentIncident["stage"], { phase: P }>;
 };
 
@@ -361,15 +360,8 @@ export type Screen =
     }
   | { id: "reject_confirm"; incident: IncidentIn<"ready">; sent: boolean }
   | { id: "keep_confirm"; incident: IncidentIn<"regressed">; sent: boolean }
-  | { id: "runbook"; incident: DecisionIncident; runbook: MatchedRunbook; step: number }
-  | {
-      id: "pr_detail";
-      incident: DecisionIncident;
-      kind: ProposalKind;
-      proposal: Proposal;
-      detail: PullRequestDetail;
-      line: number;
-    }
+  | { id: "runbook"; runbook: MatchedRunbook; step: number }
+  | { id: "pr_detail"; proposal: Proposal; detail: PullRequestDetail; line: number }
   | { id: "undo"; incident: IncidentIn<"undo_window">; undoSent: boolean }
   | { id: "merging"; incident: IncidentIn<"merging"> }
   | { id: "watching"; incident: IncidentIn<"watching"> }
@@ -403,7 +395,7 @@ function cardScreen(incident: DecisionIncident, nav: CardNav): Screen {
       const { proposal } = verdict;
       const detail = proposal.pullRequest.detail;
       if (nav.open === "pr" && detail !== undefined) {
-        return { id: "pr_detail", incident, kind: nav.proposal, proposal, detail, line: nav.line };
+        return { id: "pr_detail", proposal, detail, line: nav.line };
       }
       const hold = nav.open === "accept" ? nav.hold : { kind: "idle" as const };
       return { id: "accept_confirm", incident, kind: nav.proposal, proposal, hold };
@@ -415,7 +407,7 @@ function cardScreen(incident: DecisionIncident, nav: CardNav): Screen {
     case "runbook": {
       const runbook = incident.runbook;
       if (runbook === undefined) return topScreen(incident, nav.cursor);
-      return { id: "runbook", incident, runbook, step: nav.step };
+      return { id: "runbook", runbook, step: nav.step };
     }
   }
 }

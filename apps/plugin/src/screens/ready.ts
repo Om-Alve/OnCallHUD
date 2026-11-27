@@ -2,21 +2,15 @@ import {
   fitToBytes,
   HOLD_TO_ACCEPT_MS,
   type IncidentIn,
+  type MatchedRunbook,
   type Proposal,
   type ProposalKind,
+  type PullRequestDetail,
 } from "@oncall-hud/protocol";
 import type { Brightness, Page } from "../page";
 import type { AppState } from "../state";
 import { fitWidth, glassText, textWidth, wrapBalanced } from "../text";
-import {
-  type DecisionIncident,
-  type Hold,
-  type MatchedRunbook,
-  PR_LINES,
-  type PullRequestDetail,
-  prLineCount,
-  slotProposal,
-} from "../view";
+import { type DecisionIncident, type Hold, PR_LINES, prLineCount, slotProposal } from "../view";
 import {
   BODY_TOP,
   bar,
@@ -28,6 +22,7 @@ import {
   loudHint,
   quietHint,
   RIGHT,
+  TEXT_PX,
   text,
 } from "./chrome";
 import { testResult } from "./cockpit";
@@ -35,14 +30,8 @@ import { testResult } from "./cockpit";
 const HOLD_CELLS = 20;
 const ACTION_KEY_WIDTH = 96;
 /** The room for an action's text, right of its key. */
-export const ACTION_PX = RIGHT - LEFT - ACTION_KEY_WIDTH - 12;
-
-function actions(rows: [string, string][]): { keys: string; values: string } {
-  return {
-    keys: rows.map(([key]) => key).join("\n"),
-    values: rows.map(([, value]) => fitWidth(value, ACTION_PX)).join("\n"),
-  };
-}
+export const ACTION_PX = TEXT_PX - ACTION_KEY_WIDTH;
+const IDLE_CAPTION = "Hold 2 s to merge · 3 s to undo";
 
 function holdState(
   hold: Hold,
@@ -54,7 +43,7 @@ function holdState(
   );
   switch (hold.kind) {
     case "idle":
-      return { filled: 0, caption: "Hold 2 s to merge · 3 s to undo", hint };
+      return { filled: 0, caption: IDLE_CAPTION, hint };
     case "holding": {
       const held = Math.min(HOLD_TO_ACCEPT_MS, Math.max(0, now - hold.since));
       return {
@@ -66,7 +55,7 @@ function holdState(
     case "released_early":
       return {
         filled: 0,
-        caption: "Hold 2 s to merge · 3 s to undo",
+        caption: IDLE_CAPTION,
         hint: loudHint("Released early · nothing sent · hold the full 2 s"),
       };
     case "sent":
@@ -96,7 +85,6 @@ export function mergeRow(kind: ProposalKind, proposal: Proposal): string {
 
 /** The rows of key and action for a confirm screen: two columns of three lines. */
 function actionColumns(rows: [string, string][]) {
-  const { keys, values } = actions(rows);
   return [
     text({
       id: 5,
@@ -105,7 +93,7 @@ function actionColumns(rows: [string, string][]) {
       y: BODY_TOP + 4,
       width: ACTION_KEY_WIDTH,
       lines: 3,
-      content: keys,
+      content: rows.map(([key]) => key).join("\n"),
       brightness: 2,
     }),
     text({
@@ -115,7 +103,7 @@ function actionColumns(rows: [string, string][]) {
       y: BODY_TOP + 4,
       width: FULL_WIDTH - ACTION_KEY_WIDTH,
       lines: 3,
-      content: values,
+      content: rows.map(([, value]) => fitWidth(value, ACTION_PX)).join("\n"),
       brightness: 4,
     }),
   ];
@@ -203,9 +191,7 @@ export function renderRejectConfirm(
     lone
       ? `REJECT FIX · PR #${prs[0]} · ${incident.service}`
       : `REJECT ALL · ${incident.incidentId} · ${incident.service}`,
-    sent
-      ? quietHint("Rejected · waiting for the server…")
-      : quietHint("TAP reject and page · SCROLL back"),
+    quietHint(sent ? "Rejected · waiting for the server…" : "TAP reject and page · SCROLL back"),
     [
       ...actionColumns([
         ["GitHub", close],
@@ -219,7 +205,7 @@ export function renderRejectConfirm(
         y: 152,
         width: FULL_WIDTH,
         lines: 1,
-        content: fitWidth(summary, FULL_WIDTH - 12),
+        content: fitWidth(summary, TEXT_PX),
         brightness: 2,
       }),
     ],
@@ -242,9 +228,7 @@ export function renderKeepConfirm(
     "keep_confirm",
     state,
     `KEEP MERGE · PR #${merged} · ${incident.service}`,
-    sent
-      ? quietHint("Kept · waiting for the server…")
-      : quietHint("TAP keep and page · SCROLL back"),
+    quietHint(sent ? "Kept · waiting for the server…" : "TAP keep and page · SCROLL back"),
     actionColumns([
       ["GitHub", github],
       ["Page", "The backup on-call, for manual triage"],
@@ -288,7 +272,7 @@ export function renderRunbook(state: AppState, runbook: MatchedRunbook, step: nu
     });
   }
   const count = ` · ${runbook.checkedSteps.length}/${runbook.steps.length} done`;
-  const titleBudget = FULL_WIDTH - 12 - textWidth(`RUNBOOK · ${count}`);
+  const titleBudget = TEXT_PX - textWidth(`RUNBOOK · ${count}`);
   return chrome(
     "runbook",
     state,
@@ -391,7 +375,7 @@ export function renderPrDetail(
   const head = `PR #${pr.number} · `;
   // Sized for the widest position, so the title does not change length as the wearer scrolls.
   const widest = total === 0 ? position : ` · ${total}–${total}/${total}`;
-  const titleBudget = FULL_WIDTH - 12 - textWidth(`${head}${widest}`);
+  const titleBudget = TEXT_PX - textWidth(`${head}${widest}`);
   const column = (pick: (row: PrRow) => string) => shown.map(pick).join("\n");
   return chrome(
     "pr_detail",

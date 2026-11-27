@@ -20,7 +20,7 @@ function harness(onClose?: (code: number | undefined, client: HudSocket) => void
     protocols: ["oncall-hud", "oncall-hud-token.0123456789abcdef0123456789abcdef"],
     onEvent: (e) => events.push(e),
     onWarning: (w) => warnings.push(w),
-    backoff: new Backoff(null),
+    backoff: new Backoff(() => 0.5),
     createSocket: (url, handlers, protocols) => {
       const socket = { url, protocols, handlers, sent: [] as string[], open: false };
       sockets.push(socket);

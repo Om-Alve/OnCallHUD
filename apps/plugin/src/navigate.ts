@@ -65,12 +65,12 @@ function holdOnCockpit(card: DecisionCard, now: number): DecisionCard {
   return withNav(card, { open: "cockpit", cursor: card.nav.cursor, hint: `× ${reason}` });
 }
 
-type Step = { card: Card | null; effects: Effect[] };
-const stay = (card: Card | null): Step => ({ card, effects: [] });
+type CardStep = { card: Card | null; effects: Effect[] };
+const stay = (card: Card | null): CardStep => ({ card, effects: [] });
 /** Leaving a card for the inbox discards its sub-screen state. */
-const INBOX: Step = { card: null, effects: [] };
+const INBOX: CardStep = { card: null, effects: [] };
 
-function cockpitInput(shown: DecisionCard, event: InputEvent, now: number): Step {
+function cockpitInput(shown: DecisionCard, event: InputEvent, now: number): CardStep {
   // The release of a hold that ended elsewhere (a slip, a dropped socket) is not new input.
   if (event.type === "hold_end") return stay(shown);
   // Any other input answers the hint the last attempt left on the cockpit.
@@ -112,7 +112,7 @@ function acceptInput(
   nav: Extract<CardNav, { open: "accept" }>,
   event: InputEvent,
   now: number,
-): Step {
+): CardStep {
   const back = withNav(card, { open: "cockpit", cursor: nav.cursor });
   switch (event.type) {
     case "hold_start":
@@ -133,7 +133,7 @@ function acceptInput(
   }
 }
 
-function cardInput(card: DecisionCard, event: InputEvent, now: number): Step {
+function cardInput(card: DecisionCard, event: InputEvent, now: number): CardStep {
   const nav = card.nav;
   const back = withNav(card, { open: "cockpit", cursor: nav.cursor });
   const id = card.incident.incidentId;
@@ -142,8 +142,7 @@ function cardInput(card: DecisionCard, event: InputEvent, now: number): Step {
       return cockpitInput(card, event, now);
     case "voice": {
       if (card.phase !== "ready") return stay(back);
-      const voiced = voiceInput(card, nav.voice, event, now);
-      return { card: voiced.card, effects: voiced.effects };
+      return voiceInput(card, nav.voice, event, now);
     }
     case "accept":
       return acceptInput(card, nav, event, now);
@@ -213,7 +212,7 @@ function cardInput(card: DecisionCard, event: InputEvent, now: number): Step {
   }
 }
 
-function undoInput(card: CardOf<"undo_window">, event: InputEvent): Step {
+function undoInput(card: CardOf<"undo_window">, event: InputEvent): CardStep {
   if (event.type === "hold_start" || event.type === "hold_end") return stay(card);
   if (card.nav.undoSent) return stay(card);
   return {
@@ -223,11 +222,11 @@ function undoInput(card: CardOf<"undo_window">, event: InputEvent): Step {
 }
 
 /** Cards with nothing to decide: a tap or double tap goes to the inbox, the rest does nothing. */
-function passiveInput(card: Card, event: InputEvent): Step {
+function passiveInput(card: Card, event: InputEvent): CardStep {
   return event.type === "tap" || event.type === "double_tap" ? INBOX : stay(card);
 }
 
-function focusInput(card: Card, event: InputEvent, now: number): Step {
+function focusInput(card: Card, event: InputEvent, now: number): CardStep {
   switch (card.phase) {
     case "ready":
     case "regressed":
@@ -347,4 +346,13 @@ export function afterServerError(lens: Lens): Lens {
     default:
       return lens;
   }
+}
+
+/** A hold in progress when the socket drops is cancelled: its ACCEPT could not go out. */
+export function holdAfterSocketLoss(lens: Lens): Lens {
+  const card = lens.focus;
+  if (card === null || (card.phase !== "ready" && card.phase !== "regressed")) return lens;
+  const nav = card.nav;
+  if (nav.open !== "accept" || nav.hold.kind !== "holding") return lens;
+  return { ...lens, focus: withNav(card, { ...nav, hold: { kind: "idle" } }) };
 }

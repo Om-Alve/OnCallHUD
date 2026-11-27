@@ -1,15 +1,15 @@
 import {
   type AuthRefusal,
+  formatDuration,
   formatPairingCode,
-  GLASS_HEIGHT,
   GLASS_WIDTH,
   toLensGlyphs,
 } from "@oncall-hud/protocol";
-import { formatClock, formatDuration } from "../format";
+import { formatClock } from "../format";
 import type { Page } from "../page";
 import { type PairView, refusalLine } from "../pairing";
 import { fitWidth, textWidth } from "../text";
-import { BODY_TOP, FULL_WIDTH, HINT_Y, LEFT, linesHeight, RIGHT, text } from "./chrome";
+import { BODY_TOP, FULL_WIDTH, footer, header, LEFT, linesHeight, text } from "./chrome";
 
 const CODE_BOX = { width: 300, y: BODY_TOP + 38 };
 const CODE_X = Math.round((GLASS_WIDTH - CODE_BOX.width) / 2);
@@ -98,41 +98,7 @@ export function renderPair(
   return {
     screen: "pair",
     containers: [
-      text({
-        id: 1,
-        name: "title",
-        x: LEFT,
-        y: 4,
-        width: FULL_WIDTH,
-        lines: 1,
-        content: "ONCALL HUD · PAIR THESE GLASSES",
-        brightness: 4,
-      }),
-      {
-        kind: "text",
-        id: 2,
-        name: "input",
-        x: RIGHT + 2,
-        y: 0,
-        width: GLASS_WIDTH - RIGHT - 2,
-        height: GLASS_HEIGHT,
-        captures: true,
-        content: " ",
-        brightness: 0,
-      },
-      {
-        kind: "text",
-        id: 3,
-        name: "rule",
-        x: LEFT,
-        y: 42,
-        width: FULL_WIDTH,
-        height: 1,
-        captures: false,
-        content: "",
-        brightness: 4,
-        frame: { borderWidth: 1, borderColor: 8, borderRadius: 0, padding: 0 },
-      },
+      ...header("ONCALL HUD · PAIR THESE GLASSES"),
       text({
         id: 5,
         name: "reason",
@@ -166,16 +132,7 @@ export function renderPair(
         content: lines.join("\n"),
         brightness: 2,
       }),
-      text({
-        id: 4,
-        name: "hint",
-        x: LEFT,
-        y: HINT_Y,
-        width: FULL_WIDTH,
-        lines: 1,
-        content: hint(view),
-        brightness: 1,
-      }),
+      footer(hint(view), 1),
     ],
   };
 }

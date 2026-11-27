@@ -1,6 +1,6 @@
 # Even Hub notes (simulator 0.9.5, SDK 0.0.16)
 
-Findings from `pnpm --filter @oncall-hud/plugin sim:probe` and `sim:standby` on macOS arm64, 2026-11-25. Timings are the range over two probe runs. Screenshots and raw results are in `artifacts/sim/` (git-ignored; rerun the scripts to regenerate them). `probe-results.json` holds every timing and event payload quoted below. The probe page is `apps/plugin/probe.html` with `src/probe/main.ts`, and it is not part of the app.
+Findings from `pnpm --filter @oncall-hud/plugin sim:probe` and `sim:standby` on macOS arm64, 2026-11-25. Timings are the range over two probe runs. Screenshots and raw results were written to `artifacts/sim/` (git-ignored). `probe-results.json` held every timing and event payload quoted below. The probe was a throwaway page, `apps/plugin/probe.html` with `src/probe/main.ts`, driven by `sim/probe.ts`; it was never part of the app and has since been removed (find it at commit d621b4b).
 
 The simulator README warns that it "re-implements drawing logic", that list focus positioning "can vary", that image processing is faster and size limits are not enforced, and that status events are not emitted. Everything below is simulator behaviour. Recheck items marked ☆ on hardware.
 
@@ -69,7 +69,7 @@ Events seen for each input (`listEvents`, `textEvents` in `probe-results.json`):
 - **Render:** `·` `•` `●` `○` `√` `×` `▲` `▼` `▶` `↑` `→` `←` `»` `›` `…` `—` `–` `°` `±` `≥`, box drawing `─ │ ┌ ┐ └ ┘ ├ ┼ ━`, blocks `▁ ▄ █ ■ □ ◆`, and all ASCII.
 - **Blank (no glyph, a gap):** `✓` `✔` `✗` `►` `⟳` `↻` `▪` `❌` `🚨` `⚠` `⚡` `⏳`. `✅` renders as a placeholder box.
 - The backtick `` ` `` also draws as a gap, although it is ASCII: a template literal in the PR screen's diff showed `console.warn( firstItemPromotion: …` (`artifacts/sim/live-20261126-115220-4-pr-detail-scrolled.png`, 2026-11-26).
-- Box-drawing verticals render dimmer than text and do not join across lines (27 px pitch, shorter glyphs), so they cannot draw frames. For borders use container `borderWidth`/`borderRadius`. A text container 1 px high with `borderWidth: 1` makes a clean horizontal rule (`probe-frames.png`); the standby screen uses one.
+- Box-drawing verticals render dimmer than text and do not join across lines (27 px pitch, shorter glyphs), so they cannot draw frames. For borders use container `borderWidth`/`borderRadius`. A text container 1 px high with `borderWidth: 1` makes a clean horizontal rule (`probe-frames.png`); every screen draws one under its title.
 - **Safe set for the mockups:** `·` separators, `●`/`○` status lamps, `√` for test-pass ("Tests 18/18 √"), `×` for fail and reject, `▲` for rising error rate, `→` instead of `->`, `…` for truncation, `>` or `▶` for the cursor. Replace `✓` with `√` and `⟳` with `…` or `▶`.
 
 ## Font metrics (`probe-metrics.png`)

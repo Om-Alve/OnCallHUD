@@ -17,7 +17,20 @@ import {
   shownProposal,
   slotProposal,
 } from "../view";
-import { BODY_TOP, chrome, type Hint, LEFT, loudHint, quietHint, RIGHT, text } from "./chrome";
+import {
+  BODY_TOP,
+  CURSOR,
+  chrome,
+  FULL_WIDTH,
+  type Hint,
+  LEFT,
+  loudHint,
+  NO_CURSOR,
+  NOTHING,
+  quietHint,
+  RIGHT,
+  text,
+} from "./chrome";
 
 export const SPARK = { x: 8, y: BODY_TOP, width: 280, height: 128 };
 const PANEL_X = 300;
@@ -28,9 +41,6 @@ const PANEL_TEXT_PX = PANEL_WIDTH - 10;
 // the board the server last built.
 export const SERIES_STEP_MS = 60_000;
 
-const CURSOR = "▶ ";
-// Five spaces are as wide as "▶ " (about 26 px), so items do not shift when the cursor moves.
-const NO_CURSOR = "     ";
 const ITEM_GAP = "        ";
 // Five items fit the line only with a narrower gap.
 const TIGHT_GAP = "   ";
@@ -60,7 +70,7 @@ export function menuLine(menu: MenuItem[], cursor: MenuItem, incident: DecisionI
     .join(menu.length > 4 ? TIGHT_GAP : ITEM_GAP);
 }
 
-const KIND_NAME: Record<ProposalKind, string> = {
+export const KIND_NAME: Record<ProposalKind, string> = {
   fix: "Fix",
   revert: "Revert",
   rollback: "Rollback",
@@ -107,7 +117,7 @@ export function slotBadge(incident: DecisionIncident, kind: ProposalKind): strin
   }
   if (slot.status === "tested") {
     return lone
-      ? testsBadge(pr as number, proposal.tests)
+      ? testsBadge(proposal.pullRequest.number, proposal.tests)
       : `${head} · ${testResult(proposal.tests)}`;
   }
   return `${head} · ${STATUS_WORD[slot.status]}`;
@@ -134,8 +144,7 @@ function perMinute(value: number): string {
  * before; null before data arrives. The peak, not the latest minute, leads: a minute after a burst
  * the latest value is 0 while the incident is still open. */
 export function peakRate(series: number[]): string | null {
-  const last = series.at(-1);
-  if (last === undefined) return null;
+  if (series.length === 0) return null;
   return `peak ${rateWithTrend(series)}`;
 }
 
@@ -234,7 +243,7 @@ function sparkPage(
         name: "menu",
         x: LEFT,
         y: 216,
-        width: RIGHT - LEFT,
+        width: FULL_WIDTH,
         lines: 1,
         content: menu,
         brightness: 4,
@@ -329,7 +338,7 @@ export function renderWatching(state: AppState, incident: IncidentIn<"watching">
     state,
     incident,
     `WATCHING · ${incident.incidentId} · ${incident.service}`,
-    quietHint("Nothing to do · 2×TAP inbox"),
+    NOTHING,
     [
       `Merged ${merged.kind} PR #${merged.proposal.pullRequest.number}`,
       `at ${formatClock(merged.mergedAt)}`,

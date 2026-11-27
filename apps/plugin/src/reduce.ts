@@ -1,6 +1,6 @@
-import { HOLD_TO_ACCEPT_MS, type ServerMessage } from "@oncall-hud/protocol";
-import { boardForLens, messageForLens } from "./lens-text";
-import { advanceHold, afterServerError, type Nav, navigate } from "./navigate";
+import { HOLD_TO_ACCEPT_MS, type ServerMessage, toLensGlyphs } from "@oncall-hud/protocol";
+import { boardForLens } from "./lens-text";
+import { advanceHold, afterServerError, holdAfterSocketLoss, type Nav, navigate } from "./navigate";
 import type { Page } from "./page";
 import { renderScreen } from "./screens";
 import {
@@ -29,33 +29,34 @@ import { advanceVoice, leaveVoice, voiceAfterSocketLoss, voiceTickIn, withLevel 
 export const ANIMATION_FRAME_MS = 100;
 const SECOND_MS = 1000;
 const MINUTE_MS = 60_000;
+const HYDRATE: Effect = { type: "hydrate" };
 
 function receive(state: AppState, raw: ServerMessage): Step {
-  const message = messageForLens(raw);
-  if (message.type === "ERROR") {
+  if (raw.type === "ERROR") {
     const focused = state.lens.focus === null ? null : cardId(state.lens.focus);
     // A refusal belongs to the card of the incident it names, and means nothing elsewhere.
-    if (message.incidentId !== undefined && message.incidentId !== focused) {
+    if (raw.incidentId !== undefined && raw.incidentId !== focused) {
       return { state, effects: [] };
     }
     return {
-      state: { ...state, error: message.message, lens: afterServerError(state.lens) },
+      state: { ...state, error: toLensGlyphs(raw.message), lens: afterServerError(state.lens) },
       effects: [],
     };
   }
-  const lens = lensAfterBoard(state.lens, state.board, message);
+  const board = boardForLens(raw);
+  const lens = lensAfterBoard(state.lens, state.board, board);
   return {
     state: {
       ...state,
       error: errorAfterBoard(state, lens),
-      board: message,
+      board,
       lens,
-      clockOffset: message.serverTime - state.now,
+      clockOffset: board.serverTime - state.now,
       restored: null,
       openedWithoutSnapshot: null,
     },
     // The raw board, so a restart restores exactly what the server sent.
-    effects: raw.type === "BOARD" ? [{ type: "persist", message: raw }] : [],
+    effects: [{ type: "persist", message: raw }],
   };
 }
 
@@ -96,16 +97,6 @@ function startsCommand(before: Lens, nav: Nav): boolean {
   );
   const holdStarts = holding(nav.lens) && !holding(before);
   return sends || holdStarts || (micOpen(nav.lens) && !micOpen(before));
-}
-
-/** A hold in progress when the socket drops is cancelled: its ACCEPT could not go out. */
-function holdAfterSocketLoss(lens: Lens): Lens {
-  const nav = acceptNav(lens);
-  const card = lens.focus;
-  if (nav === null || nav.hold.kind !== "holding" || card === null || card.phase === "closed") {
-    return lens;
-  }
-  return { ...lens, focus: { ...card, nav: { ...nav, hold: { kind: "idle" } } } as typeof card };
 }
 
 /** Applies one event that happened at `now`. Pure: time comes in as an argument. The microphone
@@ -178,7 +169,7 @@ function apply(previous: AppState, event: AppEvent, now: number): Step {
     // closes the socket.
     case "foreground_enter":
     case "foreground_exit":
-      return { state, effects: [{ type: "hydrate" }] };
+      return { state, effects: [HYDRATE] };
     case "exit":
       return {
         state: { ...state, lens: leaveVoice(state.lens) },
@@ -198,8 +189,6 @@ function apply(previous: AppState, event: AppEvent, now: number): Step {
     }
   }
 }
-
-const HYDRATE: Effect = { type: "hydrate" };
 
 /** How long the shell may wait before the next tick: exactly to the hold threshold, a frame while
  * a bar moves, to the HTTP fallback after a silent socket open, to the next second while a

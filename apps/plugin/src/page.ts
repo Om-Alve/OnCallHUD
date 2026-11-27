@@ -25,18 +25,12 @@ export interface TextContainer extends Box {
   frame?: Frame;
 }
 
-export interface ListContainer extends Box {
-  kind: "list";
-  items: string[];
-  frame?: Frame;
-}
-
 export interface ImageContainer extends Box {
   kind: "image";
   pixels: Uint8Array;
 }
 
-export type Container = TextContainer | ListContainer | ImageContainer;
+export type Container = TextContainer | ImageContainer;
 
 export interface Page {
   screen: string;

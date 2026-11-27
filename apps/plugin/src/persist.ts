@@ -10,6 +10,18 @@ export const SNAPSHOT_KEY = "oncall-hud.snapshot";
 // Version 1 held a single-incident snapshot; it is not read back.
 const VERSION = 2;
 
+/** A stored value as a JSON object, or null when it is empty or anything else. */
+function parseObject(raw: string | null | undefined): Record<string, unknown> | null {
+  if (raw === null || raw === undefined || raw === "") return null;
+  let json: unknown;
+  try {
+    json = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  return typeof json === "object" && json !== null ? (json as Record<string, unknown>) : null;
+}
+
 export interface Saved {
   message: BoardMessage;
   savedAt: number;
@@ -22,15 +34,9 @@ export function encodeSaved(message: BoardMessage, savedAt: number): string {
 /** The saved board, or null for an empty key, another version or anything that does not parse
  * as a BOARD: a bad value must never stop the plugin from starting. */
 export function decodeSaved(raw: string | null | undefined): Saved | null {
-  if (raw === null || raw === undefined || raw === "") return null;
-  let json: unknown;
-  try {
-    json = JSON.parse(raw);
-  } catch {
-    return null;
-  }
-  if (typeof json !== "object" || json === null) return null;
-  const { v, savedAt, message } = json as { v?: unknown; savedAt?: unknown; message?: unknown };
+  const json = parseObject(raw);
+  if (json === null) return null;
+  const { v, savedAt, message } = json;
   if (v !== VERSION || typeof savedAt !== "number" || !Number.isFinite(savedAt)) return null;
   const parsed = parseServerMessage(message);
   if (!parsed.ok || parsed.message.type !== "BOARD") return null;
@@ -151,16 +157,9 @@ export function encodeDevice(stored: StoredDevice): string {
 
 /** The stored device for `server`, or null for an empty key, another server or a bad value. */
 export function decodeDevice(raw: string | null | undefined, server: string): StoredDevice | null {
-  if (raw === null || raw === undefined || raw === "") return null;
-  let json: unknown;
-  try {
-    json = JSON.parse(raw);
-  } catch {
-    return null;
-  }
-  if (typeof json !== "object" || json === null) return null;
-  const { v, token, device } = json as { v?: unknown; token?: unknown; device?: unknown };
-  const stored = (json as { server?: unknown }).server;
+  const json = parseObject(raw);
+  if (json === null) return null;
+  const { v, server: stored, token, device } = json;
   if (v !== 1 || stored !== server || typeof token !== "string" || !SECRET_PATTERN.test(token)) {
     return null;
   }
