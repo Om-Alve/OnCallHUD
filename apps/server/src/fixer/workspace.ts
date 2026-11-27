@@ -95,8 +95,8 @@ export function isTestFile(path: string): boolean {
 }
 
 export interface WorkspaceOptions {
-  /** Extra git environment, e.g. authentication for the remote. */
-  gitEnv: Record<string, string>;
+  /** Extra git environment, e.g. authentication for the remote; asked for before each command. */
+  gitEnv: () => Promise<Record<string, string>>;
   installArgs?: string[];
   testTimeoutMs?: number;
   /** Where checkouts are made; the system temp directory by default. */
@@ -278,7 +278,7 @@ export class Workspace {
         GIT_CONFIG_GLOBAL: "/dev/null",
         GIT_CONFIG_NOSYSTEM: "1",
         GIT_TERMINAL_PROMPT: "0",
-        ...this.options.gitEnv,
+        ...(await this.options.gitEnv()),
       },
       timeoutMs: 60_000,
       signal: options.signal,

@@ -67,7 +67,7 @@ function fixer(input: {
     pullRequests: opener,
     remoteUrl: input.remote,
     workspace: {
-      gitEnv: {},
+      gitEnv: async () => ({}),
       installArgs: OFFLINE_INSTALL,
       ...(input.parentDir ? { parentDir: input.parentDir } : {}),
     },
