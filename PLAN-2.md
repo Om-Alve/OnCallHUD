@@ -13,7 +13,7 @@ Import everything from `@oncall-hud/protocol/v2` (a subpath export in `packages/
 | File | Holds |
 | --- | --- |
 | `v2/incident.ts` | zod schemas and types: `Incident`, `Stage` (one variant per phase), `Issue`, `AlertFacts`, `Proposal`, `TestRun`, the slots, `MergedChange`, `DeviceIdentity`; `severityOf`, `testsPassed`, `isOpen` |
-| `v2/transition.ts` | `transition(incident, event)`, the per-incident machine; `IncidentEvent`; `takes(phase, type)`; `acceptedProposal`; `HOLD_TO_ACCEPT_MS`, `UNDO_WINDOW_MS` |
+| `v2/transition.ts` | `transition(incident, event)`, the per-incident machine; `IncidentEvent`; `acceptedProposal`; `HOLD_TO_ACCEPT_MS`, `UNDO_WINDOW_MS` |
 | `v2/accept.ts` | `acceptable(incident, kind)`: may this proposal be accepted now, and if not, the reason the lens shows |
 | `v2/board.ts` | Functions over all incidents: `inbox`, `compareInbox`, `inboxTier`, `needsYou`, `agentsRunning`, `agentsToStart`, `mainMovedEvents`, `pendingWork`, `workKey`, `restoreAfterRestart`; the defaults `DEFAULT_MAX_AGENTS`, `DEFAULT_WATCH_MS`, `DEFAULT_WATCH_GRACE_MS` |
 | `v2/grouping.ts` | `groupKey(alert)`, `normalizeFramePath` |
@@ -112,8 +112,6 @@ Every change to an incident goes through `transition(incident, event)`. It is pu
 
 - `illegal_transition` when the phase does not take the event, or the payload does not apply (an unknown issue, a runbook step out of range, a revision while one runs);
 - `not_acceptable` with a lens-safe `reason` when an accept is refused (section 3).
-
-`takes(phase, type)` says whether a phase takes an event type at all; the server uses it to tell "wrong phase" from "wrong payload" in its refusals.
 
 ### 2.1 Phases
 
