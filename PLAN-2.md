@@ -104,7 +104,7 @@ The fixer's rule that a submission must have more tests than before the edits ca
 
 ### 1.6 Who approved
 
-`DeviceIdentity = { deviceId }`. Every client command has an optional `device`. The `accept` and `reject` events carry it as `by`; it is stored on the undo window and merging stages, on the merged change (`acceptedBy`, which the resolved stage carries) and on the escalated stage (`by`). Nothing reads it yet; the pairing step fills it in.
+`DeviceIdentity = { deviceId, name }`, the paired device and the name the owner gave it. Every client command has an optional `device`, which the server stamps from the socket's device token, replacing whatever the client sent. The `accept` and `reject` events carry it as `by`; it is stored on the undo window and merging stages, on the merged change (`acceptedBy`, which the resolved stage carries) and on the escalated stage (`by`). The Slack, Notion and merge-commit texts name it.
 
 ## 2. The per-incident machine
 

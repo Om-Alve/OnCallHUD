@@ -333,7 +333,7 @@ describe("transition: main moved under a tested proposal", () => {
 
 describe("transition: accept", () => {
   it("accepting the tested fix opens the undo window and records who", () => {
-    const by = { deviceId: "g2-7f3a" };
+    const by = { deviceId: "g2-7f3a", name: "Rahul's G2" };
     const next = ok(samples.ready, { ...events.accept, by });
     expect(next.stage).toEqual({
       phase: "undo_window",
@@ -393,7 +393,7 @@ describe("transition: accept", () => {
   });
 
   it("reject escalates and records who", () => {
-    const by = { deviceId: "g2-7f3a" };
+    const by = { deviceId: "g2-7f3a", name: "Rahul's G2" };
     expect(ok(samples.ready, { ...events.reject, by }).stage).toEqual({
       phase: "escalated",
       reason: "rejected",
@@ -405,14 +405,14 @@ describe("transition: accept", () => {
 
 describe("transition: merge, watch, resolve or roll back", () => {
   const watching = () => {
-    const by = { deviceId: "g2-7f3a" };
+    const by = { deviceId: "g2-7f3a", name: "Rahul's G2" };
     return ok(samples.ready, { ...events.accept, by }, events.undo_window_elapsed, events.merged);
   };
 
   it("a merged fix is watched, carrying the merged PR and who accepted it", () => {
     expect(watching().stage).toEqual({
       phase: "watching",
-      merged: { ...mergedFix, acceptedBy: { deviceId: "g2-7f3a" } },
+      merged: { ...mergedFix, acceptedBy: { deviceId: "g2-7f3a", name: "Rahul's G2" } },
       watchUntil: T0 + 360_000,
       eventsSinceMerge: 0,
     });
@@ -421,7 +421,7 @@ describe("transition: merge, watch, resolve or roll back", () => {
   it("the watch resolves the incident when errors stopped", () => {
     expect(ok(watching(), events.watch_progress, events.watch_passed).stage).toEqual({
       phase: "resolved",
-      merged: { ...mergedFix, acceptedBy: { deviceId: "g2-7f3a" } },
+      merged: { ...mergedFix, acceptedBy: { deviceId: "g2-7f3a", name: "Rahul's G2" } },
       resolvedAt: T0 + 360_000,
     });
   });
@@ -429,7 +429,7 @@ describe("transition: merge, watch, resolve or roll back", () => {
   it("errors that continue bring it back with a rollback being prepared", () => {
     expect(ok(watching(), events.errors_continued).stage).toEqual({
       phase: "regressed",
-      merged: { ...mergedFix, acceptedBy: { deviceId: "g2-7f3a" } },
+      merged: { ...mergedFix, acceptedBy: { deviceId: "g2-7f3a", name: "Rahul's G2" } },
       rollback: { status: "preparing" },
       eventsSinceMerge: 12,
     });

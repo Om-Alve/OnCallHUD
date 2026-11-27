@@ -65,9 +65,11 @@ export function severityOf(level: AlertLevel): Severity {
   return level === "fatal" || level === "error" ? "P1" : "P2";
 }
 
-/** Who sent a command. Filled in by the pairing step; until then absent everywhere. */
+/** The paired device a command came from, as the server knows it from the device's token: its id
+ * and the name the owner gave it when approving the pairing. */
 export const DeviceIdentitySchema = z.strictObject({
   deviceId: z.string().min(1).max(128),
+  name: z.string().min(1).max(40),
 });
 export type DeviceIdentity = z.infer<typeof DeviceIdentitySchema>;
 

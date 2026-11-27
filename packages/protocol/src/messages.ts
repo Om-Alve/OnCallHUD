@@ -73,7 +73,8 @@ export type ServerMessage = z.infer<typeof ServerMessageSchema>;
 export type BoardMessage = Extract<ServerMessage, { type: "BOARD" }>;
 
 const incidentId = IncidentIdSchema;
-/** Set by the pairing step; absent until then. */
+/** Stamped by the server from the socket's device token; whatever the client puts here is
+ * replaced. */
 const device = DeviceIdentitySchema.optional();
 
 export const ClientMessageSchema = z.discriminatedUnion("type", [
