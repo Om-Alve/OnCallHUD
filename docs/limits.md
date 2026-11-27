@@ -1,6 +1,6 @@
 # Limits
 
-This page lists where the build differs from spec.md, what the simulator cannot show, and what was not verified. For an overview of the project, see the [README](../README.md).
+This page lists where the build differs from spec.md, what the simulator cannot show, what was not verified, and what the project asks of Even Hub. For an overview of the project, see the [README](../README.md).
 
 ## How it differs from spec.md
 
@@ -121,3 +121,11 @@ In `sim:live --restart`, the lens showed `WS ×` while the server was down (`liv
 ### Not yet measured
 
 The timings not yet measured are listed in [Measured numbers](measured-numbers.md#not-yet-measured).
+
+## API requests to Even Hub
+
+These would close the gaps the plugin works around today.
+
+1. A push-to-launch or critical alert overlay API, with explicit user opt-in, so a P1 alert can wake the lens while the plugin is not in the foreground. Without it the plugin must stay open, or the engineer opens it from the Slack notification the glasses mirror.
+2. A haptic pulse on the R1 ring for a critical alert and for the end of the safety hold.
+3. A dashboard status pill (`ALL GREEN` or `1 P1 ACTIVE`) visible on a head-up tilt.
