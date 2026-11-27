@@ -64,6 +64,7 @@ function github(script: Record<string, Reply>, acceptMode: AcceptMode = "merge")
 }
 
 const GET_PR = "GET /repos/acme/demo/pulls/7";
+const NOTE = "Approved on OnCall HUD from Rahul's G2 (device dev_0a1b2c3d4e5f).";
 
 describe("GitHubSourceControl.mergePullRequest", () => {
   it("marks a draft ready, then squash-merges it pinned to the tested head", async () => {
@@ -75,7 +76,7 @@ describe("GitHubSourceControl.mergePullRequest", () => {
         body: { sha: "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e", merged: true },
       },
     });
-    expect(await client.mergePullRequest(PR)).toEqual({
+    expect(await client.mergePullRequest(PR, NOTE)).toEqual({
       status: "MERGED",
       mergeSha: "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e",
     });
@@ -84,13 +85,14 @@ describe("GitHubSourceControl.mergePullRequest", () => {
     expect(bodies[2]).toEqual({
       merge_method: "squash",
       sha: "4f6c2a1e9b0d3c5a7e8f9a0b1c2d3e4f5a6b7c8d",
+      commit_message: NOTE,
     });
   });
 
   it("refuses a PR whose head moved, leaving it a draft and unmerged", async () => {
     const moved = { ref: "oncall/fix-1-abc", sha: "1111111111111111111111111111111111111111" };
     const { client, calls } = github({ [GET_PR]: { status: 200, body: pull({ head: moved }) } });
-    const refused = await client.mergePullRequest(PR).catch((error: unknown) => error);
+    const refused = await client.mergePullRequest(PR, NOTE).catch((error: unknown) => error);
     expect(refused).toBeInstanceOf(HeadMovedError);
     expect(refused).toMatchObject({
       message: "PR changed after tests ran. Review it again.",
@@ -109,7 +111,7 @@ describe("GitHubSourceControl.mergePullRequest", () => {
         body: { message: "Head branch was modified. Review and try the merge again." },
       },
     });
-    const refused = await client.mergePullRequest(PR).catch((error: unknown) => error);
+    const refused = await client.mergePullRequest(PR, NOTE).catch((error: unknown) => error);
     expect(refused).toBeInstanceOf(HeadMovedError);
     expect((refused as Error).message).toBe("PR changed after tests ran. Review it again.");
     expect(calls).toEqual([GET_PR, "POST /graphql", "PUT /repos/acme/demo/pulls/7/merge"]);
@@ -123,7 +125,7 @@ describe("GitHubSourceControl.mergePullRequest", () => {
       merge_commit_sha: "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e",
     });
     const { client, calls } = github({ [GET_PR]: { status: 200, body: merged } });
-    expect(await client.mergePullRequest(PR)).toEqual({
+    expect(await client.mergePullRequest(PR, NOTE)).toEqual({
       status: "MERGED",
       mergeSha: "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e",
     });
@@ -142,7 +144,7 @@ describe("GitHubSourceControl.mergePullRequest", () => {
       { [GET_PR]: { status: 200, body: pull({ head: moved }) } },
       "ready",
     );
-    await expect(client.mergePullRequest(PR)).rejects.toBeInstanceOf(HeadMovedError);
+    await expect(client.mergePullRequest(PR, NOTE)).rejects.toBeInstanceOf(HeadMovedError);
     expect(calls).toEqual([GET_PR]);
   });
 
@@ -154,7 +156,7 @@ describe("GitHubSourceControl.mergePullRequest", () => {
       },
       "ready",
     );
-    expect(await client.mergePullRequest(PR)).toEqual({ status: "APPROVED" });
+    expect(await client.mergePullRequest(PR, NOTE)).toEqual({ status: "APPROVED" });
     expect(calls).toEqual([GET_PR, "POST /graphql"]);
   });
 
@@ -169,7 +171,7 @@ describe("GitHubSourceControl.mergePullRequest", () => {
         },
       },
     });
-    await expect(client.mergePullRequest(PR)).rejects.toMatchObject({
+    await expect(client.mergePullRequest(PR, NOTE)).rejects.toMatchObject({
       status: 422,
       message:
         "GitHub refused to merge PR #7 (422): Validation Failed; Head branch was modified. Review and try again.",
@@ -181,14 +183,14 @@ describe("GitHubSourceControl.mergePullRequest", () => {
       [GET_PR]: { status: 200, body: pull() },
       "POST /graphql": { status: 200, body: { errors: [{ message: "Resource not accessible" }] } },
     });
-    await expect(client.mergePullRequest(PR)).rejects.toThrow(
+    await expect(client.mergePullRequest(PR, NOTE)).rejects.toThrow(
       "GitHub could not mark PR #7 ready for review: Resource not accessible",
     );
   });
 
   it("names the token when GitHub answers 401", async () => {
     const { client } = github({ [GET_PR]: { status: 401, body: { message: "Bad credentials" } } });
-    await expect(client.mergePullRequest(PR)).rejects.toThrow(
+    await expect(client.mergePullRequest(PR, NOTE)).rejects.toThrow(
       "GitHub rejected the token (401) trying to read PR #7; check GITHUB_TOKEN",
     );
   });
@@ -283,7 +285,7 @@ describe("GitHubSourceControl.gitAuthEnv", () => {
 });
 
 describe("GitHub wiring", () => {
-  const base = { SENTRY_WEBHOOK_SECRET: "x", HUD_TOKEN: "0123456789abcdef0123456789abcdef" };
+  const base = { SENTRY_WEBHOOK_SECRET: "x", OWNER_SECRET: "0123456789abcdef0123456789abcdef" };
 
   it("uses GitHub for source control when the whole group is set", () => {
     const logged: string[] = [];
@@ -371,7 +373,7 @@ describe("GitHubSourceControl with a GitHub App", () => {
     const { client, calls, bodies, bearers } = app({
       [GET_PR]: { status: 200, body: pull({ merged: true }) },
     });
-    expect(await client.mergePullRequest(PR)).toEqual({ status: "MERGED" });
+    expect(await client.mergePullRequest(PR, NOTE)).toEqual({ status: "MERGED" });
     expect(calls).toEqual([MINT, GET_PR]);
     expect(bodies[0]).toEqual({ repositories: ["demo"] });
     const jwt = decodeJwt(String(bearers[0]));
@@ -439,14 +441,14 @@ describe("GitHubSourceControl with a GitHub App", () => {
     const { client } = app({
       [GET_PR]: { status: 403, body: { message: "Resource not accessible by integration" } },
     });
-    await expect(client.mergePullRequest(PR)).rejects.toThrow(
+    await expect(client.mergePullRequest(PR, NOTE)).rejects.toThrow(
       "GitHub denied permission (403) to read PR #7 in acme/demo: Resource not accessible by integration; the app's installation needs Contents and Pull requests write access",
     );
   });
 });
 
 describe("GitHub App config", () => {
-  const base = { SENTRY_WEBHOOK_SECRET: "x", HUD_TOKEN: "0123456789abcdef0123456789abcdef" };
+  const base = { SENTRY_WEBHOOK_SECRET: "x", OWNER_SECRET: "0123456789abcdef0123456789abcdef" };
   const dir = mkdtempSync(join(tmpdir(), "oncall-github-app-"));
   const keyFile = join(dir, "app.pem");
   writeFileSync(keyFile, privateKey.export({ type: "pkcs1", format: "pem" }), { mode: 0o600 });

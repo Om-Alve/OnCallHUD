@@ -2,7 +2,7 @@ import type { Incident, IncidentIn, MergedChange } from "@oncall-hud/protocol";
 import type { IncidentLog, NeedsHumanReason, PostMortemDetails } from "../ports";
 import { bold, callout, dateMention, type Inline, link, rich } from "./blocks";
 import type { NotionClient } from "./client";
-import { formatDuration, postMortemBlocks } from "./post-mortem";
+import { formatDuration, fromGlasses, postMortemBlocks } from "./post-mortem";
 import { type Databases, INCIDENT, type IncidentStatus } from "./workspace";
 
 const property = {
@@ -70,6 +70,7 @@ export class NotionIncidentLog implements IncidentLog {
     const merged = stage.phase === "escalated" ? stage.merged : undefined;
     const rollback = stage.phase === "escalated" ? stage.rollback : undefined;
     const shown = rollback ?? merged;
+    const by = stage.phase === "escalated" ? stage.by : undefined;
     await client.updatePage(pageId, {
       icon: emoji("⛔"),
       properties: {
@@ -83,7 +84,7 @@ export class NotionIncidentLog implements IncidentLog {
       reason === "rejected"
         ? [
             bold("Escalated. "),
-            "The proposals were rejected from Even G2 glasses at ",
+            `The proposals were rejected ${fromGlasses(by)} at `,
             dateMention(at),
             ` and their PRs were closed.${cause} A backup engineer was paged for manual triage.`,
           ]
@@ -92,7 +93,7 @@ export class NotionIncidentLog implements IncidentLog {
               bold("Escalated. "),
               "Errors continued after ",
               ...(merged ? [pr(merged)] : ["the fix"]),
-              " merged, and the on-call engineer kept it on main from Even G2 glasses at ",
+              ` merged, and the on-call engineer kept it on main ${fromGlasses(by)} at `,
               dateMention(at),
               `.${cause} A backup engineer was paged for manual triage.`,
             ]

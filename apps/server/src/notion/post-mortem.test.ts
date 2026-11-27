@@ -82,6 +82,21 @@ describe("postMortemBlocks", () => {
     ]);
   });
 
+  it("names the paired glasses that approved the merge", () => {
+    const by = { deviceId: "dev_0a1b2c3d4e5f", name: "Rahul's G2" };
+    const approved: IncidentIn<"resolved"> = {
+      ...INCIDENT,
+      stage: { ...INCIDENT.stage, merged: { ...INCIDENT.stage.merged, acceptedBy: by } },
+    };
+    const lines = postMortemBlocks(approved, { ...DETAILS, timeZone: "UTC" }).map(line);
+    expect(lines).toContain(
+      "bulleted_list_item: 19:14:45 — fix approved from Rahul's G2; PR #412 merged.",
+    );
+    expect(lines).toContain(
+      "bulleted_list_item: Approved by the on-call engineer from Rahul's G2 (device dev_0a1b2c3d4e5f).",
+    );
+  });
+
   it("lists each applied tweak in the timeline and the fix section", () => {
     const merged = INCIDENT.stage.merged;
     const tweaked: IncidentIn<"resolved"> = {

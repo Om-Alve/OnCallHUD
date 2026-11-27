@@ -5,6 +5,7 @@ import {
   escalatedText,
   failedText,
   type Handles,
+  mergeNote,
   readyText,
   regressedText,
   resolvedText,
@@ -136,16 +137,54 @@ describe("chat texts", () => {
     );
   });
 
+  it("names the paired glasses a decision came from", () => {
+    const by = { deviceId: "dev_0a1b2c3d4e5f", name: "Rahul's G2" };
+    const approved: IncidentIn<"watching"> = {
+      ...watching,
+      stage: { ...watching.stage, merged: { ...watching.stage.merged, acceptedBy: by } },
+    };
+    expect(watchingText(approved, 300_000, DEFAULT_HANDLES)).toBe(
+      `✅ @om approved the fix for INC-204 (PR #412) from Rahul's G2 — merged, watching errors for 5 min.\n${PR}`,
+    );
+    const escalated = (stage: IncidentIn<"escalated">["stage"]): IncidentIn<"escalated"> => ({
+      ...queued,
+      stage,
+    });
+    expect(
+      escalatedText(
+        escalated({ phase: "escalated", reason: "rejected", escalatedAt: 1, by }),
+        DEFAULT_HANDLES,
+      ),
+    ).toBe(
+      "❌ @om rejected the AI proposals for INC-204 from Rahul's G2 — paging @maya for manual triage.",
+    );
+    expect(
+      escalatedText(
+        escalated({
+          phase: "escalated",
+          reason: "rolled_back",
+          escalatedAt: 1,
+          merged,
+          rollback: { ...rollback, acceptedBy: by },
+        }),
+        DEFAULT_HANDLES,
+      ),
+    ).toBe(
+      "↩️ @om rolled back INC-204 via PR #414 from Rahul's G2; the original error is back — paging @maya for manual triage.\nhttps://github.com/acme/checkout-api/pull/414",
+    );
+    expect(mergeNote(by)).toBe("Approved on OnCall HUD from Rahul's G2 (device dev_0a1b2c3d4e5f).");
+  });
+
   it("reads the handles from ONCALL_HANDLE and BACKUP_HANDLE", () => {
     expect(
-      loadConfig({ SENTRY_WEBHOOK_SECRET: "x", HUD_TOKEN: "0123456789abcdef0123456789abcdef" })
+      loadConfig({ SENTRY_WEBHOOK_SECRET: "x", OWNER_SECRET: "0123456789abcdef0123456789abcdef" })
         .handles,
     ).toEqual(DEFAULT_HANDLES);
     expect(DEFAULT_HANDLES).toEqual({ onCall: "@om", backup: "@maya" });
     expect(
       loadConfig({
         SENTRY_WEBHOOK_SECRET: "x",
-        HUD_TOKEN: "0123456789abcdef0123456789abcdef",
+        OWNER_SECRET: "0123456789abcdef0123456789abcdef",
         ONCALL_HANDLE: "<@U0ONCALL>",
         BACKUP_HANDLE: "",
       }).handles,

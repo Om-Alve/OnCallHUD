@@ -1,5 +1,6 @@
 import type {
   AppliedTweak,
+  DeviceIdentity,
   IncidentIn,
   MergedChange,
   ProposalKind,
@@ -42,6 +43,11 @@ const NOTION_ID = /^[0-9a-f]{8}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]
 function listInWords(items: string[]): string {
   if (items.length <= 1) return items.join("");
   return `${items.slice(0, -1).join(", ")} and ${items.at(-1)}`;
+}
+
+/** The paired glasses a decision came from, by the name the owner gave them. */
+export function fromGlasses(by: DeviceIdentity | undefined): string {
+  return by === undefined ? "from Even G2 glasses" : `from ${by.name}`;
 }
 
 function prLabel(merged: MergedChange): string {
@@ -128,7 +134,7 @@ function timeline(
     ),
     entry(
       merged.mergedAt,
-      `${KIND[merged.kind]} approved from Even G2 glasses; ${prLabel(merged)} merged.`,
+      `${KIND[merged.kind]} approved ${fromGlasses(merged.acceptedBy)}; ${prLabel(merged)} merged.`,
     ),
     entry(
       resolvedAt,
@@ -266,7 +272,7 @@ export function postMortemBlocks(
     bullet(
       merged.acceptedBy === undefined
         ? "Approved by the on-call engineer from Even G2 glasses."
-        : `Approved by the on-call engineer from Even G2 glasses (device ${merged.acceptedBy.deviceId}).`,
+        : `Approved by the on-call engineer from ${merged.acceptedBy.name} (device ${merged.acceptedBy.deviceId}).`,
     ),
     ...runbookSection(incident),
     ...followUps(incident, details.rootCause),
