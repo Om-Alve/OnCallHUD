@@ -14,7 +14,7 @@ import { DEFAULT_HANDLES } from "./chat-text";
 import { demoAlert } from "./demo-alerts";
 import { createFakePorts, type FakePorts, FakeRepository, FakeSourceControl } from "./fakes";
 import { type CommandResult, IncidentService, MERGE_POLL_MS } from "./incident-service";
-import { FileStateStore, MemoryStateStore, type StateStore } from "./state";
+import { FileStateStore, fakeRepositoryFile, MemoryStateStore, type StateStore } from "./state";
 
 const T0 = 1_764_000_000_000;
 const WATCH = { ms: 300_000, graceMs: 60_000 };
@@ -1169,6 +1169,53 @@ describe("a restart", () => {
       alerts: [INVENTORY],
       recent: [{ incidentId: "INC-204", stage: { phase: "escalated" } }],
     });
+  });
+});
+
+describe("a restart in fake mode", () => {
+  it("finds the fake repository as it left it, so nothing re-tests and PR numbers go on", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "oncall-fake-restart-"));
+    try {
+      const stateFile = join(dir, "state.json");
+      const boot = (start = T0) => {
+        const repository = new FakeRepository("acme/checkout-api", {
+          file: fakeRepositoryFile(stateFile),
+        });
+        return setup({
+          state: new FileStateStore(stateFile, () => {}),
+          repository,
+          sourceControl: new FakeSourceControl(repository),
+          blame: true,
+          start,
+        });
+      };
+      const first = await boot();
+      first.service.receiveAlert(CHECKOUT);
+      await flush();
+      await merge(first, "INC-204");
+      first.service.receiveAlert(INVENTORY);
+      await flush();
+      expect(first.incident("INC-205").stage).toMatchObject({ fix: { status: "tested" } });
+      first.service.stop();
+
+      const second = await boot(first.clock.now());
+      await flush();
+      expect(second.ports.workshop.count("retest")).toBe(0);
+      expect(second.ports.repository.main).toBe(first.ports.repository.main);
+      expect(second.ports.repository.openPullRequests().map((pull) => pull.number)).toEqual([
+        414, 415,
+      ]);
+      expect(second.accept("INC-205")).toEqual({ ok: true });
+      await second.clock.advance(3000);
+      expect(second.phaseOf("INC-205")).toBe("watching");
+      second.service.receiveAlert(otherCrash("7867364200", "restock"));
+      await flush();
+      expect(second.incident("INC-206").stage).toMatchObject({
+        fix: { proposal: { pullRequest: { number: 416 } } },
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 

@@ -1,5 +1,5 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { basename, dirname, extname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { type PersistedState, parsePersistedState } from "@oncall-hud/protocol";
 
@@ -9,6 +9,14 @@ export const FIRST_INCIDENT_NUMBER = 204;
 export const DEFAULT_STATE_FILE = fileURLToPath(
   new URL("../../../.data/state.json", import.meta.url),
 );
+
+/**
+ * Where the fake repository keeps its branches and PRs in fake mode: beside the state file, so a
+ * restart finds GitHub as the server left it, as it would with the real one.
+ */
+export function fakeRepositoryFile(stateFile: string): string {
+  return join(dirname(stateFile), `${basename(stateFile, extname(stateFile))}.fake-github.json`);
+}
 
 export function emptyState(): PersistedState {
   return {

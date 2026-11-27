@@ -29,6 +29,7 @@ import type {
 import { SentryApi, SentryMetrics } from "./sentry-api";
 import { type AlertSource, FakeAlertSource, SentryIssuePoller } from "./sentry-poller";
 import { SlackChannel } from "./slack";
+import { fakeRepositoryFile } from "./state";
 import type { Workshop } from "./workshop";
 
 interface Chosen<T> {
@@ -128,8 +129,10 @@ export function buildPorts(config: Config, log: Logger): BuiltPorts {
   const sentry = config.sentry && new SentryApi(config.sentry);
   // One GitHub client for merges and the workshop's pushes, so they share installation tokens.
   const github = config.github && new GitHubSourceControl(config.github);
-  // The fake workshop and the fake source control share one fake main branch.
-  const repository = new FakeRepository(config.repository);
+  // The fake workshop and the fake source control share one fake repository, kept on disk.
+  const repository = new FakeRepository(config.repository, {
+    file: fakeRepositoryFile(config.stateFile),
+  });
   const chosen = {
     workshop: workshop(config, log, github, repository),
     sourceControl: sourceControl(config, github, repository),
