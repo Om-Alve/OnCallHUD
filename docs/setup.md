@@ -4,7 +4,7 @@ This page covers installing OnCall HUD, configuring its environment, setting up 
 
 ## Prerequisites
 
-- Node 22 or later. The demo app in `demo/checkout-api` needs Node 22.18 or later, because it runs its TypeScript sources directly (`demo/checkout-api/package.json`, `engines`).
+- Node 22.19 or later, which Pi Durable, the agent's harness, needs. The demo app in `demo/checkout-api` needs Node 22.18 or later, because it runs its TypeScript sources directly (`demo/checkout-api/package.json`, `engines`).
 - pnpm 11.24.0.
 - git and npm.
 
@@ -110,8 +110,8 @@ Set `GITHUB_REPO` with either the App group or `GITHUB_TOKEN`. The App wins when
 | `ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL` | The Claude group: both or neither. |
 | `ANTHROPIC_BASE_URL` | Optional. |
 | `ANTHROPIC_EFFORT` | Optional. `low`, `medium` or `high`. Default `low`. |
-| `FIXER_MAX_TURNS` | The agent's turn limit for one run. Default 8. |
-| `FIXER_BUDGET_MS` | The agent's time budget for one run. Default 90000. |
+| `FIXER_MAX_TURNS` | The agent's turn limit for one run. Default 80. |
+| `FIXER_BUDGET_MS` | The agent's time budget for one run. Default 900000 (15 minutes). |
 
 The agent also needs the GitHub group.
 
@@ -205,6 +205,7 @@ These scripts run by hand against the real services. None is part of `pnpm check
 | `pnpm --filter @oncall-hud/server slack:smoke` | Posts one labelled test thread through `SlackChannel` and prints a permalink per message. `--cleanup` deletes the messages the last run posted and posts nothing. |
 | `pnpm --filter @oncall-hud/server stt:smoke` | Sends one spoken sentence through `DeepgramTranscriber` with the real key, and prints what came back and how long the round trip took. |
 | `pnpm --filter @oncall-hud/server live-fix` | Runs the real workshop's diagnosis once on the fixture alert against `GITHUB_REPO` and prints timings. |
+| `pnpm --filter @oncall-hud/server agent:smoke` | Runs the real workshop's diagnosis once with the real model on a local bare copy of the demo repository, so nothing is pushed and no PR is opened. Prints each turn and tool call, the result, the wall time and the tokens, and writes `artifacts/agent/smoke.json`. Needs `npm ci` in `demo/checkout-api` first. |
 | `pnpm --filter @oncall-hud/server voice:live <server-url>` | The voice-to-PR check without the lens. It waits for an incident on the server with a tested fix, sends the `stt:smoke` sentence as a `VOICE_TWEAK`, and reports what the server heard and did. |
 
 ## GitHub App

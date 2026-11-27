@@ -18,7 +18,7 @@ OnCall HUD turns a production crash into a reviewed fix that an on-call engineer
 
 ## Quick start
 
-You need Node 22 or later and pnpm 11.24.0. Run every command from the repository's root. No credentials are needed. Without them every external service is a fake.
+You need Node 22.19 or later and pnpm 11.24.0. Run every command from the repository's root. No credentials are needed. Without them every external service is a fake.
 
 ```
 pnpm install
@@ -40,7 +40,7 @@ The server calls these services for real when their credentials are set. Each on
 | Service | What the server does with it | Code |
 | --- | --- | --- |
 | Sentry | Polls the project's unresolved issues, receives the issue alert webhook (HMAC-checked), reads errors per minute for the sparkline, and counts errors since the merge for the watch | `apps/server/src/sentry.ts`, `sentry-api.ts`, `sentry-poller.ts` |
-| Claude | Runs the remediation agent through the Anthropic Messages API (`messages.create` with tools) | `apps/server/src/fixer/` |
+| Claude | Runs the remediation agent on Pi Durable's harness, which calls the Anthropic Messages API through pi-ai's client | `apps/server/src/fixer/` |
 | GitHub | Pushes the fix, revert and rollback branches, opens a Draft PR for each, re-tests a PR on a new `main`, marks a PR ready and squash-merges it, or closes it with a note. Authenticates as a GitHub App installation or with a personal token | `apps/server/src/github.ts` |
 | Notion | Searches runbooks, writes the incident log row, marks it as needing a human, writes the post-mortem page | `apps/server/src/notion/` |
 | Slack | Posts the triage message, then threads each later update under it | `apps/server/src/slack.ts` |

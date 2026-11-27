@@ -1,6 +1,14 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { type RunAgentInput, runAgent } from "./agent";
-import { bareRepo, call, policyFile, removeTestRepos, ScriptedModel, TINY_REPO } from "./testing";
+import {
+  bareRepo,
+  call,
+  policyFile,
+  removeTestModels,
+  removeTestRepos,
+  ScriptedModel,
+  TINY_REPO,
+} from "./testing";
 import { Workspace } from "./workspace";
 
 const FIX = call("replace_in_file", {
@@ -25,6 +33,7 @@ const workspaces: Workspace[] = [];
 afterEach(async () => {
   await Promise.all(workspaces.splice(0).map((ws) => ws.remove()));
   removeTestRepos();
+  removeTestModels();
 });
 
 async function tinyWorkspace(files = TINY_REPO): Promise<Workspace> {
@@ -163,6 +172,60 @@ describe("runAgent submit rules", () => {
       content:
         "submit rejected: the change touches 3 files; this repository allows at most 2; the change adds and removes 7 lines; this repository allows at most 5",
       isError: true,
+    });
+  });
+});
+
+describe("runAgent loop rules", () => {
+  it("runs nothing after an accepted submit and asks the model nothing more", async () => {
+    const model = new ScriptedModel([
+      [FIX, ADD_TEST, RUN, SUBMIT, call("write_file", { path: "src/after.mjs", content: "late" })],
+    ]);
+    const workspace = await tinyWorkspace();
+    const result = await agent(model, { workspace });
+    expect(result.tests).toMatchObject({ ok: true, passed: 2, total: 2 });
+    expect(result.turns).toBe(1);
+    expect(model.requests).toHaveLength(1);
+    expect((await workspace.changedFiles("HEAD")).sort()).toEqual([
+      "src/first.mjs",
+      "test/first.test.mjs",
+    ]);
+  });
+
+  it("does not run the calls that follow a failed one in the same reply", async () => {
+    const model = new ScriptedModel([
+      [
+        call("replace_in_file", { path: "src/first.mjs", old: "not in the file", new: "x" }),
+        call("write_file", { path: "src/after.mjs", content: "late" }),
+      ],
+      [FIX, ADD_TEST, RUN, SUBMIT],
+    ]);
+    const workspace = await tinyWorkspace();
+    await agent(model, { workspace });
+    expect(model.resultsAfter(0)).toEqual([
+      {
+        content:
+          "`old` occurs 0 times in src/first.mjs; it must occur exactly once. Copy it exactly from the file, without line-number prefixes.",
+        isError: true,
+      },
+      { content: "not run: an earlier call in this turn failed", isError: true },
+    ]);
+    expect((await workspace.changedFiles("HEAD")).sort()).toEqual([
+      "src/first.mjs",
+      "test/first.test.mjs",
+    ]);
+  });
+
+  it("counts replies without a tool call against the turn limit, each answered with the nudge", async () => {
+    const model = new ScriptedModel([[]]);
+    await expect(agent(model, { maxTurns: 3 })).rejects.toThrow(
+      new Error("Agent gave up: no accepted fix after 3 model turns"),
+    );
+    expect(model.requests).toHaveLength(3);
+    expect(model.requests[2]?.at(-1)).toMatchObject({
+      role: "user",
+      content:
+        "No one will reply to text. Act now with the tools: make the edits, run_tests and submit in one turn.",
     });
   });
 });

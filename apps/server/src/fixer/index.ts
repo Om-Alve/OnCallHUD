@@ -1,7 +1,7 @@
 import type { Config } from "../config";
 import { type GitHubSourceControl, gitRemoteUrl } from "../github";
 import type { Workshop } from "../workshop";
-import { AnthropicModel } from "./anthropic-model";
+import { claudeModel } from "./claude-model";
 import { ClaudeWorkshop } from "./claude-workshop";
 
 /**
@@ -20,7 +20,7 @@ export function createWorkshop(
 ): Workshop {
   const { anthropic, github } = config;
   return new ClaudeWorkshop({
-    model: new AnthropicModel(anthropic),
+    model: claudeModel(anthropic),
     pullRequests: deps.github,
     remoteUrl: gitRemoteUrl(github.repo),
     workspace: { gitEnv: () => deps.github.gitAuthEnv() },

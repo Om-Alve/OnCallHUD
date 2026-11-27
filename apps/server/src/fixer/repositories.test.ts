@@ -7,15 +7,18 @@ import { join } from "node:path";
 import type { AlertFacts, Incident } from "@oncall-hud/protocol";
 import { afterEach, describe, expect, it } from "vitest";
 import type { WorkContext } from "../workshop";
-import type { Model } from "./agent";
+import type { AgentModel } from "./agent";
 import { ClaudeWorkshop, type PullRequestOpener } from "./claude-workshop";
 import {
   bareRepo,
   call,
   demoBareRepo,
+  firstMessage,
   git,
+  HangingModel,
   PYTHON_REPO,
   policyFile,
+  removeTestModels,
   removeTestRepos,
   ScriptedModel,
   TINY_REPO,
@@ -86,9 +89,10 @@ afterEach(async () => {
   await Promise.all(workshops.splice(0).map((workshop) => workshop.releaseAll()));
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
   removeTestRepos();
+  removeTestModels();
 });
 
-function setup(input: { remote: string; model: Model; maxTurns?: number; budgetMs?: number }) {
+function setup(input: { remote: string; model: AgentModel; maxTurns?: number; budgetMs?: number }) {
   const parentDir = mkdtempSync(join(tmpdir(), "oncall-repos-test-"));
   dirs.push(parentDir);
   const opener = new FakeOpener();
@@ -222,10 +226,7 @@ describe("the agent's limits", () => {
 
   it("rejects with a one-line reason when the wall-clock budget runs out", async () => {
     const remote = bareRepo(TINY_REPO);
-    const hanging: Model = {
-      next: ({ signal }) =>
-        new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason))),
-    };
+    const hanging = new HangingModel();
     const { workshop } = setup({ remote, model: hanging, budgetMs: 600 });
     await expect(
       workshop.diagnose({ incident: incident(), alert: ALERT }, context().ctx),
@@ -289,9 +290,9 @@ describe("repositories that are not npm projects", () => {
       ]);
       expect(steps.at(-1)).toBe("fix done Draft PR #42 · tests 2/2 ✓");
       expect(opener.opened[0]?.body).toContain(`2/2 passed (\`${command}\``);
-      const first = model.requests[0]?.[0]?.content;
-      expect(typeof first === "string" && first).toContain("Crash location: pricing/cart.py:2");
-      expect(typeof first === "string" && first).toContain(`- run_tests runs \`${command}\`.`);
+      const first = firstMessage(model.requests[0]);
+      expect(first).toContain("Crash location: pricing/cart.py:2");
+      expect(first).toContain(`- run_tests runs \`${command}\`.`);
     },
     30_000,
   );

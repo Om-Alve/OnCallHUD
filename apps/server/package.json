@@ -19,6 +19,7 @@
     "demo:control": "tsx --env-file-if-exists=../../.env scripts/demo-control.ts",
     "demo:tunnel": "tsx --env-file-if-exists=../../.env scripts/demo-tunnel.ts",
     "live-fix": "tsx --env-file-if-exists=../../.env scripts/live-fix.ts",
+    "agent:smoke": "tsx --env-file-if-exists=../../.env scripts/agent-smoke.ts",
     "slack:smoke": "tsx --env-file-if-exists=../../.env scripts/slack-smoke.ts",
     "stt:smoke": "tsx --env-file-if-exists=../../.env scripts/stt-smoke.ts",
     "voice:live": "tsx scripts/voice-live.ts",
@@ -28,7 +29,10 @@
     "demo:restart-server": "tsx --env-file-if-exists=../../.env scripts/restart-server.ts"
   },
   "dependencies": {
-    "@anthropic-ai/sdk": "1.13.0",
+    "@earendil-works/chord": "1.6.1",
+    "@earendil-works/pi-ai": "1.6.1",
+    "@earendil-works/pi-durable": "1.6.1",
+    "@earendil-works/pi-schema": "1.6.1",
     "@hono/node-server": "2.1.11",
     "@oncall-hud/protocol": "workspace:*",
     "hono": "4.13.20",

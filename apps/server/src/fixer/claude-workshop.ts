@@ -15,7 +15,7 @@ import {
 } from "@oncall-hud/protocol";
 import type { GitHubSourceControl, OpenedPullRequest } from "../github";
 import type { Diagnosed, WorkContext, Workshop } from "../workshop";
-import { AgentFailed, abortError, type Model, type ModelReply, runAgent } from "./agent";
+import { AgentFailed, type AgentModel, abortError, runAgent, type TurnReport } from "./agent";
 import { pullRequestDetail } from "./pr-detail";
 import {
   DIAGNOSE_SYSTEM_PROMPT,
@@ -37,7 +37,7 @@ const HISTORY_DEPTH = 50;
 export type PullRequestOpener = Pick<GitHubSourceControl, "openDraftPullRequest">;
 
 export interface ClaudeWorkshopOptions {
-  model: Model;
+  model: AgentModel;
   pullRequests: PullRequestOpener;
   remoteUrl: string;
   workspace: WorkspaceOptions;
@@ -627,12 +627,11 @@ export class ClaudeWorkshop implements Workshop {
     return ws.git(["diff", base, "HEAD"]);
   }
 
-  private logTurn(kind: string, turn: number, reply: ModelReply): void {
-    const tools = reply.content.flatMap((block) => (block.type === "tool_use" ? [block.name] : []));
-    const usage = reply.usage
-      ? ` tokens in=${reply.usage.input} cached=${reply.usage.cacheRead} out=${reply.usage.output}`
-      : "";
-    this.options.log(`${kind} turn ${turn}: ${reply.stop_reason} [${tools.join(", ")}]${usage}`);
+  private logTurn(kind: string, turn: number, reply: TurnReport): void {
+    const { input, cacheRead, output } = reply.usage;
+    this.options.log(
+      `${kind} turn ${turn}: ${reply.stopReason} [${reply.tools.join(", ")}] tokens in=${input} cached=${cacheRead} out=${output}`,
+    );
   }
 
   private logTool(name: string, result: { ok: boolean; text: string }): void {

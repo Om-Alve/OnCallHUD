@@ -4,8 +4,16 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import type Anthropic from "@anthropic-ai/sdk";
-import type { Model, ModelReply } from "./agent";
+import type { AssistantMessage, Message, TranscriptContext } from "@earendil-works/pi-ai";
+import { createModels } from "@earendil-works/pi-ai/models";
+import {
+  fauxAssistantMessage,
+  fauxProvider,
+  fauxText,
+  fauxToolCall,
+} from "@earendil-works/pi-ai/providers/faux";
+import type { ModelRef } from "@earendil-works/pi-durable";
+import type { AgentModel } from "./agent";
 
 const roots: string[] = [];
 
@@ -179,38 +187,93 @@ export const call = (name: string, input: Record<string, unknown> = {}): ToolCal
   input,
 });
 
+const testModels = createModels();
+const fauxProviders: string[] = [];
+let fauxCount = 0;
+
+/** Deletes the faux provider of every model this module created. */
+export function removeTestModels(): void {
+  for (const id of fauxProviders.splice(0)) testModels.deleteProvider(id);
+}
+
+/** A model on a faux provider of its own that answers each request with `reply`. */
+function fauxModel(
+  reply: (context: TranscriptContext, signal: AbortSignal | undefined) => Promise<AssistantMessage>,
+): AgentModel {
+  // Its own provider: a faux provider's response queue is one flow of requests.
+  const provider = `scripted-${++fauxCount}`;
+  const faux = fauxProvider({ provider });
+  testModels.setProvider(faux.provider);
+  fauxProviders.push(provider);
+  const step = (context: TranscriptContext, options: { signal?: AbortSignal } | undefined) => {
+    // The queue gives one response per request; the step puts itself back for the next.
+    faux.appendResponses([step]);
+    return reply(context, options?.signal);
+  };
+  faux.setResponses([step]);
+  return { models: testModels, ref: { provider, modelId: faux.getModel().id } };
+}
+
 /** Replays one list of tool calls per turn and records what the loop sent back. */
-export class ScriptedModel implements Model {
-  readonly requests: Anthropic.MessageParam[][] = [];
+export class ScriptedModel implements AgentModel {
+  readonly requests: Message[][] = [];
+  readonly models;
+  readonly ref: ModelRef;
   private turn = 0;
 
-  constructor(private readonly turns: ToolCall[][]) {}
-
-  async next(input: { messages: Anthropic.MessageParam[] }): Promise<ModelReply> {
-    this.requests.push(structuredClone(input.messages));
-    const calls = this.turns[this.turn] ?? this.turns.at(-1) ?? [];
-    const turn = this.turn++;
-    return {
-      stop_reason: "tool_use",
-      content: calls.map((tool, index) => ({
-        type: "tool_use",
-        id: `toolu_${turn}_${index}`,
-        name: tool.name,
-        input: tool.input,
-        caller: { type: "direct" },
-      })),
-    };
+  constructor(private readonly turns: ToolCall[][]) {
+    ({ models: this.models, ref: this.ref } = fauxModel(async (context) => {
+      this.requests.push(structuredClone(context.messages));
+      const calls = this.turns[this.turn] ?? this.turns.at(-1) ?? [];
+      const turn = this.turn++;
+      if (calls.length === 0) return fauxAssistantMessage([fauxText("No tool call this turn.")]);
+      return fauxAssistantMessage(
+        calls.map((tool, index) =>
+          fauxToolCall(tool.name, tool.input as Parameters<typeof fauxToolCall>[1], {
+            id: `toolu_${turn}_${index}`,
+          }),
+        ),
+        { stopReason: "toolUse" },
+      );
+    }));
   }
 
   /** The tool results the loop sent after the given turn (0-based). */
   resultsAfter(turn: number): { content: string; isError: boolean }[] {
-    const messages = this.requests[turn + 1];
-    const last = messages?.at(-1);
-    if (!last || typeof last.content === "string") return [];
-    return last.content.flatMap((block) =>
-      block.type === "tool_result"
-        ? [{ content: String(block.content), isError: block.is_error === true }]
-        : [],
-    );
+    const messages = this.requests[turn + 1] ?? [];
+    const results: { content: string; isError: boolean }[] = [];
+    for (let index = messages.length - 1; index >= 0; index--) {
+      const message = messages[index];
+      if (message?.role !== "toolResult") break;
+      const content = message.content.flatMap((part) => (part.type === "text" ? [part.text] : []));
+      results.unshift({ content: content.join(""), isError: message.isError });
+    }
+    return results;
   }
+}
+
+/** Waits until a model call arrives, then never answers until the call is aborted. */
+export class HangingModel implements AgentModel {
+  called = false;
+  readonly models;
+  readonly ref: ModelRef;
+
+  constructor() {
+    ({ models: this.models, ref: this.ref } = fauxModel(async (_context, signal) => {
+      this.called = true;
+      await new Promise<void>((resolve) => {
+        if (signal?.aborted) resolve();
+        signal?.addEventListener("abort", () => resolve(), { once: true });
+      });
+      return fauxAssistantMessage([]);
+    }));
+  }
+}
+
+/** The text of a request's first user message: the message the run started with. */
+export function firstMessage(request: Message[] | undefined): string {
+  const first = request?.find((message) => message.role === "user");
+  if (!first) return "";
+  if (typeof first.content === "string") return first.content;
+  return first.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("");
 }

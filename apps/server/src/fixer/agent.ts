@@ -1,23 +1,40 @@
-import type Anthropic from "@anthropic-ai/sdk";
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import type { AssistantMessage, Models } from "@earendil-works/pi-ai";
+import {
+  type AfterToolsDecision,
+  createRegistry,
+  defineExtension,
+  defineTask,
+  defineTool,
+  type Extension,
+  GenerationTask,
+  Harness,
+  hook,
+  hookTask,
+  MemoryStorage,
+  type ModelRef,
+  section,
+  type ToolExecutionResult,
+  ToolTask,
+} from "@earendil-works/pi-durable";
+import { obj, opt, str } from "@earendil-works/pi-schema";
 import { FIX_MAX_CHARS, ROOT_CAUSE_MAX_CHARS } from "@oncall-hud/protocol";
 import { z } from "zod";
 import type { TestRun } from "./test-report";
 import { isTestFile, PathRejected, type Workspace } from "./workspace";
 
-export interface ModelReply {
-  content: Anthropic.ContentBlock[];
-  stop_reason: Anthropic.StopReason | null;
-  usage?: { input: number; cacheRead: number; output: number };
+/** The model the agent runs on: pi-ai's models, which one of them, and hooks for its requests. */
+export interface AgentModel {
+  models: Models;
+  ref: ModelRef;
+  extension?: Extension;
 }
 
-/** The one thing the loop needs from Claude; tests script it turn by turn. */
-export interface Model {
-  next(input: {
-    system: string;
-    tools: Anthropic.Tool[];
-    messages: Anthropic.MessageParam[];
-    signal: AbortSignal;
-  }): Promise<ModelReply>;
+/** One model response, as the logs report it. */
+export interface TurnReport {
+  stopReason: string;
+  tools: string[];
+  usage: { input: number; cacheRead: number; output: number };
 }
 
 interface Submission {
@@ -50,60 +67,55 @@ export class AgentFailed extends Error {}
 
 const SUBMIT = "submit";
 
-const TOOLS: Anthropic.Tool[] = [
+const TOOLS = [
   {
     name: "read_file",
     description: "Read a UTF-8 file from the repository. Paths are relative to the repo root.",
-    input_schema: {
-      type: "object",
-      properties: { path: { type: "string" } },
-      required: ["path"],
-    },
+    parameters: obj({ path: str() }, { open: true }),
   },
   {
     name: "replace_in_file",
     description:
       "Replace one exact occurrence of `old` with `new` in a file. `old` must appear exactly once; include enough surrounding lines to make it unique. Do not include line-number prefixes.",
-    input_schema: {
-      type: "object",
-      properties: {
-        path: { type: "string" },
-        old: { type: "string" },
-        new: { type: "string" },
-      },
-      required: ["path", "old", "new"],
-    },
+    parameters: obj({ path: str(), old: str(), new: str() }, { open: true }),
   },
   {
     name: "write_file",
     description: "Create or overwrite a file with the full content given.",
-    input_schema: {
-      type: "object",
-      properties: { path: { type: "string" }, content: { type: "string" } },
-      required: ["path", "content"],
-    },
+    parameters: obj({ path: str(), content: str() }, { open: true }),
   },
   {
     name: "run_tests",
     description:
       "Run the repository's test suite with the command its rules name. Returns passed and total counts, or pass or fail when the runner gives no count, and the failing tests.",
-    input_schema: { type: "object", properties: {} },
+    parameters: obj({}, { open: true }),
   },
   {
     name: SUBMIT,
     description: `Finish. Only accepted when the last run_tests came after your last edit and passed completely, the suite has more tests than before your edits (or, for a revision, no fewer), and a non-test source file differs from main. rootCauseOneLiner: at most ${ROOT_CAUSE_MAX_CHARS} characters. proposedFixOneLiner: at most ${FIX_MAX_CHARS} characters.`,
-    input_schema: {
-      type: "object",
-      properties: {
-        rootCauseOneLiner: { type: "string" },
-        proposedFixOneLiner: { type: "string" },
-        prTitle: { type: "string" },
-        prSummary: { type: "string" },
-      },
-      required: ["rootCauseOneLiner", "proposedFixOneLiner", "prTitle", "prSummary"],
-    },
+    parameters: obj(
+      { rootCauseOneLiner: str(), proposedFixOneLiner: str(), prTitle: str(), prSummary: str() },
+      { open: true },
+    ),
   },
 ];
+
+/** `submit` also taking the commit that introduced the bug, for a diagnosis. */
+const DIAGNOSE_SUBMIT = obj(
+  {
+    rootCauseOneLiner: str(),
+    proposedFixOneLiner: str(),
+    prTitle: str(),
+    prSummary: str(),
+    suspectCommit: opt(
+      str({
+        description:
+          "Optional. The sha of the commit in git_log that introduced this bug, only when blame shows it wrote the lines your fix changes and its diff shows it brought in the faulty behaviour. Omit it when unsure.",
+      }),
+    ),
+  },
+  { open: true },
+);
 
 const ReadInput = z.object({ path: z.string().min(1) });
 const ReplaceInput = z.object({ path: z.string().min(1), old: z.string().min(1), new: z.string() });
@@ -115,26 +127,6 @@ const SubmitInput = z.object({
   prSummary: z.string().trim().min(1).max(4000),
   suspectCommit: z.string().trim().max(64).optional(),
 });
-
-/** The tools with `submit` also taking the commit that introduced the bug, for a diagnosis. */
-const DIAGNOSE_TOOLS: Anthropic.Tool[] = TOOLS.map((tool) =>
-  tool.name === SUBMIT
-    ? {
-        ...tool,
-        input_schema: {
-          ...tool.input_schema,
-          properties: {
-            ...(tool.input_schema.properties as Record<string, unknown>),
-            suspectCommit: {
-              type: "string",
-              description:
-                "Optional. The sha of the commit in git_log that introduced this bug, only when blame shows it wrote the lines your fix changes and its diff shows it brought in the faulty behaviour. Omit it when unsure.",
-            },
-          },
-        },
-      }
-    : tool,
-);
 
 const MAX_READ_CHARS = 40_000;
 
@@ -311,7 +303,7 @@ class Session {
 }
 
 export interface RunAgentInput {
-  model: Model;
+  model: AgentModel;
   workspace: Workspace;
   system: string;
   firstMessage: string;
@@ -319,10 +311,165 @@ export interface RunAgentInput {
   maxTurns: number;
   signal: AbortSignal;
   ready?: Promise<void>;
-  /** Offer `submit` the suspect commit field (DIAGNOSE_TOOLS); otherwise it is dropped. */
+  /** Offer `submit` the suspect commit field (DIAGNOSE_SUBMIT); otherwise it is dropped. */
   askSuspect?: boolean;
-  onTurn?: (turn: number, reply: ModelReply) => void;
+  onTurn?: (turn: number, reply: TurnReport) => void;
   onTool?: (name: string, result: { ok: boolean; text: string }) => void;
+}
+
+/** What one run has come to so far: the tools and hooks write it, and it is the run's verdict. */
+interface RunState {
+  /** Model responses so far; error responses Durable retries do not count. */
+  responses: number;
+  /** The latest response's tool calls, and why the rest of them do not run once one failed or submit was accepted. */
+  round: { calls: Set<string>; skip?: string };
+  result?: AgentResult;
+  failure?: Error;
+}
+
+const NUDGE =
+  "No one will reply to text. Act now with the tools: make the edits, run_tests and submit in one turn.";
+const SKIPPED = "not run: an earlier call in this turn failed";
+const RUN_ENDED = "not run: the run has ended";
+
+/** Completes with `terminate`, which an afterTools hook asks for to end the run after its round. */
+const EndRun = defineTask<null, { phase: "end" }, AfterToolsDecision>({
+  name: "fixer.end-run",
+  version: 1,
+  initial: () => ({ phase: "end" }),
+  phases: {
+    end: (_task, runtime, context) =>
+      runtime.commit(
+        () => ({
+          status: "terminal",
+          outcome: { status: "completed", result: { terminate: true } },
+        }),
+        context,
+      ),
+  },
+  abort: (_task, runtime, context) =>
+    runtime.commit(() => ({ status: "terminal", outcome: { status: "aborted" } }), context),
+});
+
+const text = (value: string) => [{ type: "text" as const, text: value }];
+
+function resultText(result: ToolExecutionResult): string {
+  const output = (result.output ?? []).flatMap((part) => (part.type === "text" ? [part.text] : []));
+  if (output.length > 0) return output.join("");
+  return (result.diagnostics ?? []).map((diagnostic) => diagnostic.message).join("; ");
+}
+
+function hasCode(result: ToolExecutionResult, ...codes: string[]): boolean {
+  return (result.diagnostics ?? []).some((d) => d.code !== undefined && codes.includes(d.code));
+}
+
+/** The tools and the loop rules of one run, over its session and its state. */
+function fixerExtension(input: RunAgentInput, session: Session, state: RunState): Extension {
+  const gaveUp = () =>
+    new AgentFailed(`Agent gave up: no accepted fix after ${input.maxTurns} model turns`);
+  const tools = TOOLS.map((tool) =>
+    defineTool({
+      ...tool,
+      ...(tool.name === SUBMIT && input.askSuspect ? { parameters: DIAGNOSE_SUBMIT } : {}),
+      executionMode: "sequential",
+      // The tools bound their own output.
+      outputLimits: { maxBytes: Number.MAX_SAFE_INTEGER, maxLines: Number.MAX_SAFE_INTEGER },
+      execute: async (args: unknown): Promise<ToolExecutionResult> => {
+        // A reply that arrives after an abort must not edit a checkout that is being removed.
+        if (input.signal.aborted) throw abortError(input.signal);
+        // Held here as well as in the hooks: the tree a submit was accepted on is the tree that
+        // is committed, so nothing may run after it, whatever the Harness schedules.
+        if (state.result !== undefined || state.failure !== undefined) {
+          return { output: text(RUN_ENDED), isError: true };
+        }
+        try {
+          const outcome = await session.execute(tool.name, args);
+          if (!("submission" in outcome)) return { output: text(outcome.text) };
+          const { suspectCommit, ...submission } = outcome.submission;
+          state.result = {
+            submission:
+              input.askSuspect && suspectCommit ? { ...submission, suspectCommit } : submission,
+            tests: outcome.tests,
+            turns: state.responses,
+          };
+          state.round.skip = "not run: submit was accepted";
+          return { output: text("accepted") };
+        } catch (error) {
+          // Returned, not thrown: a thrown error reaches the model wrapped in harness tags.
+          if (error instanceof ToolError) return { output: text(error.message), isError: true };
+          state.failure ??= error instanceof Error ? error : new Error(String(error));
+          throw error;
+        }
+      },
+    }),
+  );
+  return defineExtension({
+    name: "fixer",
+    tools,
+    tasks: [EndRun],
+    sections: [section("system", () => input.system, { tag: false })],
+    hooks: [
+      hook(GenerationTask, {
+        afterResponse: (message: AssistantMessage) => {
+          const refused = message.rawStopReason === "refusal";
+          if (message.stopReason === "aborted" || (message.stopReason === "error" && !refused)) {
+            return;
+          }
+          state.responses++;
+          const calls = message.content.flatMap((part) => (part.type === "toolCall" ? [part] : []));
+          const { input: inputTokens, cacheRead, output } = message.usage;
+          input.onTurn?.(state.responses, {
+            stopReason: message.rawStopReason ?? message.stopReason,
+            tools: calls.map((call) => call.name),
+            usage: { input: inputTokens, cacheRead, output },
+          });
+          if (refused) state.failure ??= new AgentFailed("The model declined the task");
+          if (message.stopReason === "length") {
+            state.failure ??= new AgentFailed("The model reply hit max_tokens before finishing");
+          }
+          state.round = { calls: new Set(calls.map((call) => call.id)) };
+        },
+        onYield: () => {
+          if (state.result !== undefined || state.failure !== undefined) return undefined;
+          if (state.responses >= input.maxTurns) {
+            state.failure = gaveUp();
+            return undefined;
+          }
+          return { kind: "continue", continue: NUDGE };
+        },
+        afterTools: () => {
+          if (state.result === undefined && state.failure === undefined) {
+            if (state.responses < input.maxTurns) return undefined;
+            state.failure = gaveUp();
+          }
+          return { tasks: [hookTask(EndRun, null)] };
+        },
+      }),
+      hook(ToolTask, {
+        beforeTool: (call) =>
+          state.round.calls.has(call.id) && state.round.skip !== undefined
+            ? { block: state.round.skip }
+            : undefined,
+        afterTool: (call, result) => {
+          // Arguments are checked before beforeTool can block a call, so a skipped call may also
+          // come back unavailable or invalid.
+          const skipped = hasCode(result, "blocked", "invalid_arguments", "tool_unavailable");
+          if (skipped && state.round.skip !== undefined && state.round.calls.has(call.id)) {
+            // Without the diagnostic, the model gets the reason alone, not a harness-tagged block.
+            return { ...result, output: text(state.round.skip), isError: true, diagnostics: [] };
+          }
+          // An aborted call gets a second result from the Harness; it is logged once.
+          if (!hasCode(result, "aborted", "abandoned")) {
+            input.onTool?.(call.name, { ok: result.isError !== true, text: resultText(result) });
+          }
+          // Later calls in the same turn were planned assuming this one worked.
+          if (result.isError === true && state.round.calls.has(call.id))
+            state.round.skip ??= SKIPPED;
+          return undefined;
+        },
+      }),
+    ],
+  });
 }
 
 export async function runAgent(input: RunAgentInput): Promise<AgentResult> {
@@ -332,70 +479,61 @@ export async function runAgent(input: RunAgentInput): Promise<AgentResult> {
     input.signal,
     input.ready ?? Promise.resolve(),
   );
-  const messages: Anthropic.MessageParam[] = [{ role: "user", content: input.firstMessage }];
-  for (let turn = 1; turn <= input.maxTurns; turn++) {
+  const state: RunState = { responses: 0, round: { calls: new Set() } };
+  const extensions = [
+    fixerExtension(input, session, state),
+    ...(input.model.extension ? [input.model.extension] : []),
+  ];
+  const registry = createRegistry();
+  for (const extension of extensions) registry.install(extension);
+  const context = BACKGROUND_CONTEXT;
+  // A Harness per run: conversations cannot be deleted, so a shared one would grow with every run.
+  const harness = await Harness.open(
+    new MemoryStorage(),
+    {
+      models: input.model.models,
+      registry,
+      identity: { attribution: null },
+      settings: {
+        retry: { maxRetries: 2 },
+        compaction: { enabled: false },
+        toolExecution: "sequential",
+      },
+    },
+    context,
+  );
+  try {
     if (input.signal.aborted) throw abortError(input.signal);
-    const reply = await input.model.next({
-      system: input.system,
-      tools: input.askSuspect ? DIAGNOSE_TOOLS : TOOLS,
-      messages,
-      signal: input.signal,
-    });
-    input.onTurn?.(turn, reply);
-    if (reply.stop_reason === "refusal") throw new AgentFailed("The model declined the task");
-    if (reply.stop_reason === "max_tokens") {
-      throw new AgentFailed("The model reply hit max_tokens before finishing");
-    }
-    messages.push({ role: "assistant", content: reply.content });
-    const uses = reply.content.filter(
-      (block): block is Anthropic.ToolUseBlock => block.type === "tool_use",
+    const conversation = await harness.createConversation(
+      { ownership: { kind: "ownerless" }, agent: { model: input.model.ref, extensions } },
+      context,
     );
-    if (uses.length === 0) {
-      messages.push({
-        role: "user",
-        content:
-          "No one will reply to text. Act now with the tools: make the edits, run_tests and submit in one turn.",
-      });
-      continue;
-    }
-    const results: Anthropic.ToolResultBlockParam[] = [];
-    let skipping = false;
-    for (const use of uses) {
-      if (skipping) {
-        results.push(toolResult(use.id, "not run: an earlier call in this turn failed", true));
-        continue;
+    const onAbort = () => void conversation.abort(context);
+    input.signal.addEventListener("abort", onAbort, { once: true });
+    try {
+      const submission = await conversation.submit(
+        { type: "input", content: input.firstMessage },
+        context,
+      );
+      const settled = await submission.wait(context);
+      if (input.signal.aborted) {
+        await conversation.abort(context);
+        throw abortError(input.signal);
       }
-      // A reply that arrives after an abort must not edit a checkout that is being removed.
-      if (input.signal.aborted) throw abortError(input.signal);
-      try {
-        const outcome = await session.execute(use.name, use.input);
-        if ("submission" in outcome) {
-          input.onTool?.(use.name, { ok: true, text: "accepted" });
-          const { suspectCommit, ...submission } = outcome.submission;
-          return {
-            submission:
-              input.askSuspect && suspectCommit ? { ...submission, suspectCommit } : submission,
-            tests: outcome.tests,
-            turns: turn,
-          };
-        }
-        input.onTool?.(use.name, { ok: true, text: outcome.text });
-        results.push(toolResult(use.id, outcome.text, false));
-      } catch (error) {
-        if (!(error instanceof ToolError)) throw error;
-        input.onTool?.(use.name, { ok: false, text: error.message });
-        results.push(toolResult(use.id, error.message, true));
-        // Later calls in the same turn were planned assuming this one worked.
-        skipping = true;
-      }
+      if (state.result) return state.result;
+      if (state.failure) throw state.failure;
+      const detail = "detail" in settled ? settled.detail : undefined;
+      throw new Error(
+        typeof detail === "string"
+          ? detail
+          : `The agent run ended without a fix (${settled.status})`,
+      );
+    } finally {
+      input.signal.removeEventListener("abort", onAbort);
     }
-    messages.push({ role: "user", content: results });
+  } finally {
+    await harness.close(context);
   }
-  throw new AgentFailed(`Agent gave up: no accepted fix after ${input.maxTurns} model turns`);
-}
-
-function toolResult(id: string, content: string, isError: boolean): Anthropic.ToolResultBlockParam {
-  return { type: "tool_result", tool_use_id: id, content, ...(isError ? { is_error: true } : {}) };
 }
 
 export function abortError(signal: AbortSignal): AgentFailed {

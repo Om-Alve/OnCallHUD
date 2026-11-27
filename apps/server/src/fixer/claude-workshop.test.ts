@@ -4,15 +4,18 @@ import { join } from "node:path";
 import type { AlertFacts, Incident, Proposal } from "@oncall-hud/protocol";
 import { afterEach, describe, expect, it } from "vitest";
 import type { WorkContext } from "../workshop";
-import type { Model } from "./agent";
+import type { AgentModel } from "./agent";
 import { ClaudeWorkshop, type PullRequestOpener } from "./claude-workshop";
 import {
   bareRepo,
   branches,
   call,
   commitTo,
+  firstMessage,
   git,
+  HangingModel,
   policyFile,
+  removeTestModels,
   removeTestRepos,
   ScriptedModel,
   SHELL_REPO,
@@ -146,22 +149,14 @@ class FakeOpener implements PullRequestOpener {
   }
 }
 
-/** Waits until a model call arrives, then never answers until the call is aborted. */
-class HangingModel implements Model {
-  called = false;
-  next({ signal }: { signal: AbortSignal }) {
-    this.called = true;
-    return new Promise<never>((_, reject) =>
-      signal.addEventListener("abort", () => reject(signal.reason), { once: true }),
-    );
-  }
-}
-
 /** Delegates to whichever model a test puts in place. */
-class SwitchModel implements Model {
-  constructor(public current: Model) {}
-  next(input: Parameters<Model["next"]>[0]) {
-    return this.current.next(input);
+class SwitchModel implements AgentModel {
+  constructor(public current: AgentModel) {}
+  get models() {
+    return this.current.models;
+  }
+  get ref() {
+    return this.current.ref;
   }
 }
 
@@ -171,6 +166,7 @@ afterEach(async () => {
   await Promise.all(workshops.splice(0).map((workshop) => workshop.releaseAll()));
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
   removeTestRepos();
+  removeTestModels();
 });
 
 function tempDir(prefix: string): string {
@@ -179,7 +175,7 @@ function tempDir(prefix: string): string {
   return dir;
 }
 
-function setup(remote: string, model: Model, opener = new FakeOpener()) {
+function setup(remote: string, model: AgentModel, opener = new FakeOpener()) {
   const parentDir = tempDir("oncall-workshop-test-");
   const logged: string[] = [];
   const workshop = new ClaudeWorkshop({
@@ -285,8 +281,8 @@ describe("ClaudeWorkshop.diagnose", () => {
     expect(opener.opened[0]?.body).toContain(
       `**Suspect commit:** ${bug.slice(0, 7)} Read the first price directly`,
     );
-    const prompt = model.requests[0]?.[0]?.content;
-    expect(typeof prompt === "string" && prompt).toContain(
+    const prompt = firstMessage(model.requests[0]);
+    expect(prompt).toContain(
       `${bug.slice(0, 7)} Read the first price directly | 2:   return items[0].price;`,
     );
     // Kept for a revision or a re-test of the same PR.
@@ -437,10 +433,8 @@ describe("ClaudeWorkshop.revise", () => {
       "fix running Claude revising the fix...",
       "fix done Updated PR #41 · tests 2/2 ✓",
     ]);
-    const prompt = revision.requests[0]?.[0]?.content;
-    expect(typeof prompt === "string" && prompt).toContain(
-      'Revision requested by the on-call engineer: "Also log a warning"',
-    );
+    const prompt = firstMessage(revision.requests[0]);
+    expect(prompt).toContain('Revision requested by the on-call engineer: "Also log a warning"');
   }, 30_000);
 
   it("hands a conflict with main to the agent and refuses a submit that leaves markers", async () => {
@@ -485,8 +479,8 @@ describe("ClaudeWorkshop.revise", () => {
       resolved,
     );
     expect(revised.testedOn).toBe(moved);
-    const prompt = revision.requests[0]?.[0]?.content;
-    expect(typeof prompt === "string" && prompt).toContain(
+    const prompt = firstMessage(revision.requests[0]);
+    expect(prompt).toContain(
       "Main was merged into the fix branch first and conflicted in src/first.mjs.",
     );
   }, 30_000);
