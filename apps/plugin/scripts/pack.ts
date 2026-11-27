@@ -1,11 +1,12 @@
 import { spawnSync } from "node:child_process";
 import { mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
-import { HUD_TOKEN_PATTERN } from "@oncall-hud/protocol";
+import { PAIR_START_PATH } from "@oncall-hud/protocol";
 import { parseConfig } from "../src/config";
 
 // Builds the plugin for one server and packs it into an .ehpk whose network whitelist is exactly
-// that server's origin. Nothing here logs in or uploads.
+// that server's origin. The server's address is the only value fixed at build time: the glasses
+// pair with that server on first launch and keep their own token. Nothing here logs in or uploads.
 
 const PLUGIN_DIR = resolve(import.meta.dirname, "..");
 const DIST = join(PLUGIN_DIR, "dist");
@@ -49,18 +50,9 @@ const serverUrl = process.env.VITE_SERVER_URL;
 if (serverUrl === undefined || serverUrl === "") {
   fail("set VITE_SERVER_URL to the server the glasses will reach, e.g. https://hud.example.com");
 }
-const hudToken = process.env.VITE_HUD_TOKEN;
-if (hudToken === undefined || !HUD_TOKEN_PATTERN.test(hudToken)) {
-  fail(
-    "set VITE_HUD_TOKEN to the server's HUD_TOKEN (32 or more letters, digits, - or _); the server refuses the plugin without it",
-  );
-}
-const { httpBase } = parseConfig(serverUrl, hudToken);
+const { httpBase } = parseConfig(serverUrl);
 
-run(join(PLUGIN_DIR, "node_modules/.bin/vite"), ["build"], {
-  VITE_SERVER_URL: serverUrl,
-  VITE_HUD_TOKEN: hudToken,
-});
+run(join(PLUGIN_DIR, "node_modules/.bin/vite"), ["build"], { VITE_SERVER_URL: serverUrl });
 
 const built = files(DIST).map((f) => relative(DIST, f));
 if (built.some((f) => f.includes("probe"))) fail(`the build contains the probe page: ${built}`);
@@ -72,6 +64,7 @@ for (const devOnly of ["[page] ", "[effect] "]) {
   if (bundle.includes(devOnly)) fail(`the build still logs "${devOnly.trim()}" lines`);
 }
 if (!bundle.includes(httpBase)) fail(`the build does not contain the server origin ${httpBase}`);
+if (!bundle.includes(PAIR_START_PATH)) fail("the build cannot pair: it has no pairing request");
 
 const manifest = JSON.parse(readFileSync(join(PLUGIN_DIR, "app.json"), "utf8")) as Manifest;
 const network = manifest.permissions.find((p): p is NetworkPermission => p.name === "network");

@@ -17,6 +17,7 @@
     "sim:standby": "pnpm --filter @oncall-hud/plugin sim:standby",
     "sim:probe": "pnpm --filter @oncall-hud/plugin sim:probe",
     "demo:reset": "pnpm --filter @oncall-hud/server demo:reset",
+    "demo:crash": "pnpm --filter @oncall-hud/server demo:crash",
     "demo:tunnel": "pnpm --filter @oncall-hud/server demo:tunnel",
     "demo:app": "pnpm --filter @oncall-hud/server demo:app",
     "demo:up": "pnpm --filter @oncall-hud/server demo:up",
@@ -26,6 +27,7 @@
     "sim:e2e": "pnpm --filter @oncall-hud/plugin run sim:e2e",
     "sim:restore": "pnpm --filter @oncall-hud/plugin run sim:restore",
     "sim:build": "pnpm --filter @oncall-hud/plugin run sim:build",
+    "sim:pair": "pnpm --filter @oncall-hud/plugin run sim:pair",
     "sim:live": "pnpm --filter @oncall-hud/plugin run sim:live",
     "plugin:pack": "pnpm --filter @oncall-hud/plugin run pack"
   },

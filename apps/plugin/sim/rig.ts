@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { bearer } from "@oncall-hud/protocol";
 import { type ExtraRoute, ScriptedHub, type Snapshot } from "./hub";
+import { approveCode, codeOnPage, listDevices, pairDevice, revokeDevices } from "./owner";
 
 const PLUGIN_DIR = resolve(import.meta.dirname, "..");
 export const ARTIFACTS_DIR = resolve(PLUGIN_DIR, "../../artifacts/sim");
@@ -67,14 +68,21 @@ export interface ServerRigOptions {
   port: number;
   /** The server's whole environment besides PATH and HOME, so no credential leaks in from the shell. */
   env: Record<string, string>;
+  /** "manual" leaves the plugin on its pairing screen for the body to pair; by default the rig
+   * approves the code the lens shows before the body runs. */
+  pairing?: "auto" | "manual";
 }
+
+/** The name the rig pairs the simulator's glasses under. */
+export const SIM_DEVICE_NAME = "Sim G2";
 
 export interface BaseRig {
   /** Where the plugin connects: the scripted hub or the real server. */
   serverUrl: string;
-  /** The HUD token the plugin was built with and the backend requires. */
-  hudToken: string;
-  /** The Authorization header for the backend's /api routes. */
+  /** OWNER_SECRET of the backend, or null for the scripted hub, which approves codes itself. */
+  ownerSecret: string | null;
+  /** The Authorization header for the backend's /api routes: a device the rig paired for itself,
+   * not the plugin's. */
   apiHeaders: Record<string, string>;
   input(action: InputAction): Promise<void>;
   screenshot(name: string): Promise<string>;
@@ -251,7 +259,8 @@ function parseLine<T>(entry: ConsoleEntry, prefix: string): T | null {
 
 function makeRig(
   serverUrl: string,
-  hudToken: string,
+  ownerSecret: string | null,
+  apiToken: string,
   relaunchSimulator: () => Promise<void>,
 ): BaseRig {
   const consoleSince = async (since = -1): Promise<ConsoleEntry[]> => {
@@ -278,8 +287,8 @@ function makeRig(
 
   const rig: BaseRig = {
     serverUrl,
-    hudToken,
-    apiHeaders: bearer(hudToken),
+    ownerSecret,
+    apiHeaders: bearer(apiToken),
     async input(action) {
       await automation("/api/input", {
         method: "POST",
@@ -341,15 +350,44 @@ async function saveConsole(name: string): Promise<void> {
 
 interface Backend {
   url: string;
-  hudToken: string;
+  ownerSecret: string | null;
   start(processes: Processes): Promise<void>;
   stop(): Promise<void>;
+  /** A device token for the rig's own /api requests, once the backend is up. */
+  apiToken(): Promise<string>;
+  /** Pairs the plugin on the lens the way its owner would, before the body runs; absent when the
+   * body pairs it. */
+  pairPlugin?(rig: BaseRig): Promise<void>;
   /** A last check after the body passed. */
   verify?(): Promise<void>;
 }
 
-/** A fresh token per run, so a pass shows the plugin presented the one it was built with. */
-const runToken = () => randomBytes(24).toString("hex");
+/** A fresh owner secret per run of the real server. */
+const runSecret = () => randomBytes(24).toString("hex");
+
+/** Approves the code the plugin shows on the lens (read from its "[page]" line) with the owner
+ * secret, and waits until the server lists the glasses as connected. */
+async function pairOnServer(rig: BaseRig, ownerSecret: string, since: number): Promise<void> {
+  // Glasses an earlier run paired under this name are sent back to pairing, so every run shows a
+  // code, also against a server that outlives runs.
+  await revokeDevices(rig.serverUrl, ownerSecret, SIM_DEVICE_NAME);
+  const page = await rig.waitForPage(
+    "the pairing screen with a code",
+    since,
+    (p) => p.screen === "pair" && codeOnPage(p.texts) !== undefined,
+  );
+  const code = codeOnPage(page.texts) as string;
+  await approveCode(rig.serverUrl, ownerSecret, code, SIM_DEVICE_NAME);
+  await rig.waitFor(
+    "the paired glasses to connect",
+    async () =>
+      (await listDevices(rig.serverUrl, ownerSecret)).some(
+        (d) => d.name === SIM_DEVICE_NAME && d.connected > 0,
+      ),
+    { timeoutMs: 20000 },
+  );
+  rig.pass(`paired the glasses with code ${code} through the owner API`);
+}
 
 const BUILD_DIR = join(ARTIFACTS_DIR, "build");
 
@@ -391,15 +429,12 @@ async function run<R>(
     if (app === "build") {
       execFileSync(vite, ["build", "--outDir", BUILD_DIR, "--emptyOutDir"], {
         cwd: PLUGIN_DIR,
-        env: { ...process.env, VITE_SERVER_URL: backend.url, VITE_HUD_TOKEN: backend.hudToken },
+        env: { ...process.env, VITE_SERVER_URL: backend.url },
         stdio: "ignore",
       });
       processes.start("vite", vite, ["preview", "--outDir", BUILD_DIR, ...listen], {});
     } else {
-      processes.start("vite", vite, listen, {
-        VITE_SERVER_URL: backend.url,
-        VITE_HUD_TOKEN: backend.hudToken,
-      });
+      processes.start("vite", vite, listen, { VITE_SERVER_URL: backend.url });
     }
     const appUrl = `http://127.0.0.1:${VITE_PORT}${path ?? "/"}`;
     await poll("the Vite server", async () => (await fetch(appUrl)).ok, { timeoutMs: 20000 });
@@ -437,7 +472,9 @@ async function run<R>(
       await launchSimulator();
     };
 
-    await body(makeBody(makeRig(backend.url, backend.hudToken, relaunch)));
+    const rig = makeRig(backend.url, backend.ownerSecret, await backend.apiToken(), relaunch);
+    await backend.pairPlugin?.(rig);
+    await body(makeBody(rig));
     await backend.verify?.();
     console.log(`${name}: PASS`);
   } catch (error) {
@@ -461,8 +498,7 @@ export async function runScenario(
   body: (rig: Rig) => Promise<void>,
 ): Promise<void> {
   const port = hubPort();
-  const hudToken = runToken();
-  const hub = new ScriptedHub(port, options.snapshot, hudToken, options.extraRoute);
+  const hub = new ScriptedHub(port, options.snapshot, options.extraRoute);
   const hubUrl = `http://127.0.0.1:${port}`;
   await run(
     name,
@@ -470,19 +506,39 @@ export async function runScenario(
     options.app ?? "dev",
     {
       url: hubUrl,
-      hudToken,
+      ownerSecret: null,
       async start() {
         await assertPortFree(port, "scripted hub");
         await hub.start();
       },
       stop: () => hub.stop(),
+      apiToken: async () => hub.issue("sim rig"),
+      // A production build logs no "[page]" lines, so the code comes from the hub that issued it.
+      async pairPlugin(rig) {
+        const code = await rig.waitFor(
+          "a pairing code from the plugin",
+          () => hub.pendingCodes()[0],
+          {
+            timeoutMs: 30000,
+          },
+        );
+        hub.approve(code, SIM_DEVICE_NAME);
+        await rig.waitFor("the paired plugin's socket", () => hub.clients > 0, {
+          timeoutMs: 20000,
+        });
+        // The token a previous run left in the WebView is refused before the plugin pairs.
+        const stale = hub.refused.splice(0);
+        rig.pass(
+          `paired the plugin with code ${code}${stale.length > 0 ? ` (its stale token was refused ${stale.length}×)` : ""}`,
+        );
+      },
       async verify() {
         if (hub.refused.length > 0) {
-          throw new Error(`the hub refused requests without the HUD token: ${hub.refused}`);
+          throw new Error(`the hub refused requests without a device token: ${hub.refused}`);
         }
-        if (hub.authorized.sockets === 0) throw new Error("no socket presented the HUD token");
+        if (hub.authorized.sockets === 0) throw new Error("no socket presented a device token");
         console.log(
-          `  ok  every request carried the HUD token (${hub.authorized.sockets} sockets, ${hub.authorized.api} /api requests, 0 refused)`,
+          `  ok  every request after pairing carried the device token (${hub.authorized.sockets} sockets, ${hub.authorized.api} /api requests, 0 refused)`,
         );
       },
     },
@@ -499,7 +555,7 @@ export async function runServerScenario(
 ): Promise<void> {
   const url = `http://127.0.0.1:${options.port}`;
   const serverDir = resolve(PLUGIN_DIR, "../server");
-  const hudToken = runToken();
+  const ownerSecret = runSecret();
   let stateDir: string | undefined;
   await run(
     name,
@@ -507,11 +563,16 @@ export async function runServerScenario(
     "dev",
     {
       url,
-      hudToken,
+      ownerSecret,
+      apiToken: () => pairDevice(url, ownerSecret, "sim rig"),
+      ...(options.pairing === "manual"
+        ? {}
+        : { pairPlugin: (rig: BaseRig) => pairOnServer(rig, ownerSecret, -1) }),
       async start(processes) {
         await assertPortFree(options.port, "server");
-        // A state file of its own: the default one is the developer's, and an incident left open
-        // there by an earlier run would be restored into this one.
+        // A state file of its own, and the devices file beside it: the defaults are the
+        // developer's, and an incident left open there by an earlier run would be restored into
+        // this one.
         stateDir = mkdtempSync(join(tmpdir(), "oncall-sim-"));
         processes.start(
           "server",
@@ -520,17 +581,14 @@ export async function runServerScenario(
           {
             ...options.env,
             PORT: String(options.port),
-            HUD_TOKEN: hudToken,
+            OWNER_SECRET: ownerSecret,
             STATE_FILE: join(stateDir, "state.json"),
           },
           { cwd: serverDir, inheritEnv: false },
         );
-        await poll(
-          "the OnCall server",
-          async () =>
-            (await fetch(`${url}/api/incidents/active`, { headers: bearer(hudToken) })).ok,
-          { timeoutMs: 20000 },
-        );
+        await poll("the OnCall server", async () => (await fetch(`${url}/healthz`)).ok, {
+          timeoutMs: 20000,
+        });
       },
       async stop() {
         if (stateDir !== undefined) rmSync(stateDir, { recursive: true, force: true });
@@ -542,11 +600,12 @@ export async function runServerScenario(
 }
 
 /** Like runServerScenario, against a server that is already running; it is neither started,
- * stopped nor reset here. */
+ * stopped nor reset here. The rig pairs the glasses and itself with the server's OWNER_SECRET,
+ * revoking the devices an earlier run paired under the same names. */
 export async function runLiveScenario(
   name: string,
   serverUrl: string,
-  hudToken: string,
+  ownerSecret: string,
   body: (rig: BaseRig) => Promise<void>,
 ): Promise<void> {
   await run(
@@ -555,30 +614,35 @@ export async function runLiveScenario(
     "dev",
     {
       url: serverUrl,
-      hudToken,
+      ownerSecret,
       async start() {
-        let status = 0;
         try {
           await poll(
             `the server at ${serverUrl}`,
-            async () => {
-              status = (
-                await fetch(`${serverUrl}/api/incidents/active`, { headers: bearer(hudToken) })
-              ).status;
-              return status === 200 || status === 401;
+            async () => (await fetch(`${serverUrl}/healthz`)).ok,
+            {
+              timeoutMs: 5000,
             },
-            { timeoutMs: 5000 },
           );
         } catch {
           throw new Error(
             `no OnCall server answers at ${serverUrl}; start the live stack first (pnpm demo:up)`,
           );
         }
-        if (status === 401) {
-          throw new Error(`the server at ${serverUrl} refused HUD_TOKEN from oncall-hud/.env`);
+        try {
+          await listDevices(serverUrl, ownerSecret);
+        } catch (error) {
+          throw new Error(
+            `the server at ${serverUrl} refused OWNER_SECRET from oncall-hud/.env: ${String(error)}`,
+          );
         }
       },
       async stop() {},
+      async apiToken() {
+        await revokeDevices(serverUrl, ownerSecret, "sim:live rig");
+        return pairDevice(serverUrl, ownerSecret, "sim:live rig");
+      },
+      pairPlugin: (rig) => pairOnServer(rig, ownerSecret, -1),
     },
     (base) => base,
     body,

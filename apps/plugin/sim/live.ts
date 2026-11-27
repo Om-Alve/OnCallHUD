@@ -12,6 +12,7 @@ import {
   hudSocketProtocols,
   type Incident,
   parseServerMessage,
+  tokenFromAuthorization,
   VOICE_SAMPLE_RATE,
 } from "@oncall-hud/protocol";
 import { WebSocket } from "ws";
@@ -34,13 +35,15 @@ if (!Number.isFinite(COCKPIT_DEADLINE_S) || COCKPIT_DEADLINE_S <= 0) {
   console.error("--cockpit-deadline takes a number of seconds, e.g. --cockpit-deadline 60");
   process.exit(1);
 }
-// Only HUD_TOKEN is read from .env, so no other credential enters this process or Vite.
-const HUD_TOKEN = process.env.HUD_TOKEN || readEnvValue(ENV_FILE, "HUD_TOKEN");
-if (!HUD_TOKEN) {
-  console.error("sim:live needs HUD_TOKEN, from the environment or oncall-hud/.env");
+// Only OWNER_SECRET is read from .env, so no other credential enters this process or Vite. The rig
+// pairs the glasses and itself with it.
+const OWNER_SECRET = process.env.OWNER_SECRET || readEnvValue(ENV_FILE, "OWNER_SECRET");
+if (!OWNER_SECRET) {
+  console.error("sim:live needs OWNER_SECRET, from the environment or oncall-hud/.env");
   process.exit(1);
 }
-const AUTH = bearer(HUD_TOKEN);
+/** The rig's own device token, set once the rig has paired itself. */
+let rigToken = "";
 const pad = (n: number) => String(n).padStart(2, "0");
 const now = new Date();
 // Local time, so the screenshots sort by run and match the console's clock.
@@ -61,7 +64,7 @@ function fail(message: string): never {
 
 async function active(): Promise<BoardMessage> {
   const parsed = parseServerMessage(
-    await (await fetch(`${SERVER}/api/incidents/active`, { headers: AUTH })).json(),
+    await (await fetch(`${SERVER}/api/incidents/active`, { headers: bearer(rigToken) })).json(),
   );
   if (!parsed.ok) fail(`the server's board does not parse: ${parsed.error}`);
   if (parsed.message.type !== "BOARD") fail(`the server answered ${parsed.message.type}`);
@@ -88,7 +91,8 @@ async function page(
   });
 }
 
-await runLiveScenario(`sim:live${REJECT ? " --reject" : ""}`, SERVER, HUD_TOKEN, async (rig) => {
+await runLiveScenario(`sim:live${REJECT ? " --reject" : ""}`, SERVER, OWNER_SECRET, async (rig) => {
+  rigToken = tokenFromAuthorization(rig.apiHeaders.Authorization) ?? "";
   let triggeredAt = 0;
   const since = () =>
     triggeredAt === 0
@@ -126,7 +130,7 @@ await runLiveScenario(`sim:live${REJECT ? " --reject" : ""}`, SERVER, HUD_TOKEN,
   triggeredAt = Date.now();
   const response = await fetch(`${SERVER}/api/demo/trigger-crash`, {
     method: "POST",
-    headers: AUTH,
+    headers: bearer(rigToken),
   });
   const trigger = (await response.json()) as { mode?: string; crashes?: number; error?: string };
   if (response.status !== 202 || trigger.mode !== "live") {
@@ -216,7 +220,7 @@ await runLiveScenario(`sim:live${REJECT ? " --reject" : ""}`, SERVER, HUD_TOKEN,
     const pcm = spokenPcm();
     const socketUrl = new URL("/ws/hud", SERVER);
     socketUrl.protocol = socketUrl.protocol === "https:" ? "wss:" : "ws:";
-    const socket = new WebSocket(socketUrl, hudSocketProtocols(HUD_TOKEN));
+    const socket = new WebSocket(socketUrl, hudSocketProtocols(rigToken));
     await new Promise<void>((resolve, reject) => {
       socket.once("open", () => resolve());
       socket.once("error", reject);
