@@ -233,9 +233,9 @@ async function waitUntil(check: () => boolean, ms: number): Promise<boolean> {
   return true;
 }
 
-async function stopGroup(pid: number): Promise<void> {
+async function stopGroup(pid: number, signal: "SIGTERM" | "SIGKILL" = "SIGTERM"): Promise<void> {
   if (pid <= 0 || !ours(pid)) return;
-  signalGroup(pid, "SIGTERM");
+  signalGroup(pid, signal);
   if (!(await waitUntil(() => !groupAlive(pid), STOP_GRACE_MS))) {
     signalGroup(pid, "SIGKILL");
     await waitUntil(() => !groupAlive(pid), STOP_GRACE_MS);
@@ -278,14 +278,18 @@ export function exitedOnItsOwn(cfg: StackConfig, started: Started): boolean {
   return recorded !== undefined && recorded.pid === started.child.pid;
 }
 
-/** Stops one member and forgets it, whoever started it. */
-export async function stopMember(cfg: StackConfig, name: MemberName): Promise<void> {
+/** Stops one member and forgets it, whoever started it. SIGKILL stops it the way a crash would. */
+export async function stopMember(
+  cfg: StackConfig,
+  name: MemberName,
+  signal: "SIGTERM" | "SIGKILL" = "SIGTERM",
+): Promise<void> {
   const stack = readStack(cfg);
   const member = stack?.members.find((m) => m.name === name);
   if (!stack || !member) return;
   // Forgotten first, so demo:up does not take the exit for a crash.
   writeStack(cfg, { ...stack, members: stack.members.filter((m) => m !== member) });
-  await stopGroup(member.pid);
+  await stopGroup(member.pid, signal);
 }
 
 /**
