@@ -64,6 +64,8 @@ export function diagnoseMessage(input: {
   repoPathOf: (frame: StackFrame) => string | undefined;
   context: RepoContext;
   runbook: RunbookMatch | undefined;
+  /** What runs and what is protected in this repository, from its policy file. */
+  rules: string;
 }): string {
   const { alert, crash, context, runbook } = input;
   const stack = (alert.stack ?? [])
@@ -93,6 +95,7 @@ export function diagnoseMessage(input: {
       ? [untrusted("latest_commit_touching_crash_file", context.latestCrashCommitDiff.trim())]
       : []),
     `Test files: ${context.testFiles.join(", ") || "(none)"}`,
+    input.rules,
     ...context.shownFiles.map(shown),
     "Fix it now: edits, a regression test, run_tests and submit, all in this turn.",
   ];
@@ -106,12 +109,14 @@ export function tweakMessage(input: {
   diff: string;
   shownFiles: { path: string; content: string }[];
   testFiles: string[];
+  rules: string;
 }): string {
   return [
     `Revision requested by the on-call engineer: "${input.instruction}"`,
     `Current one-liners: cause "${input.rootCause}", fix "${input.fix}".`,
     untrusted("current_diff_against_main", input.diff.trim()),
     `Test files: ${input.testFiles.join(", ") || "(none)"}`,
+    input.rules,
     ...input.shownFiles.map(shown),
     "Apply the revision now: edits, run_tests and submit, all in this turn.",
   ].join("\n\n");

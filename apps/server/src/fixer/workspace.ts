@@ -1,8 +1,18 @@
 import { spawn } from "node:child_process";
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { parseTapSummary, type TestSummary, tapFailures } from "./tap";
+import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
+import {
+  type CommandSpec,
+  DEFAULT_POLICY,
+  POLICY_MAX_BYTES,
+  parseRepoPolicy,
+  protectingGlob,
+  REPO_POLICY_FILE,
+  type RepoPolicy,
+  RepoPolicyError,
+} from "./repo-policy";
+import { readTestRun, type TestRun } from "./test-report";
 
 export interface RunResult {
   code: number | null;
@@ -61,7 +71,7 @@ export function run(command: string, args: string[], options: RunOptions): Promi
   });
 }
 
-/** Only what npm and node need; no tokens or keys reach code that runs in the workspace. */
+/** Only what the toolchains need; no tokens or keys reach code that runs in the workspace. */
 export function sandboxEnv(): Record<string, string> {
   const env: Record<string, string> = {};
   for (const key of ["PATH", "HOME", "TMPDIR", "LANG", "SystemRoot"]) {
@@ -73,51 +83,67 @@ export function sandboxEnv(): Record<string, string> {
   return env;
 }
 
-export interface TestRun extends TestSummary {
-  ok: boolean;
-  failures: string;
-  timedOut: boolean;
-}
-
 export class PathRejected extends Error {}
 
-const LOCKFILES = new Set([
+/** Manifests, lockfiles and package-manager config: no dependency or script changes. */
+const PROTECTED_FILES = new Set([
+  "package.json",
+  ".npmrc",
   "package-lock.json",
   "npm-shrinkwrap.json",
   "pnpm-lock.yaml",
   "yarn.lock",
   "bun.lockb",
+  "go.mod",
+  "go.sum",
+  "pyproject.toml",
+  "setup.py",
+  "setup.cfg",
+  "Pipfile",
+  "Pipfile.lock",
+  "poetry.lock",
+  "uv.lock",
+  "Cargo.toml",
+  "Cargo.lock",
+  "Gemfile",
+  "Gemfile.lock",
 ]);
-const PROTECTED_FILES = new Set(["package.json", ".npmrc", ...LOCKFILES]);
+
+function isProtectedManifest(name: string): boolean {
+  return PROTECTED_FILES.has(name) || /^requirements.*\.txt$/.test(name);
+}
 
 export function isTestFile(path: string): boolean {
-  return /(^|\/)(test|tests|__tests__)\//.test(path) || /\.(test|spec)\.[cm]?[jt]sx?$/.test(path);
+  return (
+    /(^|\/)(test|tests|__tests__|spec)\//.test(path) ||
+    /\.(test|spec)\.[cm]?[jt]sx?$/.test(path) ||
+    /_test\.(go|py)$/.test(path) ||
+    /(^|\/)test_[^/]*\.py$/.test(path) ||
+    /_spec\.rb$/.test(path)
+  );
 }
 
 export interface WorkspaceOptions {
   /** Extra git environment, e.g. authentication for the remote. */
   gitEnv: Record<string, string>;
-  installArgs?: string[];
-  testTimeoutMs?: number;
   /** Where checkouts are made; the system temp directory by default. */
   parentDir?: string;
 }
-
-export const DEFAULT_INSTALL_ARGS = [
-  "ci",
-  "--ignore-scripts",
-  "--no-audit",
-  "--no-fund",
-  "--prefer-offline",
-];
 
 export class Workspace {
   private constructor(
     readonly root: string,
     private readonly options: WorkspaceOptions,
+    /** Read from the base branch on the remote, never from files the agent can edit. */
+    readonly policy: RepoPolicy,
+    /** The policy file and repository files its commands name, which the agent may not edit. */
+    private readonly commandFiles: Set<string>,
   ) {}
 
-  /** Shallow-clones `branch` into a new temp directory; also fetches `base` when it differs. */
+  /**
+   * Shallow-clones `branch` into a new temp directory, also fetches `base` when it differs,
+   * and reads the repository's policy file from `base` as the remote has it.
+   */
   static async clone(input: {
     remoteUrl: string;
     branch: string;
@@ -128,58 +154,78 @@ export class Workspace {
     const root = await realpath(
       await mkdtemp(join(input.options.parentDir ?? tmpdir(), "oncall-fix-")),
     );
-    const workspace = new Workspace(root, input.options);
-    await workspace.git(
-      ["clone", "-q", "--depth", "20", "--branch", input.branch, input.remoteUrl, root],
-      { cwd: tmpdir(), signal: input.signal },
-    );
-    if (input.branch !== input.base) {
-      await workspace.git(
-        [
+    const git = (args: string[], cwd = root) =>
+      runGit(args, { cwd, gitEnv: input.options.gitEnv, signal: input.signal });
+    try {
+      await git(
+        ["clone", "-q", "--depth", "20", "--branch", input.branch, input.remoteUrl, root],
+        tmpdir(),
+      );
+      if (input.branch !== input.base) {
+        await git([
           "fetch",
           "-q",
           "--depth",
           "20",
           "origin",
           `${input.base}:refs/remotes/origin/${input.base}`,
-        ],
-        { signal: input.signal },
-      );
+        ]);
+      }
+      const policy = await readPolicy(git, input.base);
+      const tracked = new Set((await git(["ls-files"])).split("\n"));
+      const commandFiles = new Set([REPO_POLICY_FILE]);
+      for (const arg of [...(policy.install?.command ?? []), ...policy.test.command]) {
+        const path = posix.normalize(arg);
+        if (tracked.has(path)) commandFiles.add(path);
+      }
+      return new Workspace(root, input.options, policy, commandFiles);
+    } catch (error) {
+      await rm(root, { recursive: true, force: true });
+      throw error;
     }
-    return workspace;
   }
 
   async install(signal?: AbortSignal): Promise<void> {
-    const result = await run("npm", this.options.installArgs ?? DEFAULT_INSTALL_ARGS, {
-      cwd: this.root,
-      env: sandboxEnv(),
-      timeoutMs: 120_000,
-      signal,
+    const install = this.policy.install;
+    if (!install) return;
+    const label = install.command.slice(0, 2).join(" ");
+    const result = await this.runCommand(install, signal).catch((error: unknown) => {
+      throw new Error(`${label} could not start: ${errorText(error)}`);
     });
+    if (result.timedOut) {
+      throw new Error(`${label} timed out after ${install.timeoutMs / 1000}s`);
+    }
     if (result.code !== 0) {
       const npmError = result.output.split("\n").find((line) => /^npm (ERR!|error) /.test(line));
-      throw new Error(`npm ci failed: ${npmError?.trim() ?? lastLine(result.output)}`);
+      throw new Error(`${label} failed: ${npmError?.trim() ?? lastLine(result.output)}`);
     }
   }
 
   async runTests(signal?: AbortSignal): Promise<TestRun> {
-    const result = await run("npm", ["test"], {
+    const { report } = this.policy.test;
+    try {
+      return readTestRun(report, await this.runCommand(this.policy.test, signal));
+    } catch (error) {
+      return {
+        passed: 0,
+        failed: 0,
+        total: 0,
+        ok: false,
+        counted: report !== "exit-code",
+        failures: `${this.policy.test.command[0]} could not start: ${errorText(error)}`,
+        timedOut: false,
+      };
+    }
+  }
+
+  private runCommand(spec: CommandSpec, signal: AbortSignal | undefined): Promise<RunResult> {
+    const [program, ...args] = spec.command as [string, ...string[]];
+    return run(program, args, {
       cwd: this.root,
       env: sandboxEnv(),
-      timeoutMs: this.options.testTimeoutMs ?? 60_000,
-      signal,
+      timeoutMs: spec.timeoutMs,
+      ...(signal ? { signal } : {}),
     });
-    const summary = parseTapSummary(result.output) ?? { passed: 0, failed: 0, total: 0 };
-    const ok =
-      result.code === 0 &&
-      summary.total > 0 &&
-      summary.failed === 0 &&
-      summary.passed === summary.total;
-    const failures = ok
-      ? ""
-      : tapFailures(result.output) ||
-        (result.timedOut ? "the test run timed out" : result.output.slice(-2000));
-    return { ...summary, ok, failures, timedOut: result.timedOut };
   }
 
   /** Resolves a model-supplied path; throws PathRejected when it leaves the workspace. */
@@ -201,14 +247,33 @@ export class Workspace {
     const parts = relativePath.split(sep);
     if (parts[0] === ".git") throw new PathRejected(`${path} is inside .git`);
     if (intent === "write") {
-      if (parts.includes("node_modules")) throw new PathRejected(`${path} is inside node_modules`);
-      if (PROTECTED_FILES.has(basename(relativePath))) {
-        throw new PathRejected(
-          `${basename(relativePath)} may not be changed: no dependency or script changes`,
-        );
+      // Through a symlink the real file may be a protected one under another name.
+      for (const target of new Set([
+        parts.join("/"),
+        relative(this.root, real).split(sep).join("/"),
+      ])) {
+        this.refuseProtected(target);
       }
     }
     return { absolute, relativePath: parts.join("/") };
+  }
+
+  private refuseProtected(path: string): void {
+    const parts = path.split("/");
+    if (parts.includes("node_modules")) throw new PathRejected(`${path} is inside node_modules`);
+    const name = basename(path);
+    if (isProtectedManifest(name)) {
+      throw new PathRejected(`${name} may not be changed: no dependency or script changes`);
+    }
+    if (this.commandFiles.has(path)) {
+      throw new PathRejected(
+        `${path} may not be changed: it holds the rules or commands the tests run with`,
+      );
+    }
+    const glob = protectingGlob(this.policy, path);
+    if (glob !== undefined) {
+      throw new PathRejected(`${path} may not be changed: ${REPO_POLICY_FILE} protects ${glob}`);
+    }
   }
 
   async readFile(path: string): Promise<string> {
@@ -235,6 +300,21 @@ export class Workspace {
     return [...new Set([...tracked.split("\n"), ...untracked.split("\n")])].filter(
       (line) => line.length > 0,
     );
+  }
+
+  /** Files and added plus removed lines that differ from `ref`, new untracked files included. */
+  async diffStat(ref: string): Promise<{ files: number; lines: number }> {
+    await this.git(["add", "-A", "--intent-to-add"]);
+    const rows = (await this.git(["diff", "--numstat", ref]))
+      .split("\n")
+      .filter((line) => line.length > 0);
+    let lines = 0;
+    for (const row of rows) {
+      const [added, removed] = row.split("\t");
+      // Binary files show "-" for both counts.
+      lines += (Number(added) || 0) + (Number(removed) || 0);
+    }
+    return { files: rows.length, lines };
   }
 
   async diff(ref: string): Promise<string> {
@@ -269,29 +349,63 @@ export class Workspace {
     return (await this.git(["rev-parse", "HEAD"])).trim();
   }
 
-  async git(args: string[], options: { cwd?: string; signal?: AbortSignal } = {}): Promise<string> {
-    const result = await run("git", args, {
-      cwd: options.cwd ?? this.root,
-      env: {
-        ...sandboxEnv(),
-        // Isolated from user config so hooks, signing and templates cannot interfere.
-        GIT_CONFIG_GLOBAL: "/dev/null",
-        GIT_CONFIG_NOSYSTEM: "1",
-        GIT_TERMINAL_PROMPT: "0",
-        ...this.options.gitEnv,
-      },
-      timeoutMs: 60_000,
-      signal: options.signal,
-    });
-    if (result.code !== 0) {
-      throw new Error(`git ${args[0]} failed: ${lastLine(result.output)}`);
-    }
-    return result.output;
+  git(args: string[], options: { signal?: AbortSignal } = {}): Promise<string> {
+    return runGit(args, { cwd: this.root, gitEnv: this.options.gitEnv, signal: options.signal });
   }
 
   async remove(): Promise<void> {
     await rm(this.root, { recursive: true, force: true });
   }
+}
+
+async function runGit(
+  args: string[],
+  options: { cwd: string; gitEnv: Record<string, string>; signal: AbortSignal | undefined },
+): Promise<string> {
+  const result = await run("git", args, {
+    cwd: options.cwd,
+    env: {
+      ...sandboxEnv(),
+      // Isolated from user config so hooks, signing and templates cannot interfere.
+      GIT_CONFIG_GLOBAL: "/dev/null",
+      GIT_CONFIG_NOSYSTEM: "1",
+      GIT_TERMINAL_PROMPT: "0",
+      ...options.gitEnv,
+    },
+    timeoutMs: 60_000,
+    ...(options.signal ? { signal: options.signal } : {}),
+  });
+  if (result.code !== 0) {
+    throw new Error(`git ${args[0]} failed: ${lastLine(result.output)}`);
+  }
+  return result.output;
+}
+
+/** The policy as the remote's `base` holds it: the default when absent, an error when malformed. */
+async function readPolicy(
+  git: (args: string[]) => Promise<string>,
+  base: string,
+): Promise<RepoPolicy> {
+  const entry = (
+    await git(["ls-tree", "-l", `refs/remotes/origin/${base}`, "--", REPO_POLICY_FILE])
+  )
+    .trim()
+    .split(/\s+/);
+  if (entry.length < 4) return DEFAULT_POLICY;
+  const [mode, type, sha, size] = entry as [string, string, string, string];
+  if (type !== "blob" || (mode !== "100644" && mode !== "100755")) {
+    throw new RepoPolicyError(`${REPO_POLICY_FILE} on ${base} is not a regular file`);
+  }
+  if (Number(size) > POLICY_MAX_BYTES) {
+    throw new RepoPolicyError(
+      `${REPO_POLICY_FILE} on ${base} is larger than ${POLICY_MAX_BYTES / 1024} KiB`,
+    );
+  }
+  return parseRepoPolicy(await git(["cat-file", "blob", sha]), base);
+}
+
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
 }
 
 async function realpathOfExistingAncestor(path: string): Promise<string> {

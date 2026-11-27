@@ -18,8 +18,6 @@ import {
   TINY_REPO,
 } from "./testing";
 
-const OFFLINE_INSTALL = ["ci", "--offline", "--ignore-scripts", "--no-audit", "--no-fund"];
-
 const ALERT: Alert = {
   issueId: "7867363950",
   service: "checkout-api",
@@ -68,7 +66,6 @@ function fixer(input: {
     remoteUrl: input.remote,
     workspace: {
       gitEnv: {},
-      installArgs: OFFLINE_INSTALL,
       ...(input.parentDir ? { parentDir: input.parentDir } : {}),
     },
     maxTurns: input.maxTurns ?? 4,

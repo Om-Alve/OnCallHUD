@@ -1,7 +1,8 @@
 import type Anthropic from "@anthropic-ai/sdk";
 import { FIX_MAX_CHARS, ROOT_CAUSE_MAX_CHARS } from "@oncall-hud/protocol";
 import { z } from "zod";
-import { isTestFile, PathRejected, type TestRun, type Workspace } from "./workspace";
+import type { TestRun } from "./test-report";
+import { isTestFile, PathRejected, type Workspace } from "./workspace";
 
 export interface ModelReply {
   content: Anthropic.ContentBlock[];
@@ -81,7 +82,7 @@ export const TOOLS: Anthropic.Tool[] = [
   {
     name: "run_tests",
     description:
-      "Run the repository's test suite (npm test). Returns passed and total counts and the failing tests.",
+      "Run the repository's test suite with the command its rules name. Returns passed and total counts, or pass or fail when the runner gives no count, and the failing tests.",
     input_schema: { type: "object", properties: {} },
   },
   {
@@ -129,7 +130,10 @@ function parseInput<T>(schema: z.ZodType<T>, input: unknown, tool: string): T {
 }
 
 export function describeTests(run: TestRun): string {
-  const head = `passed ${run.passed}/${run.total}, failed ${run.failed}${run.timedOut ? " (timed out)" : ""}`;
+  const timedOut = run.timedOut ? " (timed out)" : "";
+  const head = run.counted
+    ? `passed ${run.passed}/${run.total}, failed ${run.failed}${timedOut}`
+    : `${run.ok ? "passed" : "failed"}${timedOut} (the runner gives no test count)`;
   return run.ok ? head : `${head}\n${run.failures}`;
 }
 
@@ -244,6 +248,8 @@ class Session {
       problems.push(
         `the last test run did not pass completely (${describeTests(last.run).split("\n")[0]})`,
       );
+    } else if (!last.run.counted) {
+      // Without a count, the changed-test-file rule below stands in for these two.
     } else if (this.rules.requireAddedTest && last.run.total <= testsBefore) {
       problems.push(
         `the suite has ${last.run.total} tests, as many as before your edits (${testsBefore}); add a test that fails without the fix`,
@@ -256,6 +262,25 @@ class Session {
     const changed = await this.workspace.changedFiles(this.rules.baseRef);
     if (!changed.some((path) => !isTestFile(path))) {
       problems.push("no non-test source file differs from main; the fix must change source code");
+    }
+    if (last && !last.run.counted && this.rules.requireAddedTest && !changed.some(isTestFile)) {
+      problems.push(
+        "no test file differs from main; the test runner gives no count, so add the regression test to a test file",
+      );
+    }
+    const { maxFiles, maxLines } = this.workspace.policy.limits;
+    if (maxFiles !== undefined || maxLines !== undefined) {
+      const stat = await this.workspace.diffStat(this.rules.baseRef);
+      if (maxFiles !== undefined && stat.files > maxFiles) {
+        problems.push(
+          `the change touches ${stat.files} files; this repository allows at most ${maxFiles}`,
+        );
+      }
+      if (maxLines !== undefined && stat.lines > maxLines) {
+        problems.push(
+          `the change adds and removes ${stat.lines} lines; this repository allows at most ${maxLines}`,
+        );
+      }
     }
     if (problems.length > 0 || !last) {
       throw new ToolError(`submit rejected: ${problems.join("; ")}`);

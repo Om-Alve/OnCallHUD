@@ -19,7 +19,9 @@ import {
   TWEAK_SYSTEM_PROMPT,
   tweakMessage,
 } from "./prompt";
-import { isTestFile, type TestRun, Workspace, type WorkspaceOptions } from "./workspace";
+import { describePolicy, type RepoPolicy } from "./repo-policy";
+import type { TestRun } from "./test-report";
+import { isTestFile, Workspace, type WorkspaceOptions } from "./workspace";
 
 export const PROGRESS_LABEL_MAX = 54;
 
@@ -78,13 +80,19 @@ function coveringTest(sourcePath: string, testFiles: string[], contents: Map<str
   return testFiles.find((path) => contents.get(path)?.includes(`/${stem}`));
 }
 
+function testsLabel(tests: TestRun): string {
+  return tests.counted ? `tests ${tests.passed}/${tests.total} ✓` : "tests pass ✓ (not counted)";
+}
+
 function prBody(input: {
   alert: Alert;
   submission: AgentResult["submission"];
   tests: TestRun;
+  policy: RepoPolicy;
   runbook: RunbookMatch | undefined;
 }): string {
-  const { alert, submission, tests, runbook } = input;
+  const { alert, submission, tests, policy, runbook } = input;
+  const command = `\`${policy.test.command.join(" ")}\``;
   return [
     `**Sentry issue:** ${alert.issueUrl}`,
     `**Error:** \`${alert.title}\``,
@@ -94,7 +102,9 @@ function prBody(input: {
     "",
     submission.prSummary,
     "",
-    `**Tests:** ${tests.passed}/${tests.total} passed (\`npm test\`, run by the agent after its last edit)`,
+    tests.counted
+      ? `**Tests:** ${tests.passed}/${tests.total} passed (${command}, run by the agent after its last edit)`
+      : `**Tests:** passed (${command}, run by the agent after its last edit; its output gives no test count)`,
     ...(runbook ? [`**Runbook:** ${runbook.title}`] : []),
     "",
     "---",
@@ -227,6 +237,7 @@ export class ClaudeFixer implements Fixer {
             repoPathOf: (f) => repoPath(f.file, context.files),
             context,
             runbook,
+            rules: describePolicy(ws.policy),
           }),
           rules: { baseRef: "HEAD", testsBefore: preparing, requireAddedTest: true },
           ready,
@@ -251,7 +262,13 @@ export class ClaudeFixer implements Fixer {
           branch,
           base: this.base,
           title: result.submission.prTitle,
-          body: prBody({ alert, submission: result.submission, tests: result.tests, runbook }),
+          body: prBody({
+            alert,
+            submission: result.submission,
+            tests: result.tests,
+            policy: ws.policy,
+            runbook,
+          }),
         }),
       );
       const detail = pullRequestDetail(
@@ -261,13 +278,7 @@ export class ClaudeFixer implements Fixer {
       this.workspaces.set(opened.number, ws);
       this.inFlight.delete(ws);
       kept = true;
-      onProgress(
-        step(
-          "fix",
-          `Draft PR #${opened.number} · tests ${result.tests.passed}/${result.tests.total} ✓`,
-          "done",
-        ),
-      );
+      onProgress(step("fix", `Draft PR #${opened.number} · ${testsLabel(result.tests)}`, "done"));
       this.options.log?.(`agent finished in ${result.turns} turns; PR ${opened.url}`);
       return {
         rootCauseOneLiner: result.submission.rootCauseOneLiner,
@@ -346,6 +357,7 @@ export class ClaudeFixer implements Fixer {
             diff: await ws.diff(baseRef),
             shownFiles,
             testFiles: files.filter(isTestFile),
+            rules: describePolicy(ws.policy),
           }),
           rules: { baseRef, testsBefore: pr.testsTotal, requireAddedTest: false },
           maxTurns: this.options.maxTurns,
@@ -365,13 +377,7 @@ export class ClaudeFixer implements Fixer {
         pr.detail?.title ?? result.submission.prTitle,
         await ws.diff(baseRef),
       );
-      onProgress(
-        step(
-          "fix",
-          `Updated PR #${pr.number} · tests ${result.tests.passed}/${result.tests.total} ✓`,
-          "done",
-        ),
-      );
+      onProgress(step("fix", `Updated PR #${pr.number} · ${testsLabel(result.tests)}`, "done"));
       return {
         ...diagnosis,
         rootCauseOneLiner: result.submission.rootCauseOneLiner,
