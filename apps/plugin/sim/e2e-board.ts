@@ -4,7 +4,7 @@ import { type BaseRig, type PageLine, runServerScenario } from "./rig";
 // Two incidents on the real server with fake adapters: the inbox, an accept on one, the other
 // re-testing because of it, an alert that joins the first, and errors after its merge.
 
-const SERVER_PORT = 8797;
+const SERVER_PORT = 8798;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const has = (page: PageLine, fragment: string) => page.texts.some((t) => t.includes(fragment));
 const title = (page: PageLine) => page.texts[0] ?? "";
