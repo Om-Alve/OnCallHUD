@@ -168,6 +168,7 @@ export interface Config {
   fakeAgentStepMs: number;
   /** How long a fake re-test takes; FAKE_AGENT_STEP_MS unless FAKE_RETEST_MS is set. */
   fakeRetestMs: number;
+  /** The services the standby screen lists: the Sentry projects, or SERVICES when there is none. */
   services: string[];
   /** JSON file holding the open incidents and the next incident number across restarts. */
   stateFile: string;
@@ -271,6 +272,9 @@ export function loadConfig(env: Env): Config {
   const github = loadGitHubConfig(env);
   const sentry = loadSentryConfig(env);
   const repoByProject = github?.repoByProject ?? new Map<string, string>();
+  const sentryProjects = [
+    ...new Set([...(sentry ? [sentry.project] : []), ...repoByProject.keys()]),
+  ];
   return {
     port: data.PORT,
     sentryWebhookSecret: data.SENTRY_WEBHOOK_SECRET,
@@ -278,12 +282,10 @@ export function loadConfig(env: Env): Config {
     devicesFile: data.DEVICES_FILE ?? join(dirname(data.STATE_FILE), "devices.json"),
     fakeAgentStepMs: data.FAKE_AGENT_STEP_MS,
     fakeRetestMs: data.FAKE_RETEST_MS ?? data.FAKE_AGENT_STEP_MS,
-    services: data.SERVICES,
+    services: sentryProjects.length > 0 ? sentryProjects : data.SERVICES,
     stateFile: data.STATE_FILE,
     repositories: repositories(github?.repo ?? FAKE_REPOSITORY, repoByProject),
-    sentryProjects: [...(sentry ? [sentry.project] : []), ...repoByProject.keys()].filter(
-      (project, index, all) => all.indexOf(project) === index,
-    ),
+    sentryProjects,
     maxAgents: data.MAX_AGENTS,
     watch: { ms: data.WATCH_MS, graceMs: data.WATCH_GRACE_MS },
     handles: loadHandles(env),

@@ -102,7 +102,7 @@ describe("more than one repository", () => {
     ]);
   });
 
-  it("polls SENTRY_PROJECT and every project GITHUB_REPO names", () => {
+  it("polls SENTRY_PROJECT and every project GITHUB_REPO names, and lists them on standby", () => {
     const config = loadConfig({
       ...base,
       GITHUB_REPO,
@@ -111,10 +111,13 @@ describe("more than one repository", () => {
       SENTRY_PROJECT: "checkout-api",
     });
     expect(config.sentryProjects).toEqual(["checkout-api", "orders-api", "billing"]);
+    expect(config.services).toEqual(["checkout-api", "orders-api", "billing"]);
   });
 
   it("is one repository when GITHUB_REPO names one, whatever the service", () => {
-    const { repositories } = loadConfig({ ...base, GITHUB_REPO: "acme/checkout-api" });
+    const { repositories, services } = loadConfig({ ...base, GITHUB_REPO: "acme/checkout-api" });
+    // No Sentry project is configured, so standby lists the default services.
+    expect(services).toEqual(["checkout-api", "auth-api", "worker"]);
     expect(repositories.all).toEqual(["acme/checkout-api"]);
     expect(repositories.of("orders-api")).toBe("acme/checkout-api");
   });

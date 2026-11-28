@@ -75,8 +75,6 @@ I've only run the server live against the two demo repositories, `checkout-api` 
    | Notion | No runbook, incident log or post-mortem | The [Notion](#notion) variables, then `pnpm --filter @oncall-hud/server notion:setup` |
    | Deepgram | A voice tweak hears the demo's fixed sentence | `DEEPGRAM_API_KEY`. Without it, set `FAKE_TRANSCRIPT=` to an empty value, so a voice tweak fails instead |
 
-   Set `SERVICES` to the names the standby screen should list.
-
 6. **Decide what an accept does.** By default it squash-merges the PR into `main`. With `ACCEPT_MODE=ready` it only marks the PR ready for review, and a person merges it on GitHub. Use that if `main` requires a review. It has only run against the fake GitHub in the tests so far.
 
 7. **Start the server:**
@@ -103,7 +101,7 @@ The credential groups are all-or-nothing, so set every variable in a group or no
 | `SENTRY_WEBHOOK_SECRET` | Signs `POST /webhooks/sentry`. Required even in fake mode, where any value works. |
 | `OWNER_SECRET` | Required. Approves and revokes glasses (see [Pairing the glasses](#pairing-the-glasses)). Generate it with `openssl rand -hex 32`. |
 | `DEVICES_FILE` | The paired glasses. Default `devices.json` beside the state file. |
-| `SERVICES` | Comma-separated services shown on the glasses' standby screen. Default `checkout-api,auth-api,worker`. |
+| `SERVICES` | The standby screen lists the Sentry projects the server watches: `SENTRY_PROJECT` and those `GITHUB_REPO` names. Without any, it lists these comma-separated services. Default `checkout-api,auth-api,worker`. |
 | `STATE_FILE` | The state file. Default `.data/state.json`. |
 | `MAX_AGENTS` | How many agents can diagnose at once. Default 2, at least 1. |
 | `WATCH_MS` | How long the server watches the incident's errors after a merge. Default 300000 (5 minutes). |
