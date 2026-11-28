@@ -18,7 +18,7 @@ I built this for the [Even Realities Heads Up Hackathon](https://dorahacks.io/ha
 4. You accept with a 2-second hold, reject, or hold the ring and say what you want changed. The lens shows what it heard, and nothing reaches the agent until you confirm it.
 5. The server merges the commit that was tested and keeps watching the errors. If they don't stop, it offers a rollback.
 
-Even Hub shows one app at a time, so you open OnCall HUD when your on-call shift starts and leave it on standby. The lens stays dark while all is clear, so it lights no pixels for the hours when nothing is wrong, and a crash lights it by itself. The fix shows up on the lens about 20 seconds after the crash. [Architecture](docs/architecture.md) goes through the whole flow.
+Even Hub runs one app at a time, so you open OnCall HUD when your shift starts and leave it running. While nothing is wrong the lens is blank, and you can wear the glasses as normal. When something crashes the alert appears, and the fix is there about 20 seconds later. [Architecture](docs/architecture.md) goes through the whole flow.
 
 ## On the lens
 
