@@ -6,7 +6,7 @@ OnCall HUD for Even G2 glasses talks to one server: the OnCall HUD server you ru
 
 | Data | Where it goes |
 | --- | --- |
-| Your decisions: accept, undo, reject, runbook steps, the words of a voice tweak | Your server |
+| Your decisions: accept, undo, reject, the words of a voice tweak | Your server |
 | Voice recordings | Your server |
 | A device token | Your server, with every request |
 

@@ -67,12 +67,6 @@
             "subject": "Add first-item promotion"
           }
         }
-      },
-      "runbook": {
-        "title": "Null Cart Guard",
-        "notionPageId": "runbook-4",
-        "steps": ["Check last deploy", "Guard empty cart", "Verify error rate"],
-        "checkedSteps": [0]
       }
     },
     {

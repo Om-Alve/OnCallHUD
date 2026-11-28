@@ -1,7 +1,6 @@
 import {
   HOLD_TO_ACCEPT_MS,
   type IncidentIn,
-  type MatchedRunbook,
   type Proposal,
   type ProposalKind,
   type PullRequestDetail,
@@ -9,7 +8,7 @@ import {
 import type { Brightness, Page } from "../page";
 import { PR_GUTTER_PX, type PrRow, type PrTier, prRows } from "../pr-rows";
 import type { AppState } from "../state";
-import { fitWidth, glassText, textWidth, wrapBalanced } from "../text";
+import { fitWidth, glassText, textWidth } from "../text";
 import { type DecisionIncident, type Hold, PR_LINES, slotProposal } from "../view";
 import {
   BODY_TOP,
@@ -21,7 +20,6 @@ import {
   LEFT,
   loudHint,
   quietHint,
-  RIGHT,
   TEXT_PX,
   text,
 } from "./chrome";
@@ -234,82 +232,6 @@ export function renderKeepConfirm(
       ["Page", "The backup on-call, for manual triage"],
       ["Notion", `Mark ${incident.incidentId} escalated`],
     ]),
-  );
-}
-
-/** Lines in the step list. The selected step may take two of them, every other step takes one. */
-const RUNBOOK_LINES = 6;
-const CURSOR_WIDTH = 26;
-const CHECK_WIDTH = 30;
-const STEP_X = LEFT + CURSOR_WIDTH + CHECK_WIDTH;
-const STEP_TEXT_PX = RIGHT - STEP_X - 12;
-
-/**
- * The first visible step. The selected step is shown in full on up to two lines and every other
- * step is cut to one line, so the window holds five or six steps. It moves only when the cursor
- * would leave it, and keeps one step of look-ahead below the cursor.
- */
-function runbookWindow(step: number, total: number, selectedLines: number): number {
-  const rows = RUNBOOK_LINES - (selectedLines - 1);
-  if (total <= rows) return 0;
-  return Math.max(0, Math.min(step - (rows - 2), total - rows));
-}
-
-export function renderRunbook(state: AppState, runbook: MatchedRunbook, step: number): Page {
-  const label = (i: number) => `${i + 1}. ${runbook.steps[i] ?? ""}`;
-  const selected = wrapBalanced(label(step), STEP_TEXT_PX, 2);
-  const start = runbookWindow(step, runbook.steps.length, selected.length);
-  const rows = RUNBOOK_LINES - (selected.length - 1);
-  const cursor: string[] = [];
-  const checks: string[] = [];
-  const steps: string[] = [];
-  for (let i = start; i < Math.min(runbook.steps.length, start + rows); i++) {
-    const lines = i === step ? selected : [fitWidth(label(i), STEP_TEXT_PX)];
-    lines.forEach((line, n) => {
-      cursor.push(i === step && n === 0 ? "▶" : "");
-      checks.push(n > 0 ? "" : runbook.checkedSteps.includes(i) ? "■" : "□");
-      steps.push(n > 0 ? `    ${line}` : line);
-    });
-  }
-  const count = ` · ${runbook.checkedSteps.length}/${runbook.steps.length} done`;
-  const titleBudget = TEXT_PX - textWidth(`RUNBOOK · ${count}`);
-  return chrome(
-    "runbook",
-    state,
-    `RUNBOOK · ${fitWidth(runbook.title, titleBudget)}${count}`,
-    quietHint("SCROLL move · TAP check · 2×TAP back"),
-    [
-      text({
-        id: 5,
-        name: "cursor",
-        x: LEFT,
-        y: BODY_TOP + 4,
-        width: CURSOR_WIDTH,
-        lines: RUNBOOK_LINES,
-        content: cursor.join("\n"),
-        brightness: 4,
-      }),
-      text({
-        id: 6,
-        name: "checks",
-        x: LEFT + CURSOR_WIDTH,
-        y: BODY_TOP + 4,
-        width: CHECK_WIDTH,
-        lines: RUNBOOK_LINES,
-        content: checks.join("\n"),
-        brightness: 3,
-      }),
-      text({
-        id: 7,
-        name: "steps",
-        x: STEP_X,
-        y: BODY_TOP + 4,
-        width: RIGHT - STEP_X,
-        lines: RUNBOOK_LINES,
-        content: steps.join("\n"),
-        brightness: 4,
-      }),
-    ],
   );
 }
 

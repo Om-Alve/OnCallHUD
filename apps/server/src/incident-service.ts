@@ -489,7 +489,8 @@ export class IncidentService {
       serverTime: this.options.now(),
       services: this.options.services,
       agents: { running: agentsRunning(incidents), max: this.options.maxAgents },
-      incidents: inbox(incidents),
+      // The runbook is the agent's reference, and the lens does not show it.
+      incidents: inbox(incidents).map(({ runbook: _runbook, ...onLens }) => onLens),
       recent: this.recent,
     };
   }
@@ -628,7 +629,7 @@ export class IncidentService {
         if (!match || this.open.get(id)?.incident.runbook) return;
         this.dispatchLater(id, {
           type: "annotated",
-          runbook: { ...match, checkedSteps: [] },
+          runbook: match,
         });
       },
       (error) => this.options.log(`Runbook search failed for ${id}`, error),

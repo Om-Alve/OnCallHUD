@@ -16,6 +16,7 @@ import {
   heading2,
   type Inline,
   link,
+  numbered,
   pageMention,
   paragraph,
   todo,
@@ -23,11 +24,6 @@ import {
 
 // Runbooks from the fake adapter carry ids that are not Notion pages; a mention of one fails.
 const NOTION_ID = /^[0-9a-f]{8}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{12}$/i;
-
-function listInWords(items: string[]): string {
-  if (items.length <= 1) return items.join("");
-  return `${items.slice(0, -1).join(", ")} and ${items.at(-1)}`;
-}
 
 /** The paired glasses a decision came from, by the name the owner gave them. */
 export function fromGlasses(by: DeviceIdentity | undefined): string {
@@ -150,12 +146,8 @@ function runbookSection(incident: IncidentIn<"resolved">): Block[] {
     : bold(runbook.title);
   return [
     heading2("Runbook"),
-    paragraph(
-      "Matched ",
-      name,
-      ". Steps the on-call engineer checked off on the lens during the incident are ticked.",
-    ),
-    ...runbook.steps.map((step, index) => todo(runbook.checkedSteps.includes(index), step)),
+    paragraph("The agent worked from ", name, ":"),
+    ...runbook.steps.map((step) => numbered(step)),
   ];
 }
 
@@ -179,22 +171,7 @@ function followUps(incident: IncidentIn<"resolved">, rootCause: string | undefin
       ").",
     ],
   ];
-  const runbook = incident.runbook;
-  if (!runbook) {
-    items.push(["Write a runbook for this failure; none matched it."]);
-  } else {
-    const skipped = runbook.steps
-      .map((_, index) => index)
-      .filter((index) => !runbook.checkedSteps.includes(index))
-      .map((index) => String(index + 1));
-    if (skipped.length > 0) {
-      const noun = skipped.length === 1 ? "step" : "steps";
-      const verb = skipped.length === 1 ? "was" : "were";
-      items.push([
-        `Update the ${runbook.title} runbook: ${noun} ${listInWords(skipped)} ${verb} not checked off during this incident.`,
-      ]);
-    }
-  }
+  if (!incident.runbook) items.push(["Write a runbook for this failure; none matched it."]);
   return [heading2("Follow-ups"), ...items.map((parts) => todo(false, ...parts))];
 }
 

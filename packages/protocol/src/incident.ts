@@ -32,13 +32,13 @@ const PullRequestDetailSchema = z.object({
 });
 export type PullRequestDetail = z.infer<typeof PullRequestDetailSchema>;
 
+/** The runbook the agent works from. The server keeps it and leaves it out of the BOARD. */
 const MatchedRunbookSchema = z.object({
   title: z.string(),
   notionPageId: z.string(),
   steps: z.array(z.string()),
-  /** What the service is and how it works, for the agent. The lens does not show it. */
+  /** What the service is and how it works. */
   about: z.string().optional(),
-  checkedSteps: z.array(z.number().int().nonnegative()),
 });
 export type MatchedRunbook = z.infer<typeof MatchedRunbookSchema>;
 

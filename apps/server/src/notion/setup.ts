@@ -14,7 +14,7 @@ import {
 
 const INTRO = [
   "OnCall HUD keeps its on-call records here.",
-  "Runbooks holds the step-by-step guides the remediation agent searches when a Sentry alert fires. The steps of the runbook it matches show on the Even G2 lens as a checklist.",
+  "Runbooks holds the guides the remediation agent searches when a Sentry alert fires. It works from the one that matches: what the page says about the service, and its steps.",
   "Incident Log gets a row for every incident the moment it opens. When the on-call engineer approves a fix from their glasses, OnCall HUD writes the post-mortem into that row's page.",
 ];
 

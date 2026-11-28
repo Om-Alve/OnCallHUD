@@ -85,7 +85,7 @@ Run each one as `pnpm <script>`.
 - The inbox with two and with seven incidents, switching cockpits, and the queued cockpit.
 - Watching, regressed, the rollback accepted with the same hold, and the keep confirm.
 - The resolved, escalated, rolled-back and failed cockpits.
-- Rejecting both PRs, the runbook, voice and the PR screen.
+- Rejecting both PRs, voice and the PR screen.
 
 #### sim:e2e and sim:e2e-board
 

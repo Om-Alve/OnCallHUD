@@ -59,8 +59,6 @@ function menuLabel(item: MenuItem, incident: DecisionIncident): string {
       return "VOICE";
     case "reject":
       return incident.stage.phase === "regressed" ? "KEEP" : "REJECT";
-    case "runbook":
-      return "RUNBOOK";
   }
 }
 

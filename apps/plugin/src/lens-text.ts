@@ -97,14 +97,10 @@ function stageForLens<S extends Stage>(stage: S): S {
 }
 
 function incidentForLens(incident: Incident): Incident {
-  const runbook = incident.runbook;
   return {
     ...incident,
     service: g(incident.service),
     issues: incident.issues.map((issue) => ({ ...issue, title: g(issue.title) })),
-    ...(runbook === undefined
-      ? {}
-      : { runbook: { ...runbook, title: g(runbook.title), steps: runbook.steps.map(g) } }),
     stage: stageForLens(incident.stage),
   };
 }

@@ -3,7 +3,6 @@ import {
   counted,
   FIX,
   fixtures,
-  LONG_RUNBOOK,
   othersOf,
   REVERT,
   ROLLBACK,
@@ -12,7 +11,7 @@ import {
   SUSPECT,
 } from "../src/test-fixtures";
 
-export { FIX, LONG_RUNBOOK, REVERT, ROLLBACK, SERIES, SUSPECT };
+export { FIX, REVERT, ROLLBACK, SERIES, SUSPECT };
 
 /** Opened twelve minutes ago, so the merge (5 min in) and the end of its watch (10 min in) are in
  * the past and the clock on the lens agrees with every time a card shows. */

@@ -123,13 +123,6 @@ const ClientMessageSchema = z.discriminatedUnion("type", [
     pcmBase64: PcmBase64Schema,
     device,
   }),
-  z.object({
-    type: z.literal("RUNBOOK_STEP_CHECK"),
-    incidentId,
-    stepIndex: z.number().int().nonnegative(),
-    checked: z.boolean(),
-    device,
-  }),
 ]);
 export type ClientMessage = z.infer<typeof ClientMessageSchema>;
 
@@ -168,12 +161,6 @@ export function commandEvent(command: IncidentCommand, at: number): IncidentEven
         type: "revise_requested",
         instruction: command.instruction,
         via: command.via ?? "text",
-      };
-    case "RUNBOOK_STEP_CHECK":
-      return {
-        type: "runbook_step_checked",
-        stepIndex: command.stepIndex,
-        checked: command.checked,
       };
   }
 }

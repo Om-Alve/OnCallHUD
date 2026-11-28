@@ -1200,7 +1200,9 @@ describe("a restart", () => {
     const second = await restart(first);
     await flush();
     expect(second.ports.runbooks.queries).toHaveLength(1);
-    expect(second.incident("INC-204").runbook?.title).toBe("Checkout Crash Triage");
+    expect(second.state.load().incidents[0]?.runbook?.title).toBe("Checkout Crash Triage");
+    // The runbook is the agent's reference: the board the lens gets leaves it out.
+    expect(second.incident("INC-204").runbook).toBeUndefined();
     expect(second.phaseOf("INC-204")).toBe("ready");
   });
 

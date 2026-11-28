@@ -66,7 +66,6 @@ export type IncidentEvent =
   | { type: "issue_seen"; issueId: string; events: number; lastSeenAt: number }
   /** A new issue with this incident's group key. */
   | { type: "issue_joined"; issue: Issue }
-  | { type: "runbook_step_checked"; stepIndex: number; checked: boolean }
   | {
       type: "annotated";
       errorRateSeries?: number[];
@@ -411,18 +410,6 @@ function issueJoined(
   return { ...incident, severity, issues: [...incident.issues, issue] };
 }
 
-function runbookStepChecked(
-  incident: Incident,
-  { stepIndex, checked }: IncidentEventOf<"runbook_step_checked">,
-): Incident | null {
-  const runbook = incident.runbook;
-  if (!runbook || !Number.isInteger(stepIndex) || stepIndex < 0) return null;
-  if (stepIndex >= runbook.steps.length) return null;
-  const others = runbook.checkedSteps.filter((i) => i !== stepIndex);
-  const checkedSteps = checked ? [...others, stepIndex].sort((a, b) => a - b) : others;
-  return { ...incident, runbook: { ...runbook, checkedSteps } };
-}
-
 /** Records the new main; each phase's own main_moved handler then re-tests what it holds. */
 function recordMain(incident: Incident, main: MainRef): Incident {
   return { ...incident, main };
@@ -432,7 +419,6 @@ const everyOpenPhase = {
   annotated,
   issue_seen: issueSeen,
   issue_joined: issueJoined,
-  runbook_step_checked: runbookStepChecked,
   main_moved: (incident: Incident, { main }: IncidentEventOf<"main_moved">) =>
     recordMain(incident, main),
 };

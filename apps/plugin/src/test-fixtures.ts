@@ -93,33 +93,6 @@ export const ROLLBACK = proposal("Revert PR #41 Guard empty cart", 44, SHA.rollb
 });
 export const SUSPECT = { sha: SHA.suspect, subject: "Add first-item promotion" };
 
-const RUNBOOK: NonNullable<Incident["runbook"]> = {
-  title: "Checkout Crash Triage",
-  notionPageId: "runbook-4",
-  steps: [
-    "Confirm errors started with the last deploy",
-    "Trace the bad value back to its source",
-    "Watch the error rate return to baseline",
-  ],
-  checkedSteps: [0],
-};
-
-export const LONG_RUNBOOK: NonNullable<Incident["runbook"]> = {
-  title: "Checkout 5xx after a deploy",
-  notionPageId: "runbook-9",
-  steps: [
-    "Confirm the error spike lines up with the latest checkout-api deploy",
-    "Check the Sentry release health page for the new version",
-    "Compare the failing request payloads with yesterday's traffic",
-    "Roll back the deploy if more than five percent of checkouts fail",
-    "Guard the empty cart path and return a 400 instead of a 500",
-    "Add a regression test that posts an empty cart to /checkout",
-    "Watch the error rate return to baseline for fifteen minutes",
-    "Write up the timeline in the incident channel",
-  ],
-  checkedSteps: [0, 1],
-};
-
 export const ISSUE: Incident["issues"][number] = {
   issueId: "7867363950",
   title: "TypeError: Cannot read properties of undefined (reading 'price')",
@@ -231,7 +204,6 @@ export function fixtures(opened: number) {
       issues: [{ ...ISSUE, firstSeenAt: opened, lastSeenAt: opened }],
       errorRateSeries: SERIES,
       openedAt: opened,
-      runbook: RUNBOOK,
       main: { sha: SHA.main },
       ...overrides,
       stage,

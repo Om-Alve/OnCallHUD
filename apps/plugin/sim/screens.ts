@@ -11,7 +11,6 @@ import {
   FIX_TWEAKED,
   FIX_WITH_DETAIL,
   incident,
-  LONG_RUNBOOK,
   LONGEST_CAUSE,
   LONGEST_FIX,
   OTHERS,
@@ -174,12 +173,10 @@ await runScenario("sim:screens", { snapshot: STANDBY }, async (rig) => {
   const moves = await rig.mark();
   await input(rig, "down", "cockpit", "cursor on VOICE", cursorOn("VOICE"));
   await input(rig, "down", "cockpit", "cursor on REJECT", cursorOn("REJECT"));
-  await input(rig, "down", "cockpit", "cursor on RUNBOOK", cursorOn("RUNBOOK"));
-  await input(rig, "up", "cockpit", "cursor back on REJECT", cursorOn("REJECT"));
+  await input(rig, "up", "cockpit", "cursor back on VOICE", cursorOn("VOICE"));
   const vias = (await rig.pages(moves)).map((p) => p.via);
   if (vias.some((v) => v !== "patch")) fail(`cursor moves applied via ${vias.join(", ")}`);
-  rig.pass(`cursor moves ACCEPT → VOICE → REJECT → RUNBOOK → REJECT, all via patch`);
-  await input(rig, "up", "cockpit", "cursor on VOICE", cursorOn("VOICE"));
+  rig.pass(`cursor moves ACCEPT → VOICE → REJECT → VOICE, all via patch`);
   await input(rig, "up", "cockpit", "cursor on ACCEPT", cursorOn("ACCEPT"));
 
   // 3. A second alert never takes the screen: the confirm stays, the title gains a count, and a
@@ -483,48 +480,7 @@ await runScenario("sim:screens", { snapshot: STANDBY }, async (rig) => {
   await shot(rig, "13-escalated", "escalated after the reject");
   await input(rig, "click", "standby", "standby after the last card");
 
-  // 14. Runbook from the menu: check step 2.
-  await show(rig, board([ready]), "cockpit", "a fresh cockpit for the runbook", cursorOn("ACCEPT"));
-  for (let i = 0; i < 3; i++) await rig.input("down");
-  await rig.waitForPage(
-    "cursor on RUNBOOK",
-    -1,
-    (p) => p.screen === "cockpit" && cursorOn("RUNBOOK")(p),
-  );
-  await input(rig, "click", "runbook", "the runbook");
-  await input(rig, "down", "runbook", "cursor on step 2", (p) => (p.texts[3] ?? "") === "\n▶\n");
-  const beforeCheck = rig.hub.log.length;
-  await rig.input("click");
-  await rig.waitFor(
-    "RUNBOOK_STEP_CHECK at the hub",
-    () => rig.hub.sentSince(beforeCheck, "RUNBOOK_STEP_CHECK").length === 1,
-  );
-  const check = JSON.stringify(rig.hub.sentSince(beforeCheck, "RUNBOOK_STEP_CHECK")[0]?.message);
-  if (check !== '{"type":"RUNBOOK_STEP_CHECK","incidentId":"INC-212","stepIndex":1,"checked":true}')
-    fail(`sent ${check}`);
-  rig.pass(`a tap on step 2 sent ${check}`);
-  await shot(rig, "14-runbook", "runbook, cursor on step 2");
-  await input(
-    rig,
-    "double_click",
-    "cockpit",
-    "back to the cockpit on RUNBOOK",
-    cursorOn("RUNBOOK"),
-  );
-  // The cockpit does not draw the runbook, so this board changes nothing on the lens.
-  rig.hub.show(board([incident(stages.ready, { runbook: LONG_RUNBOOK })]));
-  await sleep(400);
-  await input(rig, "click", "runbook", "the long runbook");
-  for (let i = 0; i < 6; i++) await rig.input("down");
-  await rig.waitForPage(
-    "the long runbook at step 7",
-    -1,
-    (p) => p.screen === "runbook" && has(p, "7. Watch"),
-  );
-  await shot(rig, "14-runbook-long", "an 8-step runbook scrolled to step 7");
-  await input(rig, "double_click", "cockpit", "back to the cockpit");
-
-  // 15. Variants: a notice, the longest lines, no runbook.
+  // 15. Variants: a notice and the longest lines.
   await show(
     rig,
     board([incident({ ...stages.ready, notice: "Merge failed: branch protection" })]),
@@ -547,13 +503,6 @@ await runScenario("sim:screens", { snapshot: STANDBY }, async (rig) => {
     (p) => has(p, "(cart.ts)"),
   );
   await shot(rig, "15-cockpit-longest", "cockpit with 38 and 42 character lines");
-  await show(
-    rig,
-    board([{ ...ready, runbook: undefined }]),
-    "cockpit",
-    "no runbook",
-    (p) => !(p.texts[6] ?? "").includes("RUNBOOK"),
-  );
 
   // 16. Voice: from the menu, then hold on the cockpit; the lens shows the words it gets back and
   // sends them on a tap; the board then shows the revision.

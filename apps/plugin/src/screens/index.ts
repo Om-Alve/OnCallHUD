@@ -17,7 +17,6 @@ import {
   renderKeepConfirm,
   renderPrDetail,
   renderRejectConfirm,
-  renderRunbook,
 } from "./ready";
 import { renderStandby } from "./standby";
 import { renderVoice } from "./voice";
@@ -36,7 +35,6 @@ const renderers: Renderers = {
   accept_confirm: (state, s) => renderAcceptConfirm(state, s.incident, s.kind, s.proposal, s.hold),
   reject_confirm: (state, s) => renderRejectConfirm(state, s.incident, s.sent),
   keep_confirm: (state, s) => renderKeepConfirm(state, s.incident, s.sent),
-  runbook: (state, s) => renderRunbook(state, s.runbook, s.step),
   pr_detail: (state, s) => renderPrDetail(state, s.proposal, s.detail, s.line),
   undo: (state, s) => renderUndo(state, s.incident, s.undoSent),
   merging: (state, s) => renderMerging(state, s.incident),

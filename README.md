@@ -77,7 +77,7 @@ The plugin holds no server address. You run your own server, and your glasses re
 
 [Setup](docs/setup.md#reaching-the-server-from-the-glasses) has the details, including a server that isn't on Tailscale.
 
-Version 0.2.0 is on Even Hub as a beta, which only invited testers can install. It hasn't been through the review for the public store yet; [Publishing](docs/publishing.md) has the remaining steps. The current build, 0.2.1, is in [`release/oncall-hud-0.2.1.ehpk`](release/oncall-hud-0.2.1.ehpk). It wraps the changed lines of a diff instead of cutting them, and it isn't on Even Hub yet.
+Version 0.2.2 is on Even Hub as a beta, which only invited testers can install. It hasn't been through the review for the public store yet; [Publishing](docs/publishing.md) has the remaining steps. The same build is in [`release/oncall-hud-0.2.2.ehpk`](release/oncall-hud-0.2.2.ehpk).
 
 So far I've only run the plugin on the Even Hub simulator, not on real G2 glasses.
 

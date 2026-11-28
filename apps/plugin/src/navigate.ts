@@ -91,12 +91,6 @@ function cockpitInput(shown: DecisionCard, event: InputEvent, now: number): Card
           return stay(withNav(card, { open: "reject", cursor, sent: false }));
         case "voice":
           return stay(withNav(card, { open: "voice", cursor, voice: { kind: "idle" } }));
-        case "runbook":
-          return stay(
-            card.incident.runbook === undefined
-              ? card
-              : withNav(card, { open: "runbook", cursor, step: 0 }),
-          );
       }
       return stay(card);
     case "double_tap":
@@ -182,33 +176,6 @@ function cardInput(card: DecisionCard, event: InputEvent, now: number): CardStep
         default:
           return stay(card);
       }
-    case "runbook": {
-      const runbook = card.incident.runbook;
-      if (runbook === undefined) return stay(back);
-      const last = runbook.steps.length - 1;
-      switch (event.type) {
-        case "scroll_up":
-          return stay(withNav(card, { ...nav, step: Math.max(0, nav.step - 1) }));
-        case "scroll_down":
-          return stay(withNav(card, { ...nav, step: Math.min(last, nav.step + 1) }));
-        case "tap":
-          return {
-            card,
-            effects: [
-              send({
-                type: "RUNBOOK_STEP_CHECK",
-                incidentId: id,
-                stepIndex: nav.step,
-                checked: !runbook.checkedSteps.includes(nav.step),
-              }),
-            ],
-          };
-        case "double_tap":
-          return stay(back);
-        default:
-          return stay(card);
-      }
-    }
   }
 }
 

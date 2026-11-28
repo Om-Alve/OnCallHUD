@@ -16,7 +16,6 @@ import {
   FIX_WITH_DETAIL,
   ISSUE,
   incident,
-  LONG_RUNBOOK,
   NOW,
   onCard,
   PR_DETAIL,
@@ -141,7 +140,6 @@ describe("the golden board", () => {
         "queued",
         "reject_confirm",
         "resolved",
-        "runbook",
         "standby",
         "voice",
         "watching",
@@ -155,20 +153,12 @@ describe("pages under stress", () => {
   const states: AppState[] = [
     onCard(
       board([
-        incident(
-          { ...stages.readyTwo, notice: "x".repeat(400) },
-          { service: "s".repeat(300), runbook: { ...LONG_RUNBOOK, title: "t".repeat(400) } },
-        ),
+        incident({ ...stages.readyTwo, notice: "x".repeat(400) }, { service: "s".repeat(300) }),
         ...Array.from({ length: 12 }, (_, n) =>
           incident(stages.queued, { incidentId: `INC-${n}` }),
         ),
       ]),
     ),
-    onCard(board([incident(stages.ready, { runbook: LONG_RUNBOOK })]), {
-      open: "runbook",
-      cursor: "runbook",
-      step: 5,
-    }),
     {
       ...onCard(
         board([

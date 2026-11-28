@@ -48,17 +48,10 @@ const events: { [T in IncidentEventType]: IncidentEventOf<T> } = {
   errors_continued: { type: "errors_continued", at: T0 + 200_000, eventsSinceMerge: 12 },
   issue_seen: { type: "issue_seen", issueId: issue.issueId, events: 9, lastSeenAt: T0 + 90_000 },
   issue_joined: { type: "issue_joined", issue: secondIssue },
-  runbook_step_checked: { type: "runbook_step_checked", stepIndex: 0, checked: true },
   annotated: { type: "annotated", errorRateSeries: [1, 2, 3] },
 };
 
-const OPEN = [
-  "annotated",
-  "issue_seen",
-  "issue_joined",
-  "runbook_step_checked",
-  "main_moved",
-] as const;
+const OPEN = ["annotated", "issue_seen", "issue_joined", "main_moved"] as const;
 
 const legal: Record<Phase, IncidentEventType[]> = {
   queued: [...OPEN, "agent_started"],
@@ -248,22 +241,14 @@ describe("transition: accept", () => {
   });
 });
 
-describe("transition: issues, runbook and annotations", () => {
-  it("runbook steps check and uncheck while the incident is open", () => {
+describe("transition: annotations", () => {
+  it("keeps the runbook the server matched, for the agent", () => {
     const runbook = {
-      title: "Null Cart Guard",
+      title: "Checkout Crash Triage",
       notionPageId: "runbook-4",
-      steps: ["Check last deploy", "Guard empty cart"],
-      checkedSteps: [],
+      about: "checkout-api prices carts.",
+      steps: ["Check the last deploy", "Trace the bad value back"],
     };
-    const next = ok(
-      samples.diagnosing,
-      { type: "annotated", runbook },
-      events.runbook_step_checked,
-    );
-    expect(next.runbook?.checkedSteps).toEqual([0]);
-    expect(transition(next, { ...events.runbook_step_checked, stepIndex: 2 })).toMatchObject({
-      ok: false,
-    });
+    expect(ok(samples.diagnosing, { type: "annotated", runbook }).runbook).toEqual(runbook);
   });
 });

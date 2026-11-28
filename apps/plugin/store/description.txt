@@ -7,7 +7,6 @@ From the glasses you can:
 - Hold the ring and say what you want changed. The lens shows what it heard, and nothing reaches the agent until you confirm it.
 - Accept with a 2-second hold, with a 3-second window to undo. Only the commit that was tested is merged.
 - Reject the fix, which hands the incident to your backup on-call.
-- Follow a matching runbook step by step.
 
 After a merge the server keeps watching the errors. If they stop, it resolves the incident and writes a post-mortem. If they don't, it offers a rollback behind the same hold.
 

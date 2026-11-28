@@ -37,7 +37,7 @@ const resolved = {
   ...sampleResolved(
     alert,
     { openedAt, mergedAt: resolvedAt - 60_000, resolvedAt },
-    { runbook: { ...top, checkedSteps: [0, 1, 2] } },
+    { runbook: top },
   ),
   incidentId: SMOKE_ID,
 };

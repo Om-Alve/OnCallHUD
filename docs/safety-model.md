@@ -134,7 +134,7 @@ Each pair of glasses holds its own device token, 32 random bytes the server issu
 
 A request has to present the token of a paired, unrevoked device. Otherwise `/ws/hud` answers the upgrade with 401 before it sends or reads a frame, and every `/api/*` route answers 401 with the reason: `missing_token`, `unknown_device` or `device_revoked`. The server compares the token's hash with every device's in constant time (`apps/server/src/server.ts`). `/webhooks/sentry` keeps its own signature check, and `/healthz` stays open.
 
-So the public tunnel address that `demo:up` gives Sentry doesn't let anyone accept, undo, reject, tweak, check a runbook step, read the incident or fire the demo crash.
+So the public tunnel address that `demo:up` gives Sentry doesn't let anyone accept, undo, reject, tweak, read the incident or fire the demo crash.
 
 The published plugin reaches the server over Tailscale, at an address the wearer enters on the phone (`apps/plugin/src/main.ts`). The server then needs no public address for the glasses, and the traffic between the phone and the server passes through no third party. The plugin offers a device token only to the server that issued it (`apps/plugin/src/persist.ts`), and changing the server forgets the token.
 
@@ -202,7 +202,7 @@ CORS on `/api/*` allows `GET` and `POST` with the `Authorization` header from an
 
 Every incident change goes through one pure function, `transition(incident, event)`. A command the current phase doesn't accept returns an error and changes nothing (`packages/protocol/src/transition.ts`).
 
-The plugin sends no command other than `SYNC` unless its socket is open and it holds a board the server sent in this session. After a restart the plugin shows a board restored from storage, marked `Saved HH:MM`, and the wearer can move through its inbox and cockpits. The plugin refuses accept, reject, undo, runbook checks and voice until the server confirms the board (`apps/plugin/src/reduce.ts`).
+The plugin sends no command other than `SYNC` unless its socket is open and it holds a board the server sent in this session. After a restart the plugin shows a board restored from storage, marked `Saved HH:MM`, and the wearer can move through its inbox and cockpits. The plugin refuses accept, reject, undo and voice until the server confirms the board (`apps/plugin/src/reduce.ts`).
 
 ## The policy file
 

@@ -3,7 +3,6 @@ import {
   type BoardMessage,
   type Incident,
   type IncidentIn,
-  type MatchedRunbook,
   type OpenPhase,
   type Phase,
   type Proposal,
@@ -19,7 +18,7 @@ function inPhase<P extends Phase>(incident: Incident, phase: P): incident is Inc
 
 /** The cockpit's menu. `fix` reads ACCEPT when it is the only proposal, `reject` reads KEEP on a
  * regression. */
-export type MenuItem = "fix" | "revert" | "rollback" | "voice" | "reject" | "runbook";
+export type MenuItem = "fix" | "revert" | "rollback" | "voice" | "reject";
 
 export type Hold =
   | { kind: "idle" }
@@ -48,7 +47,6 @@ export type CardNav =
   | { open: "voice"; cursor: MenuItem; voice: Voice }
   | { open: "accept"; cursor: MenuItem; proposal: ProposalKind; headSha: string; hold: Hold }
   | { open: "reject"; cursor: MenuItem; sent: boolean }
-  | { open: "runbook"; cursor: MenuItem; step: number }
   | { open: "pr"; cursor: MenuItem; proposal: ProposalKind; headSha: string; line: number };
 
 /**
@@ -101,7 +99,6 @@ export function menuFor(incident: DecisionIncident): MenuItem[] {
   if (stage.revert !== undefined) menu.push("revert");
   if (stage.fix !== undefined) menu.push("voice");
   menu.push("reject");
-  if (incident.runbook !== undefined) menu.push("runbook");
   return menu;
 }
 
@@ -152,11 +149,6 @@ function carryCard(nav: CardNav, incident: DecisionIncident, before: DecisionInc
       // refused accept whose re-test has since passed), and the card's own hint takes over.
       if (nav.hint === undefined || sameStage(incident, before)) return { ...nav, cursor };
       return { open: "cockpit", cursor };
-    }
-    case "runbook": {
-      const runbook = incident.runbook;
-      if (runbook === undefined || runbook.steps.length === 0) return { open: "cockpit", cursor };
-      return { ...nav, cursor, step: Math.min(nav.step, runbook.steps.length - 1) };
     }
     case "voice": {
       const stage = incident.stage;
@@ -360,7 +352,6 @@ export type Screen =
     }
   | { id: "reject_confirm"; incident: IncidentIn<"ready">; sent: boolean }
   | { id: "keep_confirm"; incident: IncidentIn<"regressed">; sent: boolean }
-  | { id: "runbook"; runbook: MatchedRunbook; step: number }
   | { id: "pr_detail"; proposal: Proposal; detail: PullRequestDetail; line: number }
   | { id: "undo"; incident: IncidentIn<"undo_window">; undoSent: boolean }
   | { id: "merging"; incident: IncidentIn<"merging"> }
@@ -404,11 +395,6 @@ function cardScreen(incident: DecisionIncident, nav: CardNav): Screen {
       return inPhase(incident, "regressed")
         ? { id: "keep_confirm", incident, sent: nav.sent }
         : { id: "reject_confirm", incident: incident as IncidentIn<"ready">, sent: nav.sent };
-    case "runbook": {
-      const runbook = incident.runbook;
-      if (runbook === undefined) return topScreen(incident, nav.cursor);
-      return { id: "runbook", runbook, step: nav.step };
-    }
   }
 }
 

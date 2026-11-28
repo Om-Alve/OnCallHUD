@@ -10,7 +10,7 @@ OnCall HUD is my entry in the AI Assistants & Work track. This page is the short
 
 **How it works.** When the service crashes, a Claude agent reads the stack trace and the repository, writes a fix with a test, runs the suite and opens a draft pull request. The glasses show the incident on one card. The engineer accepts the fix with a 2-second hold, asks for a change by voice, or rejects it. The server merges the commit that was tested and keeps watching the errors.
 
-**The track's apps.** Claude diagnoses the crash and writes the fix. Notion holds the runbooks, the incident log and the post-mortem.
+**The track's apps.** Claude diagnoses the crash and writes the fix. Notion holds the runbooks the agent works from, the incident log and the post-mortem.
 
 ## See it
 
@@ -67,7 +67,7 @@ The buttons under the simulator's lens are the ring: **Up** and **Down** scroll,
 
 **Usefulness on G2.** The moment is a page that arrives when the laptop is out of reach. You open OnCall HUD when your on-call shift starts and leave it on standby, and a crash turns the standby screen into the alert. The fix is on the lens about 20 seconds after the crash ([timings](docs/architecture.md#timings)), and the whole decision happens on the glasses.
 
-**Read and write.** You read the error rate, the cause, the fix with its test results, the diff of the pull request and a matching runbook. The writes are short: a hold merges the pull request, two taps reject it, a spoken sentence revises it, and a tap checks off a runbook step. With the real services connected, each one lands there: the merge on GitHub, the update in Slack, the post-mortem in Notion.
+**Read and write.** You read the error rate, the cause, the fix with its test results, and the diff of the pull request. The writes are short: a hold merges the pull request, two taps reject it, and a spoken sentence revises it. With the real services connected, each one lands there: the merge on GitHub, the update in Slack, the post-mortem in Notion.
 
 **Technical execution.** The incident is a state machine shared by the server and the plugin ([architecture](docs/architecture.md#the-incident-state-machine)). One test posts a signed Sentry webhook to a real server and follows the incident to resolved over a real WebSocket, and the simulator scenarios drive the real plugin through every screen ([testing](docs/testing.md)). The server picks its open incidents up again after a restart.
 
@@ -81,6 +81,6 @@ The buttons under the simulator's lens are the ring: **Up** and **Down** scroll,
 - **Open while you're on call.** Even Hub shows one app at a time, and a plugin in the background can't raise an alert. So the plugin is for the hours you're on call: you open it at the start of the shift and it waits on standby. I'd like Even Hub to let a plugin open on a notification the wearer has opted into, which is the first request in [Limitations](docs/limits.md#what-even-hub-could-add).
 - **The agent isn't told the answer.** Its prompt in `apps/server/src/fixer/prompt.ts` names no bug in the demo app, and its examples come from an unrelated one. It has `grep`, `list_files` and `read_file` to follow a cause outside the stack trace. The Notion runbook it gets for `checkout-api` describes the service and how to find a root cause, not a fix.
 - **Simulator only.** I've run the plugin on the Even Hub simulator, not on G2 glasses. [Limitations](docs/limits.md) lists what that leaves unknown.
-- **The package.** [`release/oncall-hud-0.2.1.ehpk`](release/oncall-hud-0.2.1.ehpk) is the packed plugin. Version 0.2.0 is on Even Hub as a beta, and 0.2.1, which wraps the changed lines of a diff, isn't uploaded yet. It holds no server address: each person enters their own server's Tailscale address on the phone ([setup](docs/setup.md#reaching-the-server-from-the-glasses)).
+- **The package.** [`release/oncall-hud-0.2.2.ehpk`](release/oncall-hud-0.2.2.ehpk) is the packed plugin. The same build is on Even Hub as a beta. It holds no server address: each person enters their own server's Tailscale address on the phone ([setup](docs/setup.md#reaching-the-server-from-the-glasses)).
 - **Your own project.** [Setup](docs/setup.md#your-own-project-and-sentry) covers pointing the server at your own repository and Sentry project. One server can take several repositories: `GITHUB_REPO` lists them, and each takes the incidents of its own Sentry project ([setup](docs/setup.md#more-than-one-repository)). The live demo runs two, `checkout-api` and `inventory-api`, and `pnpm sim:live-repos` fixes a crash in each on the lens.
 - **No secrets in the repository.** `.env.example` lists every variable with its value blank.
