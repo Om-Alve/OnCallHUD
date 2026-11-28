@@ -152,8 +152,8 @@ Advance widths in px, measured by drawing each character 20 times (`apps/plugin/
 ## Packaging
 
 - `evenhub pack` (CLI 0.2.0) needs no login. It asks the npm registry for the SDK's `minAppVersion`. With the registry unreachable it warns and uses its bundled map (SDK 0.0.16 → `min_app_version` 2.2.10), so packing works offline.
-- The CLI treats whitelist entries as plain strings. Whether the host also needs a `wss://` entry for the socket is not known ☆, so the plugin lists both.
-- Even's docs say a whitelist entry must be a full origin and that wildcards aren't supported. Published apps use them all the same: Pane's only entries are `https://*.ts.net:8443` and `wss://*.ts.net:8443`, and it installs from Even Hub. The plugin's published build relies on `https://*.ts.net` in the same way. I haven't seen it work on a phone ☆.
+- The CLI treats whitelist entries as plain strings. Whether the host also needs a `wss://` entry for the socket is not known ☆, so the plugin lists both, and with both the socket connects on a phone.
+- Even's docs say a whitelist entry must be a full origin and that wildcards aren't supported. Published apps use them all the same: Pane's only entries are `https://*.ts.net:8443` and `wss://*.ts.net:8443`, and it installs from Even Hub. The plugin's published build relies on `https://*.ts.net` in the same way, and it works on a phone: version 0.2.2 reached `https://<machine>.<tailnet>.ts.net:8787`.
 - The Even Hub review rejects a build whose bundle mentions a URL outside the whitelist ("your bundle references some URLs that aren't in your network.whitelist"), going by two other projects' commit histories. That includes placeholders and strings that are never requested. `pnpm plugin:pack` runs the same check (`apps/plugin/scripts/bundle-urls.ts`).
 - zod puts three such strings in the bundle: two JSON Schema dialect identifiers and the scratch URL of its IPv6 check. The build writes their `//` as an escape, which leaves their values unchanged (`apps/plugin/vite.config.ts`).
 - The `.ehpk` starts with the bytes `EHPK` and is not a zip. The CLI has no command to unpack it.

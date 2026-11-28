@@ -18,7 +18,7 @@ I built this for the [Even Realities Heads Up Hackathon](https://dorahacks.io/ha
 4. You accept with a 2-second hold, reject, or hold the ring and say what you want changed. The lens shows what it heard, and nothing reaches the agent until you confirm it.
 5. The server merges the commit that was tested and keeps watching the errors. If they don't stop, it offers a rollback.
 
-Even Hub shows one app at a time, so you open OnCall HUD when your on-call shift starts and leave it on standby. The fix shows up on the lens about 20 seconds after the crash. [Architecture](docs/architecture.md) goes through the whole flow.
+Even Hub shows one app at a time, so you open OnCall HUD when your on-call shift starts and leave it on standby. The lens stays dark while all is clear, and a crash lights it by itself. The fix shows up on the lens about 20 seconds after the crash. [Architecture](docs/architecture.md) goes through the whole flow.
 
 ## On the lens
 
@@ -77,9 +77,9 @@ The plugin holds no server address. You run your own server, and your glasses re
 
 [Setup](docs/setup.md#reaching-the-server-from-the-glasses) has the details, including a server that isn't on Tailscale.
 
-Version 0.2.2 is on Even Hub as a beta, which only invited testers can install. It hasn't been through the review for the public store yet; [Publishing](docs/publishing.md) has the remaining steps. The same build is in [`release/oncall-hud-0.2.2.ehpk`](release/oncall-hud-0.2.2.ehpk).
+Version 0.2.3 is on Even Hub as a beta, which only invited testers can install. It hasn't been through the review for the public store yet; [Publishing](docs/publishing.md) has the remaining steps. The same build is in [`release/oncall-hud-0.2.3.ehpk`](release/oncall-hud-0.2.3.ehpk).
 
-So far I've only run the plugin on the Even Hub simulator, not on real G2 glasses.
+Version 0.2.2 has run on G2 glasses. It paired over Tailscale and took a live crash from the alert, through a change spoken into the glasses' microphone, to the hold that merged the fix. It stayed on the lens with the phone locked. [Limitations](docs/limits.md) says what I haven't measured there.
 
 ## Safety
 
@@ -102,7 +102,7 @@ The agent proposes a fix and you decide what happens to it.
 - [Safety model](docs/safety-model.md) lists what the code enforces, and explains the per-repository policy file.
 - [Testing](docs/testing.md) says what `pnpm check` runs.
 - [Publishing](docs/publishing.md) covers the Even Hub upload, the beta test and the review.
-- [Limitations](docs/limits.md) lists what hasn't run on hardware yet, and what I'd like Even Hub to add.
+- [Limitations](docs/limits.md) lists what I haven't measured on hardware, and what I'd like Even Hub to add.
 - [Even Hub notes](docs/even-hub-notes.md) is what I learned about the simulator and the SDK, for anyone else writing a plugin.
 
 ## License

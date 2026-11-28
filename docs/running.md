@@ -62,7 +62,7 @@ Run each one as `pnpm <script>`.
 
 | Script | Checks |
 | --- | --- |
-| `sim:standby` | Standby from an empty `BOARD`, `SYNC` on tap, offline and reconnect, a hydrate over HTTP with the token when the system panel opens, exit on double tap |
+| `sim:standby` | Standby from an empty `BOARD`: its one line, the dark lens a few seconds later, the line again and `SYNC` on tap, offline and reconnect, a hydrate over HTTP with the token when the system panel opens, exit on double tap |
 | `sim:screens` | Every screen against a scripted hub that speaks the board protocol (see below) |
 | `sim:e2e` | Two runs against the real server with fake adapters, each with its own state file (see below). Screenshots `e2e-*.png` and `board-*.png` |
 | `sim:e2e-board` | The second run of `sim:e2e` on its own |

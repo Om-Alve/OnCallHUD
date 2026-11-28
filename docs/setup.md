@@ -101,7 +101,6 @@ The credential groups are all-or-nothing, so set every variable in a group or no
 | `SENTRY_WEBHOOK_SECRET` | Signs `POST /webhooks/sentry`. Required even in fake mode, where any value works. |
 | `OWNER_SECRET` | Required. Approves and revokes glasses (see [Pairing the glasses](#pairing-the-glasses)). Generate it with `openssl rand -hex 32`. |
 | `DEVICES_FILE` | The paired glasses. Default `devices.json` beside the state file. |
-| `SERVICES` | The standby screen lists the Sentry projects the server watches: `SENTRY_PROJECT` and those `GITHUB_REPO` names. Without any, it lists these comma-separated services. Default `checkout-api,auth-api,worker`. |
 | `STATE_FILE` | The state file. Default `.data/state.json`. |
 | `MAX_AGENTS` | How many agents can diagnose at once. Default 2, at least 1. |
 | `WATCH_MS` | How long the server watches the incident's errors after a merge. Default 300000 (5 minutes). |
@@ -364,4 +363,4 @@ VITE_SERVER_URL=https://your-server.example pnpm plugin:pack
 
 With `VITE_SERVER_URL` the build is fixed to that server. It shows no address form, and its whitelist is that server's origin alone. Use this for a server that isn't on Tailscale. To upload it to your own Even Hub account, change `package_id` in `apps/plugin/app.json` to one of your own first, since each id belongs to one account.
 
-I've built both packages and run both builds in the simulator, but I haven't installed either on a phone.
+The published build has run on a phone and glasses. The build for one server has only run in the simulator.

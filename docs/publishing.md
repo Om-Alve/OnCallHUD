@@ -2,7 +2,7 @@
 
 This is how to get the plugin from this repository into the Even Hub store. The package is built here. The account, the listing and the review happen on Even's side, and some of it only in their portal.
 
-Version 0.2.2 is uploaded and assigned to beta. It hasn't been installed on glasses or been through a review. The later steps come from [Even's developer docs](https://hub.evenrealities.com/docs/ship/app-submission), and the parts I couldn't confirm are in [What is not confirmed](#what-is-not-confirmed).
+Version 0.2.3 is uploaded and assigned to beta. Version 0.2.2 has run on glasses, and no version has been through a review. The later steps come from [Even's developer docs](https://hub.evenrealities.com/docs/ship/app-submission), and the parts I couldn't confirm are in [What is not confirmed](#what-is-not-confirmed).
 
 ## What the published build is
 
@@ -55,20 +55,20 @@ A Private build doesn't survive a locked phone and isn't on the glasses menu, so
 
 ```
 node_modules/.bin/evenhub testers add you@example.com   # then accept the invitation email
-node_modules/.bin/evenhub promote 0.2.2 --to beta
+node_modules/.bin/evenhub promote 0.2.3 --to beta
 ```
 
 Install it from **Me › Beta tester** and check these on real glasses:
 
-1. The lens shows the setup screen, and the phone page takes your server's Tailscale address. This is the first test of the `*.ts.net` whitelist on a phone.
-2. The pairing code appears, and the glasses connect once you approve it.
+1. The lens shows the setup screen, and the phone page takes your server's Tailscale address.
+2. The pairing code appears, on the lens and on the phone, and the glasses connect once you approve it.
 3. **Change server** on the phone returns to the address form.
 4. A voice tweak records, shows what it heard and sends on a tap.
 5. With the app open, lock the phone for 5 minutes. After you unlock it, the lens is where you left it.
 6. A double tap on standby shows the system's exit dialog, and the phone page closes when you confirm.
 7. Another app, such as Conversate, starts afterwards without restarting the glasses.
 
-Checks 5 to 7 are the ones Even's reviewers run.
+Checks 5 to 7 are the ones Even's reviewers run. Version 0.2.2 passed checks 1, 2 and 4 on glasses, and stayed on the lens with the phone locked, though I didn't time the five minutes of check 5. I haven't tried checks 3, 6 and 7 there.
 
 ## The store listing
 
@@ -91,6 +91,6 @@ A published version can't be changed or rolled back. A fix is a higher version, 
 
 ## What is not confirmed
 
-- **The wildcard whitelist.** Even's docs say wildcards aren't supported, but published apps rely on `*.ts.net` entries ([Even Hub notes](even-hub-notes.md#packaging)). Even Hub's server accepted them when 0.2.0 was uploaded. If the review or the phone refuses them, the alternative is a build per server, as before.
+- **The review of the wildcard whitelist.** Even's docs say wildcards aren't supported, but published apps rely on `*.ts.net` entries ([Even Hub notes](even-hub-notes.md#packaging)). Even Hub's server accepted them at upload, and they work on a phone. If the review refuses them, the alternative is a build per server, as before.
 - **A server for the reviewer.** The app shows nothing but the setup screen without a server, and a reviewer has none. The pairing code also needs the owner's approval. Ask Even how they review an app with a self-hosted backend before you submit, or expect to give the reviewer a server and approve their code.
-- **Hardware.** Everything here ran on the simulator only.
+- **Hardware.** [Limitations](limits.md#hardware) says what has run on glasses and what hasn't.
