@@ -2,7 +2,7 @@
 
 This is how to get the plugin from this repository into the Even Hub store. The package is built here. The account, the listing and the review happen on Even's side, and some of it only in their portal.
 
-Version 0.2.3 is uploaded and assigned to beta. Version 0.2.2 has run on glasses, and no version has been through a review. The later steps come from [Even's developer docs](https://hub.evenrealities.com/docs/ship/app-submission), and the parts I couldn't confirm are in [What is not confirmed](#what-is-not-confirmed).
+Version 0.2.3 is uploaded and assigned to beta, and has run on glasses. No version has been through a review. The later steps come from [Even's developer docs](https://hub.evenrealities.com/docs/ship/app-submission), and the parts I couldn't confirm are in [What is not confirmed](#what-is-not-confirmed).
 
 ## What the published build is
 
@@ -68,7 +68,7 @@ Install it from **Me › Beta tester** and check these on real glasses:
 6. A double tap on standby shows the system's exit dialog, and the phone page closes when you confirm.
 7. Another app, such as Conversate, starts afterwards without restarting the glasses.
 
-Checks 5 to 7 are the ones Even's reviewers run. Version 0.2.2 passed checks 1, 2 and 4 on glasses, and stayed on the lens with the phone locked, though I didn't time the five minutes of check 5. I haven't tried checks 3, 6 and 7 there.
+Checks 5 to 7 are the ones Even's reviewers run. Versions 0.2.2 and 0.2.3 passed checks 1, 2 and 4 on glasses, and 0.2.2 stayed on the lens with the phone locked, though I didn't time the five minutes of check 5. I haven't tried checks 3, 6 and 7 there.
 
 ## The store listing
 
