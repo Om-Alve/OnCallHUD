@@ -16,7 +16,7 @@ await runServerScenario("sim:e2e", { port: SERVER_PORT, env }, async (rig) => {
   await rig.waitForPage(
     "standby online against the real server",
     start,
-    (p) => p.screen === "standby" && has(p, "ALL SYSTEMS NOMINAL") && online(p),
+    (p) => p.screen === "standby" && has(p, "all clear") && online(p),
   );
   rig.pass("standby shows the real server's status");
   rig.pass(`saved ${await rig.screenshot("e2e-1-standby")}`);
@@ -117,9 +117,9 @@ await runServerScenario("sim:e2e", { port: SERVER_PORT, env }, async (rig) => {
   await rig.waitForPage(
     `standby listing ${incidentId}`,
     tapMark,
-    (p) => p.screen === "standby" && has(p, `${incidentId} · checkout-api · resolved`),
+    (p) => p.screen === "standby" && has(p, "all clear") && online(p),
   );
-  rig.pass(`a tap returned to standby with ${incidentId} in the recent list`);
+  rig.pass(`a tap returned to standby, all clear again after ${incidentId}`);
   await sleep(300);
   rig.pass(`saved ${await rig.screenshot("e2e-6-standby-after")}`);
 });

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { textContents } from "./page";
-import { reduce, render } from "./reduce";
-import type { AppEvent, AppState, Effect } from "./state";
+import { nextTickIn, reduce, render } from "./reduce";
+import { type AppEvent, type AppState, type Effect, initialState } from "./state";
 import { board, FIX, incident, NOW, onCard, SHA, stages } from "./test-fixtures";
 import type { CardNav } from "./view";
 
@@ -217,5 +217,47 @@ describe("a voice tweak", () => {
     ]);
     expect(screenOf(step.state)).toBe("cockpit");
     expect(hintOf(step.state)).toMatch(/^No answer from the server /);
+  });
+});
+
+describe("standby", () => {
+  const clear = { type: "socket_message" as const, message: board([]) };
+  const lineOf = (state: AppState) => textContents(render(state)).join("").trim();
+  const online = (now: number) =>
+    run(initialState(now), [
+      [{ type: "socket_opened" }, now],
+      [clear, now],
+    ]).state;
+
+  it("shows its line for 5 s once all is clear, then leaves the lens dark", () => {
+    const state = online(T0);
+    expect(lineOf(state)).toBe("● On call · 3 services · all clear");
+    expect(nextTickIn(state)).toBe(5000);
+    expect(lineOf(reduce(state, { type: "tick" }, T0 + 4999).state)).not.toBe("");
+    const dark = reduce(state, { type: "tick" }, T0 + 5000).state;
+    expect(lineOf(dark)).toBe("");
+    expect(screenOf(dark)).toBe("standby");
+    // Another all-clear board is no reason to light it again.
+    expect(lineOf(reduce(dark, clear, T0 + 20_000).state)).toBe("");
+  });
+
+  it("shows the line again for 5 s when the wearer taps", () => {
+    const dark = reduce(online(T0), { type: "tick" }, T0 + 60_000).state;
+    const tapped = reduce(dark, { type: "tap" }, T0 + 61_000);
+    expect(tapped.effects).toEqual([{ type: "send", message: { type: "SYNC" } }]);
+    expect(lineOf(tapped.state)).toBe("● On call · 3 services · all clear");
+    expect(lineOf(reduce(tapped.state, { type: "tick" }, T0 + 66_000).state)).toBe("");
+  });
+
+  it("keeps a bright line for as long as the server cannot be reached", () => {
+    const dark = reduce(online(T0), { type: "tick" }, T0 + 60_000).state;
+    const offline = reduce(dark, { type: "socket_closed" }, T0 + 61_000).state;
+    const later = reduce(offline, { type: "tick" }, T0 + 600_000).state;
+    expect(lineOf(later)).toBe("× On call · offline · all clear when last seen");
+    const back = run(later, [
+      [{ type: "socket_opened" }, T0 + 601_000],
+      [clear, T0 + 601_000],
+    ]).state;
+    expect(lineOf(back)).toBe("● On call · 3 services · all clear");
   });
 });

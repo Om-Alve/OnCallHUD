@@ -1,60 +1,63 @@
-import { type BoardMessage, closedAt, fitToGlass } from "@oncall-hud/protocol";
-import { formatClock } from "../format";
-import type { Page } from "../page";
-import type { AppState } from "../state";
-import { BODY_TOP, chrome, FULL_WIDTH, LEFT, quietHint, text } from "./chrome";
+import type { BoardMessage } from "@oncall-hud/protocol";
+import type { Brightness, Page } from "../page";
+import { type AppState, standbyAllClear } from "../state";
+import { fitWidth } from "../text";
+import { INPUT, LEFT, TEXT_PX, text } from "./chrome";
 
-// Past about 44 characters the services line wraps, and the body then overflows into a scrollbar.
-const SERVICES_MAX_CHARS = 32;
-const RECENT_MAX = 3;
-const RECENT_SERVICE_MAX_CHARS = 16;
+interface Status {
+  line: string;
+  brightness: Brightness;
+}
 
-function bodyText(state: AppState, board: BoardMessage | null): string {
+const quiet = (line: string): Status => ({ line, brightness: 1 });
+const loud = (line: string): Status => ({ line, brightness: 4 });
+
+function status(state: AppState, board: BoardMessage | null): Status {
+  if (state.error !== null) return loud(`× ${state.error}`);
   if (board === null) {
     switch (state.connection) {
       case "offline":
-        return "× SERVER UNREACHABLE\nRetrying in the background…";
+        return loud("× On call · server unreachable · retrying");
       case "connecting":
-        return "○ CONNECTING\nWaiting for the OnCall server…";
+        return quiet("○ On call · connecting…");
       case "online":
-        return "○ CONNECTED\nWaiting for the first status…";
+        return quiet("○ On call · waiting for the first status…");
     }
   }
-  const services = fitToGlass(board.services.join(", "), SERVICES_MAX_CHARS);
-  const lines = [
-    state.connection === "offline" || state.restored !== null
-      ? "○ ALL SYSTEMS NOMINAL · last known"
-      : "● ALL SYSTEMS NOMINAL",
-    `Services: ${services} (0 active)`,
-  ];
-  const recent = board.recent.slice(0, RECENT_MAX);
-  if (recent.length > 0) lines.push("");
-  for (const r of recent) {
-    const service = fitToGlass(r.service, RECENT_SERVICE_MAX_CHARS);
-    lines.push(
-      `${formatClock(closedAt(r.stage))} · ${r.incidentId} · ${service} · ${r.stage.phase}`,
-    );
+  if (state.connection === "offline" || state.restored !== null) {
+    return loud("× On call · offline · all clear when last seen");
   }
-  return lines.join("\n");
+  // A server with no Sentry project, as in fake mode, names no service to count.
+  const count = board.services.length;
+  const services = count === 0 ? "" : count === 1 ? " · 1 service" : ` · ${count} services`;
+  return quiet(`● On call${services} · all clear`);
 }
 
+/**
+ * Standby is what the wearer looks through for most of a shift, so it draws nothing: the lens is
+ * dark while all is clear. One dim line in the top corner says so for a few seconds after standby
+ * is reached or touched. The line stays, and is bright, only while the wearer should know
+ * something: the server cannot be reached. An incident replaces this page by itself.
+ */
 export function renderStandby(state: AppState, board: BoardMessage | null): Page {
-  return chrome(
-    "standby",
-    state,
-    "ONCALL HUD · SHIFT ACTIVE",
-    quietHint("TAP sync status · 2×TAP exit on-call shift"),
-    [
+  if (standbyAllClear(state) && state.now >= state.standbyShownUntil) {
+    return { screen: "standby", containers: [INPUT] };
+  }
+  const { line, brightness } = status(state, board);
+  return {
+    screen: "standby",
+    containers: [
+      INPUT,
       text({
-        id: 5,
-        name: "body",
+        id: 1,
+        name: "status",
         x: LEFT,
-        y: BODY_TOP + 6,
-        width: FULL_WIDTH,
-        lines: 6,
-        content: bodyText(state, board),
-        brightness: 4,
+        y: 4,
+        width: TEXT_PX + 12,
+        lines: 1,
+        content: fitWidth(line, TEXT_PX),
+        brightness,
       }),
     ],
-  );
+  };
 }

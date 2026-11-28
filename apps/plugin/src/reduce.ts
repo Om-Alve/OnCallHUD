@@ -10,8 +10,10 @@ import {
   isInputEvent,
   isLive,
   NOT_LIVE,
+  STANDBY_SHOWN_MS,
   type Step,
   serverNow,
+  standbyAllClear,
 } from "./state";
 import {
   type CardNav,
@@ -113,7 +115,10 @@ function startsCommand(before: Lens, nav: Nav): boolean {
  * follows the lens: whatever path leaves the recording state also closes it, before any send. */
 export function reduce(previous: AppState, event: AppEvent, now: number): Step {
   const step = apply(previous, event, now);
-  const state = { ...step.state, lens: withSeen(step.state.lens, step.state.board) };
+  const applied = { ...step.state, lens: withSeen(step.state.lens, step.state.board) };
+  // Reaching an all-clear standby, or touching it, shows its line for a few seconds.
+  const shows = standbyAllClear(applied) && (!standbyAllClear(previous) || isInputEvent(event));
+  const state = shows ? { ...applied, standbyShownUntil: now + STANDBY_SHOWN_MS } : applied;
   const was = micOpen(previous.lens);
   const is = micOpen(state.lens);
   if (was === is) return { state, effects: step.effects };
@@ -201,10 +206,13 @@ function apply(previous: AppState, event: AppEvent, now: number): Step {
 }
 
 /** How long the shell may wait before the next tick: exactly to the hold threshold, a frame while
- * a bar moves, to the HTTP fallback after a silent socket open, to the next second while a
- * countdown shows, otherwise to the next minute. */
+ * a bar moves, to the HTTP fallback after a silent socket open, to the end of the standby line, to
+ * the next second while a countdown shows, otherwise to the next minute. */
 export function nextTickIn(state: AppState): number {
-  const frame = frameIn(state);
+  const shown = state.standbyShownUntil - state.now;
+  // The tick that takes the standby line off the lens.
+  const frame =
+    standbyAllClear(state) && shown > 0 ? Math.min(frameIn(state), shown) : frameIn(state);
   const opened = state.openedWithoutSnapshot;
   if (opened === null) return frame;
   return Math.min(frame, Math.max(0, opened + HYDRATE_AFTER_OPEN_MS - state.now));

@@ -1,6 +1,5 @@
 import { readFileSync } from "node:fs";
 import { GLASS_HEIGHT, GLASS_WIDTH } from "@oncall-hud/protocol";
-import { BODY_TOP, HINT_Y, RIGHT } from "../src/screens/chrome";
 import { STANDBY } from "./fixtures";
 import { decodePng, litPixels, type Rgba } from "./png";
 import { fail, type Rig, runScenario, sleep } from "./rig";
@@ -8,16 +7,15 @@ import { fail, type Rig, runScenario, sleep } from "./rig";
 // The standby scenario against a production build served by `vite preview`. The build writes no
 // "[page]" or "[effect]" lines, so every check reads the hub or the glasses screenshot.
 
-const BODY = { x: 0, y: BODY_TOP, width: GLASS_WIDTH, height: HINT_Y - BODY_TOP };
-// The connection mark at the right end of the hint line, right of the clock.
-const MARK = { x: 515, y: HINT_Y, width: RIGHT - 515, height: GLASS_HEIGHT - HINT_Y };
+// Standby is one line in the top corner.
+const LINE = { x: 0, y: 0, width: GLASS_WIDTH, height: 40 };
 const WHOLE = { x: 0, y: 0, width: GLASS_WIDTH, height: GLASS_HEIGHT };
 
 async function capture(rig: Rig, name: string): Promise<Rgba> {
   return decodePng(readFileSync(await rig.screenshot(name)));
 }
 
-function sameInk(a: Rgba, b: Rgba, box: typeof MARK): boolean {
+function sameInk(a: Rgba, b: Rgba, box: typeof LINE): boolean {
   for (let y = box.y; y < box.y + box.height; y++) {
     for (let x = box.x; x < box.x + box.width; x++) {
       const one = { x, y, width: 1, height: 1 };
@@ -33,9 +31,10 @@ await runScenario("sim:build", { snapshot: STANDBY, app: "build" }, async (rig) 
   });
   await sleep(1000);
   const online = await capture(rig, "build-standby-online");
-  const body = litPixels(online, BODY);
-  if (body < 2000) fail(`the standby body is nearly empty (${body} lit pixels)`);
-  rig.pass(`the production build connected to the hub and drew standby (${body} lit pixels)`);
+  const line = litPixels(online, LINE);
+  if (line < 300) fail(`the standby line is nearly empty (${line} lit pixels)`);
+  if (litPixels(online, WHOLE) !== line) fail("standby draws something below its one line");
+  rig.pass(`the production build connected to the hub and drew standby (${line} lit pixels)`);
 
   const before = rig.hub.log.length;
   await rig.input("click");
@@ -45,21 +44,21 @@ await runScenario("sim:build", { snapshot: STANDBY, app: "build" }, async (rig) 
   rig.pass("click sent SYNC and the hub received it");
 
   await rig.hub.stop();
-  const offline = await rig.waitFor("the connection mark to change", async () => {
+  const offline = await rig.waitFor("the standby line to change", async () => {
     const shot = await capture(rig, "build-standby-offline");
-    return sameInk(shot, online, MARK) ? null : shot;
+    return sameInk(shot, online, LINE) ? null : shot;
   });
-  if (litPixels(offline, BODY) < 2000) fail("the offline page dropped the standby body");
-  rig.pass("hub stopped: the connection mark changed and the standby body stayed");
+  if (litPixels(offline, LINE) < 300) fail("the offline page dropped the standby line");
+  rig.pass("hub stopped: the standby line changed to say so");
 
   await rig.hub.start();
   await rig.waitFor("the plugin to reconnect", () => rig.hub.clients === 1, { timeoutMs: 20000 });
-  await rig.waitFor("the online mark again", async () => {
+  await rig.waitFor("the all-clear line again", async () => {
     const shot = await capture(rig, "build-standby-reconnected");
-    return sameInk(shot, online, MARK);
+    return sameInk(shot, online, LINE);
   });
   rig.pass(
-    "hub restarted: the plugin reconnected and the mark matches the first online screenshot",
+    "hub restarted: the plugin reconnected and the line matches the first online screenshot",
   );
 
   await rig.input("double_click");

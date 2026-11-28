@@ -19,6 +19,8 @@ export interface AppState {
   restored: { savedAt: number } | null;
   /** When the socket opened, while no board has arrived since; drives the HTTP fallback. */
   openedWithoutSnapshot: number | null;
+  /** Until when (this device's clock) an all-clear standby shows its line; then the lens is dark. */
+  standbyShownUntil: number;
 }
 
 /** This device's `now` on the server's clock, for every comparison with a server timestamp. */
@@ -81,7 +83,25 @@ export function initialState(now: number): AppState {
     clockOffset: 0,
     restored: null,
     openedWithoutSnapshot: null,
+    standbyShownUntil: 0,
   };
+}
+
+/** How long standby shows its line after it is reached or touched. */
+export const STANDBY_SHOWN_MS = 5000;
+
+/**
+ * Standby with a live board, nothing open and nothing to report. The lens is then dark, but for
+ * a few seconds after standby is reached or touched.
+ */
+export function standbyAllClear(state: AppState): boolean {
+  return (
+    state.lens.focus === null &&
+    state.board !== null &&
+    state.board.incidents.length === 0 &&
+    isLive(state) &&
+    state.error === null
+  );
 }
 
 const INPUT_TYPES: ReadonlySet<AppEvent["type"]> = new Set([

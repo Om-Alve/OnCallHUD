@@ -55,8 +55,6 @@ function menuLabel(item: MenuItem, incident: DecisionIncident): string {
       return "REVERT";
     case "rollback":
       return "ROLLBACK";
-    case "voice":
-      return "VOICE";
     case "reject":
       return incident.stage.phase === "regressed" ? "KEEP" : "REJECT";
   }
@@ -282,9 +280,11 @@ export function renderCockpit(
   hint?: string,
 ): Page {
   const kind = shownProposal(incident, cursor);
-  const gestures = menu.includes("voice")
-    ? "HOLD speak · TAP open · 2×TAP inbox"
-    : "SCROLL move · TAP open · 2×TAP inbox";
+  // A hold speaks a change to the fix, so only a card with a fix offers it.
+  const gestures =
+    incident.stage.fix !== undefined
+      ? "HOLD speak · TAP open · 2×TAP inbox"
+      : "SCROLL move · TAP open · 2×TAP inbox";
   return sparkPage(
     "cockpit",
     state,

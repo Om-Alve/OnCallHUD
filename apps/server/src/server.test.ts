@@ -79,7 +79,6 @@ async function start(
     OWNER_SECRET,
     PORT: "0",
     FAKE_AGENT_STEP_MS: String(stepMs),
-    SERVICES: "checkout-api, auth-api",
     ...env,
   });
   const ports = createFakePorts({ stepMs: config.fakeAgentStepMs, transcript });

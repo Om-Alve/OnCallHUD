@@ -1,5 +1,11 @@
 import { readFileSync } from "node:fs";
-import { GLASS_HEIGHT, HOLD_TO_ACCEPT_MS, type Incident, inbox } from "@oncall-hud/protocol";
+import {
+  GLASS_HEIGHT,
+  GLASS_WIDTH,
+  HOLD_TO_ACCEPT_MS,
+  type Incident,
+  inbox,
+} from "@oncall-hud/protocol";
 import { pcmLevel } from "../src/audio";
 import { CONNECTION_MARK, FULL_WIDTH, HINT_Y, LEFT } from "../src/screens/chrome";
 import { SPARK } from "../src/screens/cockpit";
@@ -138,7 +144,19 @@ const ORDERS = incident(
 
 await runScenario("sim:screens", { snapshot: STANDBY }, async (rig) => {
   await rig.waitForPage("standby online", -1, (p) => p.screen === "standby" && online(p));
-  await shot(rig, "0-standby", "standby with the recent list");
+  // Standby is one line in the top corner and nothing else, so it has no hint line to check.
+  await sleep(250);
+  const standbyFile = await rig.screenshot("screens-0-standby");
+  const standby = decodePng(readFileSync(standbyFile));
+  const STANDBY_LINE_PX = 40;
+  const below = litPixels(standby, {
+    x: 0,
+    y: STANDBY_LINE_PX,
+    width: GLASS_WIDTH,
+    height: GLASS_HEIGHT - STANDBY_LINE_PX,
+  });
+  if (below > 0) fail(`${standbyFile}: standby draws ${below} pixels below its one line`);
+  rig.pass(`saved ${standbyFile} (standby, one line)`);
 
   // 1. An alert on an empty board brings up its card: diagnosing, one to three steps.
   for (const count of [1, 2, 3]) {
@@ -171,13 +189,11 @@ await runScenario("sim:screens", { snapshot: STANDBY }, async (rig) => {
   if (full.via !== "patch") fail(`the series update applied via ${full.via}, expected patch`);
   sparklineVisible(await shot(rig, "2-cockpit", "cockpit, one proposal, cursor on ACCEPT"));
   const moves = await rig.mark();
-  await input(rig, "down", "cockpit", "cursor on VOICE", cursorOn("VOICE"));
   await input(rig, "down", "cockpit", "cursor on REJECT", cursorOn("REJECT"));
-  await input(rig, "up", "cockpit", "cursor back on VOICE", cursorOn("VOICE"));
+  await input(rig, "up", "cockpit", "cursor back on ACCEPT", cursorOn("ACCEPT"));
   const vias = (await rig.pages(moves)).map((p) => p.via);
   if (vias.some((v) => v !== "patch")) fail(`cursor moves applied via ${vias.join(", ")}`);
-  rig.pass(`cursor moves ACCEPT → VOICE → REJECT → VOICE, all via patch`);
-  await input(rig, "up", "cockpit", "cursor on ACCEPT", cursorOn("ACCEPT"));
+  rig.pass(`cursor moves ACCEPT → REJECT → ACCEPT, both via patch`);
 
   // 3. A second alert never takes the screen: the confirm stays, the title gains a count, and a
   // hold that spans the alert still sends one ACCEPT.
@@ -460,7 +476,6 @@ await runScenario("sim:screens", { snapshot: STANDBY }, async (rig) => {
     cursorOn("FIX"),
   );
   await input(rig, "down", "cockpit", "REVERT", cursorOn("REVERT"));
-  await input(rig, "down", "cockpit", "VOICE", cursorOn("VOICE"));
   await input(rig, "down", "cockpit", "REJECT", cursorOn("REJECT"));
   await input(rig, "click", "reject_confirm", "the reject confirm", (p) =>
     has(p, "Close PR #41 and #42 with a rejection note"),
@@ -504,13 +519,9 @@ await runScenario("sim:screens", { snapshot: STANDBY }, async (rig) => {
   );
   await shot(rig, "15-cockpit-longest", "cockpit with 38 and 42 character lines");
 
-  // 16. Voice: from the menu, then hold on the cockpit; the lens shows the words it gets back and
-  // sends them on a tap; the board then shows the revision.
+  // 16. Voice: a hold on the cockpit; the lens shows the words it gets back and sends them on a
+  // tap; the board then shows the revision.
   await show(rig, board([ready]), "cockpit", "a fresh cockpit for voice", cursorOn("ACCEPT"));
-  await input(rig, "down", "cockpit", "cursor on VOICE", cursorOn("VOICE"));
-  await input(rig, "click", "voice", "the idle voice screen", (p) => has(p, "Hold the ring"));
-  await shot(rig, "16-voice-idle", "voice screen opened from the menu");
-  await input(rig, "double_click", "cockpit", "back on VOICE", cursorOn("VOICE"));
   const beforeVoice = rig.hub.log.length;
   const voiceMark = await rig.mark();
   const holdAt = Date.now();
@@ -626,8 +637,8 @@ await runScenario("sim:screens", { snapshot: STANDBY }, async (rig) => {
     board([incident({ ...stages.ready, fix: { status: "tested", proposal: FIX_WITH_DETAIL } })]),
     "cockpit",
     "a PR with its diff",
+    cursorOn("ACCEPT"),
   );
-  await input(rig, "up", "cockpit", "cursor on ACCEPT", cursorOn("ACCEPT"));
   await input(rig, "click", "accept_confirm", "the confirm offering the PR", (p) =>
     hint(p).includes("2×TAP PR"),
   );

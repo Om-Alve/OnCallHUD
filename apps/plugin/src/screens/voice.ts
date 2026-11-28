@@ -22,7 +22,7 @@ const LAMP_WIDTH = 26;
 
 const seconds = (ms: number) => `${(Math.max(0, ms) / 1000).toFixed(1)} s`;
 
-/** Idle, recording and transcribing: the words are not here yet. */
+/** Recording and transcribing: the words are not here yet. */
 type Capture = Exclude<Voice, { kind: "review" | "sending" }>;
 
 interface CaptureLines {
@@ -35,14 +35,6 @@ interface CaptureLines {
 
 function captureLines(voice: Capture, now: number): CaptureLines {
   switch (voice.kind) {
-    case "idle":
-      return {
-        headline: "○ Hold the ring and say the change",
-        meter: bar(0, LEVEL_CELLS),
-        meterBrightness: 2,
-        closing: 'e.g. "Also log a warning before returning 400"',
-        hint: quietHint("HOLD speak · RELEASE review · 2×TAP back"),
-      };
     case "recording":
       return {
         headline: `● Listening… ${seconds(now - voice.since)} of ${seconds(VOICE_MAX_RECORDING_MS)}`,

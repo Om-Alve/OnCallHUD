@@ -18,7 +18,7 @@ function inPhase<P extends Phase>(incident: Incident, phase: P): incident is Inc
 
 /** The cockpit's menu. `fix` reads ACCEPT when it is the only proposal, `reject` reads KEEP on a
  * regression. */
-export type MenuItem = "fix" | "revert" | "rollback" | "voice" | "reject";
+export type MenuItem = "fix" | "revert" | "rollback" | "reject";
 
 export type Hold =
   | { kind: "idle" }
@@ -33,7 +33,6 @@ export type Hold =
  * board to show the fix revising, or an ERROR.
  */
 export type Voice =
-  | { kind: "idle" }
   | { kind: "recording"; since: number; level: number }
   | { kind: "transcribing"; since: number; take: number; heldMs: number }
   | { kind: "review"; transcript: string }
@@ -97,7 +96,6 @@ export function menuFor(incident: DecisionIncident): MenuItem[] {
   const menu: MenuItem[] = [];
   if (stage.fix !== undefined) menu.push("fix");
   if (stage.revert !== undefined) menu.push("revert");
-  if (stage.fix !== undefined) menu.push("voice");
   menu.push("reject");
   return menu;
 }

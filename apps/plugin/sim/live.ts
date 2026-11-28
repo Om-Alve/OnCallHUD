@@ -85,14 +85,12 @@ await runLiveScenario(`sim:live${REJECT ? " --reject" : ""}`, SERVER, async (rig
     const open = before.incidents.map((i) => `${i.incidentId} ${i.stage.phase}`).join(", ");
     fail(`the server has open incidents (${open}); run pnpm demo:reset and restart the stack`);
   }
-  const firstService = before.services[0] ?? "";
   await rig.waitForPage(
-    "standby online with the live server's services",
+    "standby online, counting the live server's services",
     -1,
     (p) =>
       p.screen === "standby" &&
-      has(p, "● ALL SYSTEMS NOMINAL") &&
-      has(p, firstService) &&
+      has(p, `● On call · ${before.services.length} service`) &&
       online(p),
   );
   step(`1 standby shows the live server's status (services: ${before.services.join(", ")})`);

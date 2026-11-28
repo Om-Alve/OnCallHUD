@@ -89,8 +89,6 @@ function cockpitInput(shown: DecisionCard, event: InputEvent, now: number): Card
           return stay(openAccept(card));
         case "reject":
           return stay(withNav(card, { open: "reject", cursor, sent: false }));
-        case "voice":
-          return stay(withNav(card, { open: "voice", cursor, voice: { kind: "idle" } }));
       }
       return stay(card);
     case "double_tap":

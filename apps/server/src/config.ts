@@ -92,15 +92,6 @@ const EnvSchema = z.object({
   DEVICES_FILE: z.preprocess(unsetIfBlank, z.string().optional()),
   FAKE_AGENT_STEP_MS: z.coerce.number().int().nonnegative().default(1500),
   FAKE_RETEST_MS: z.preprocess(unsetIfBlank, z.coerce.number().int().nonnegative().optional()),
-  SERVICES: z
-    .string()
-    .default("checkout-api,auth-api,worker")
-    .transform((list) =>
-      list
-        .split(",")
-        .map((service) => service.trim())
-        .filter((service) => service.length > 0),
-    ),
   ANTHROPIC_BASE_URL: z.preprocess(unsetIfBlank, z.string().optional()),
   ANTHROPIC_EFFORT: z.enum(["low", "medium", "high"]).default("medium"),
   FIXER_MAX_TURNS: z.coerce.number().int().positive().default(80),
@@ -168,7 +159,7 @@ export interface Config {
   fakeAgentStepMs: number;
   /** How long a fake re-test takes; FAKE_AGENT_STEP_MS unless FAKE_RETEST_MS is set. */
   fakeRetestMs: number;
-  /** The services the standby screen lists: the Sentry projects, or SERVICES when there is none. */
+  /** The services the server watches, which standby counts: the Sentry projects. */
   services: string[];
   /** JSON file holding the open incidents and the next incident number across restarts. */
   stateFile: string;
@@ -282,7 +273,7 @@ export function loadConfig(env: Env): Config {
     devicesFile: data.DEVICES_FILE ?? join(dirname(data.STATE_FILE), "devices.json"),
     fakeAgentStepMs: data.FAKE_AGENT_STEP_MS,
     fakeRetestMs: data.FAKE_RETEST_MS ?? data.FAKE_AGENT_STEP_MS,
-    services: sentryProjects.length > 0 ? sentryProjects : data.SERVICES,
+    services: sentryProjects,
     stateFile: data.STATE_FILE,
     repositories: repositories(github?.repo ?? FAKE_REPOSITORY, repoByProject),
     sentryProjects,

@@ -1,4 +1,3 @@
-import { CONNECTION_MARK } from "../src/screens/chrome";
 import { board, closed, stages } from "./fixtures";
 import type { Snapshot } from "./hub";
 import { has, hint, online, type PageLine, runScenario, sleep } from "./rig";
@@ -17,17 +16,27 @@ const snapshot: Snapshot = board([], {
   ],
 });
 
-const showsServices = (page: PageLine) => has(page, "checkout-api, auth-api, worker (0 active)");
+const allClear = (page: PageLine) => has(page, "● On call · 3 services · all clear");
 
 await runScenario("sim:standby", { snapshot }, async (rig) => {
   const start = await rig.mark();
-  await rig.waitForPage(
-    "standby with the hub's services and the online mark",
+  const standby = await rig.waitForPage(
+    "standby as one line that counts the hub's services",
     start,
-    (p) => p.screen === "standby" && showsServices(p) && online(p),
+    (p) => p.screen === "standby" && allClear(p) && online(p),
   );
-  rig.pass(`standby shows the hub's services and "${CONNECTION_MARK.online}"`);
+  if (standby.texts.filter((t) => t.trim() !== "").length !== 1) {
+    throw new Error(`standby shows more than its one line: ${JSON.stringify(standby.texts)}`);
+  }
+  rig.pass("standby is one line: on call, three services, all clear");
   rig.pass(`saved ${await rig.screenshot("standby-online")}`);
+
+  const dark = (p: PageLine) => p.screen === "standby" && p.texts.every((t) => t.trim() === "");
+  await rig.waitForPage("the lens going dark while all is clear", start, dark, {
+    timeoutMs: 15_000,
+  });
+  rig.pass("after a few seconds standby draws nothing");
+  rig.pass(`saved ${await rig.screenshot("standby-dark")}`);
 
   const beforeTap = rig.hub.log.length;
   const tapMark = await rig.mark();
@@ -40,21 +49,21 @@ await runScenario("sim:standby", { snapshot }, async (rig) => {
       (e) => e.effect.type === "send" && JSON.stringify(e.effect.message) === '{"type":"SYNC"}',
     ),
   );
-  rig.pass("click sent SYNC and the hub received it");
+  await rig.waitForPage("the line again after the tap", tapMark, allClear);
+  rig.pass("click sent SYNC, the hub received it, and the line shows again");
 
   const stopMark = await rig.mark();
   await rig.hub.stop();
-  const offline = await rig.waitForPage("the offline mark after the hub stops", stopMark, (p) =>
-    hint(p).endsWith(CONNECTION_MARK.offline),
+  const offline = await rig.waitForPage("the offline line after the hub stops", stopMark, (p) =>
+    hint(p).startsWith("× On call · offline"),
   );
-  if (!showsServices(offline)) throw new Error("offline page dropped the last known services");
-  rig.pass(`hub stopped: page shows "${CONNECTION_MARK.offline}" and keeps the last services`);
+  rig.pass(`hub stopped: the line reads ${JSON.stringify(hint(offline))}`);
   rig.pass(`saved ${await rig.screenshot("standby-offline")}`);
 
   const restartMark = await rig.mark();
   await rig.hub.start();
-  await rig.waitForPage("the online mark after the hub restarts", restartMark, online);
-  rig.pass(`hub restarted: page shows "${CONNECTION_MARK.online}" again with no input`);
+  await rig.waitForPage("all clear again after the hub restarts", restartMark, allClear);
+  rig.pass("hub restarted: the line reads all clear again with no input");
   rig.pass(`saved ${await rig.screenshot("standby-reconnected")}`);
 
   // The system panel sends FOREGROUND_ENTER, and the plugin hydrates over HTTP: a cross-origin GET

@@ -145,7 +145,11 @@ export const has = (page: PageLine, fragment: string) =>
 export const title = (page: PageLine) => page.texts[0] ?? "";
 /** The hint line, at the bottom of every page. */
 export const hint = (page: PageLine) => page.texts.at(-1) ?? "";
-export const online = (page: PageLine) => hint(page).endsWith(CONNECTION_MARK.online);
+/** Live from the server: a card's connection mark, or standby's one line starting with "●". */
+export const online = (page: PageLine) =>
+  page.screen === "standby"
+    ? hint(page).startsWith("●")
+    : hint(page).endsWith(CONNECTION_MARK.online);
 /** The inbox's rows, top to bottom: two lines each, the first with the id and the status. */
 export const rows = (page: PageLine) => page.texts.slice(3, -1);
 

@@ -115,12 +115,24 @@ function hintLine(hint: string, now: number, connection: ConnectionStatus): stri
 }
 
 /**
- * The title line, the input container and the rule under the title, which every page starts with.
- *
  * Input goes to a container of its own that holds one space, in the right margin. The simulator
  * shifts the text of the capturing container by a few pixels on some scrolls, so that container
  * must show nothing; and a container with no text at all receives no scrolls.
  */
+export const INPUT: Container = {
+  kind: "text",
+  id: 2,
+  name: "input",
+  x: INPUT_X,
+  y: 0,
+  width: GLASS_WIDTH - INPUT_X,
+  height: GLASS_HEIGHT,
+  captures: true,
+  content: " ",
+  brightness: 0,
+};
+
+/** The title line, the input container and the rule under the title, which every card starts with. */
 export function header(title: string): Container[] {
   return [
     text({
@@ -133,18 +145,7 @@ export function header(title: string): Container[] {
       content: title,
       brightness: 4,
     }),
-    {
-      kind: "text",
-      id: 2,
-      name: "input",
-      x: INPUT_X,
-      y: 0,
-      width: GLASS_WIDTH - INPUT_X,
-      height: GLASS_HEIGHT,
-      captures: true,
-      content: " ",
-      brightness: 0,
-    },
+    INPUT,
     {
       kind: "text",
       id: 3,

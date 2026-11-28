@@ -59,10 +59,6 @@ export function voiceInput(
 ): VoiceNav {
   const stay = { card, effects: [] };
   switch (voice.kind) {
-    case "idle":
-      if (event.type === "hold_start") return { card: startRecording(card, now), effects: [] };
-      if (event.type === "double_tap") return { card: toCockpit(card), effects: [] };
-      return stay;
     case "recording":
       if (event.type === "hold_end" || event.type === "tap") return finish(card, voice.since, now);
       if (event.type === "double_tap") {
@@ -147,7 +143,6 @@ export function voiceAfterSocketLoss(lens: Lens): Lens {
   const card = voiceCard(lens);
   if (card === null) return lens;
   switch (card.nav.voice.kind) {
-    case "idle":
     case "review":
       return lens;
     case "recording":
