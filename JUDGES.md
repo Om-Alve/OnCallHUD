@@ -65,7 +65,7 @@ The buttons under the simulator's lens are the ring: **Up** and **Down** scroll,
 
 ## Against the judging criteria
 
-**Usefulness on G2.** The moment is a page that arrives when the laptop is out of reach. The fix is on the lens about 20 seconds after the crash ([timings](docs/architecture.md#timings)), and the whole decision happens on the glasses.
+**Usefulness on G2.** The moment is a page that arrives when the laptop is out of reach. You open OnCall HUD when your on-call shift starts and leave it on standby, and a crash turns the standby screen into the alert. The fix is on the lens about 20 seconds after the crash ([timings](docs/architecture.md#timings)), and the whole decision happens on the glasses.
 
 **Read and write.** You read the error rate, the cause, the fix with its test results, the diff of the pull request and a matching runbook. The writes are short: a hold merges the pull request, two taps reject it, a spoken sentence revises it, and a tap checks off a runbook step. With the real services connected, each one lands there: the merge on GitHub, the update in Slack, the post-mortem in Notion.
 
@@ -73,12 +73,14 @@ The buttons under the simulator's lens are the ring: **Up** and **Down** scroll,
 
 **UX for display and voice.** Every screen is laid out for 576 × 288, with each line measured against the lens font so nothing wraps or clips. A merge takes a deliberate 2-second hold and can be undone for 3 seconds. A voice tweak is read back before anything is sent.
 
-**Business potential and safety.** The agent has five tools and no shell or network access, it can't submit a fix unless every test passed after its last edit, and only the commit that was tested is merged. Only paired glasses can act. The server is self-hosted, and the glasses reach it over the owner's own Tailscale network. [Safety model](docs/safety-model.md) has every rule and the file that enforces it.
+**Business potential and safety.** The agent has seven tools to read, search and edit a checkout, run its tests and submit, and no shell or network access, it can't submit a fix unless every test passed after its last edit, and only the commit that was tested is merged. Only paired glasses can act. The server is self-hosted, and the glasses reach it over the owner's own Tailscale network. [Safety model](docs/safety-model.md) has every rule and the file that enforces it.
 
 ## What to know
 
 - **Built during the hackathon.** Nothing in this project existed before November 23, 2026. I started work on it on November 25. It uses open-source libraries and the services' public APIs.
+- **Open while you're on call.** Even Hub shows one app at a time, and a plugin in the background can't raise an alert. So the plugin is for the hours you're on call: you open it at the start of the shift and it waits on standby. I'd like Even Hub to let a plugin open on a notification the wearer has opted into, which is the first request in [Limitations](docs/limits.md#what-even-hub-could-add).
+- **The agent isn't told the answer.** Its prompt in `apps/server/src/fixer/prompt.ts` names no bug in the demo app, and its examples come from an unrelated one. It has `grep`, `list_files` and `read_file` to follow a cause outside the stack trace. The Notion runbook it gets for `checkout-api` describes the service and how to find a root cause, not a fix.
 - **Simulator only.** I've run the plugin on the Even Hub simulator, not on G2 glasses. [Limitations](docs/limits.md) lists what that leaves unknown.
-- **The package.** [`release/oncall-hud-0.2.0.ehpk`](release/oncall-hud-0.2.0.ehpk) is the packed plugin. The same build is on Even Hub as a beta. It holds no server address: each person enters their own server's Tailscale address on the phone ([setup](docs/setup.md#reaching-the-server-from-the-glasses)).
+- **The package.** [`release/oncall-hud-0.2.1.ehpk`](release/oncall-hud-0.2.1.ehpk) is the packed plugin. Version 0.2.0 is on Even Hub as a beta, and 0.2.1, which wraps the changed lines of a diff, isn't uploaded yet. It holds no server address: each person enters their own server's Tailscale address on the phone ([setup](docs/setup.md#reaching-the-server-from-the-glasses)).
 - **Your own project.** [Setup](docs/setup.md#your-own-project-and-sentry) covers pointing the server at your own repository and Sentry project.
 - **No secrets in the repository.** `.env.example` lists every variable with its value blank.

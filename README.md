@@ -18,7 +18,7 @@ I built this for the [Even Realities Heads Up Hackathon](https://dorahacks.io/ha
 4. You accept with a 2-second hold, reject, or hold the ring and say what you want changed. The lens shows what it heard, and nothing reaches the agent until you confirm it.
 5. The server merges the commit that was tested and keeps watching the errors. If they don't stop, it offers a rollback.
 
-The fix shows up on the lens about 20 seconds after the crash. [Architecture](docs/architecture.md) goes through the whole flow.
+Even Hub shows one app at a time, so you open OnCall HUD when your on-call shift starts and leave it on standby. The fix shows up on the lens about 20 seconds after the crash. [Architecture](docs/architecture.md) goes through the whole flow.
 
 ## On the lens
 
@@ -76,7 +76,7 @@ The plugin holds no server address. You run your own server, and your glasses re
 
 [Setup](docs/setup.md#reaching-the-server-from-the-glasses) has the details, including a server that isn't on Tailscale.
 
-Version 0.2.0 is on Even Hub as a beta, which only invited testers can install. It hasn't been through the review for the public store yet; [Publishing](docs/publishing.md) has the remaining steps. The same build is in [`release/oncall-hud-0.2.0.ehpk`](release/oncall-hud-0.2.0.ehpk).
+Version 0.2.0 is on Even Hub as a beta, which only invited testers can install. It hasn't been through the review for the public store yet; [Publishing](docs/publishing.md) has the remaining steps. The current build, 0.2.1, is in [`release/oncall-hud-0.2.1.ehpk`](release/oncall-hud-0.2.1.ehpk). It wraps the changed lines of a diff instead of cutting them, and it isn't on Even Hub yet.
 
 So far I've only run the plugin on the Even Hub simulator, not on real G2 glasses.
 
@@ -84,7 +84,7 @@ So far I've only run the plugin on the Even Hub simulator, not on real G2 glasse
 
 The agent proposes a fix and you decide what happens to it.
 
-- The agent has five tools and no shell or network access. All it can do is open draft PRs.
+- The agent can read, search and edit the files of a checkout, run the tests and submit. It has no shell or network access, and all it can do is open draft PRs.
 - It can't submit a fix unless every test passed after its last edit.
 - Nothing merges without a 2-second hold on paired glasses, and only the exact commit that was tested gets merged.
 
