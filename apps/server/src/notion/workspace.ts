@@ -4,6 +4,9 @@ export const RUNBOOKS_TITLE = "Runbooks";
 export const INCIDENT_LOG_TITLE = "Incident Log";
 const SETUP_COMMAND = "pnpm --filter @oncall-hud/server notion:setup";
 
+/** The heading of a runbook page's description of its service. */
+export const ABOUT_HEADING = "About the service";
+
 export const RUNBOOK = {
   title: "Runbook",
   service: "Service",

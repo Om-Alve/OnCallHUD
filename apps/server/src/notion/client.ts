@@ -27,6 +27,7 @@ const BlockSchema = z.looseObject({
   id: z.string(),
   type: z.string(),
   paragraph: z.object({ rich_text: RichTextSchema }).optional(),
+  heading_3: z.object({ rich_text: RichTextSchema }).optional(),
   numbered_list_item: z.object({ rich_text: RichTextSchema }).optional(),
   child_database: z.object({ title: z.string() }).optional(),
 });

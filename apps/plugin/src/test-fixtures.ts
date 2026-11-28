@@ -94,11 +94,11 @@ export const ROLLBACK = proposal("Revert PR #41 Guard empty cart", 44, SHA.rollb
 export const SUSPECT = { sha: SHA.suspect, subject: "Add first-item promotion" };
 
 const RUNBOOK: NonNullable<Incident["runbook"]> = {
-  title: "Null Cart Guard",
+  title: "Checkout Crash Triage",
   notionPageId: "runbook-4",
   steps: [
     "Confirm errors started with the last deploy",
-    "Guard empty cart and return 400",
+    "Trace the bad value back to its source",
     "Watch the error rate return to baseline",
   ],
   checkedSteps: [0],
@@ -167,7 +167,11 @@ export function fixtures(opened: number) {
       startedAt: opened,
       steps: [
         { id: "trace", label: "Pulled stack trace (checkout.ts:70)", status: "done" },
-        { id: "runbook", label: "Matched Notion Runbook #4 (Null Cart Guard)", status: "done" },
+        {
+          id: "runbook",
+          label: "Matched Notion Runbook #4 (Checkout Crash Triage)",
+          status: "done",
+        },
         { id: "fix", label: "Claude drafting fix & running test suite...", status: "running" },
       ],
     },

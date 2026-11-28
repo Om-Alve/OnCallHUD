@@ -2,7 +2,9 @@ import { describe, expect, it } from "vitest";
 import { loadFixtureAlert } from "../sentry";
 import { diagnoseMessage, type RepoContext } from "./prompt";
 
-function message(context: Partial<RepoContext>): string {
+type Runbook = Parameters<typeof diagnoseMessage>[0]["runbook"];
+
+function message(context: Partial<RepoContext>, runbook?: Runbook): string {
   return diagnoseMessage({
     alert: loadFixtureAlert(),
     crash: { path: "src/big.ts", line: 900 },
@@ -16,7 +18,7 @@ function message(context: Partial<RepoContext>): string {
       testFiles: [],
       ...context,
     },
-    runbook: undefined,
+    runbook,
     rules: "",
   });
 }
@@ -45,6 +47,18 @@ describe("diagnoseMessage on a large repository", () => {
     );
     expect(prompt).toContain(
       "Test files: 150 of them; find the one that fits with list_files or grep.",
+    );
+  });
+});
+
+describe("diagnoseMessage with a runbook", () => {
+  it("gives the agent the runbook's steps and what it says about the service", () => {
+    const prompt = message(
+      {},
+      { title: "Checkout Crash Triage", about: "It prices carts.", steps: ["Read the trace."] },
+    );
+    expect(prompt).toContain(
+      'Matched runbook "Checkout Crash Triage":\nAbout the service: It prices carts.\n1. Read the trace.\n\n',
     );
   });
 });

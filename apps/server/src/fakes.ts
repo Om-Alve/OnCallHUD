@@ -35,11 +35,11 @@ import { writeJsonAtomic } from "./state";
 import type { Diagnosed, WorkContext, Workshop } from "./workshop";
 
 const FAKE_RUNBOOK: RunbookMatch = {
-  title: "Null Cart Guard",
+  title: "Checkout Crash Triage",
   notionPageId: "fake-runbook-4",
   steps: [
     "Confirm errors started with the last deploy",
-    "Guard empty cart and return 400",
+    "Trace the bad value back to its source",
     "Watch the error rate return to baseline",
   ],
 };
@@ -110,7 +110,7 @@ interface FakeStory {
 const CHECKOUT_STORY: FakeStory = {
   steps: [
     { id: "trace", label: "Pulled stack trace (checkout.ts:84)" },
-    { id: "runbook", label: "Matched Notion Runbook #4 (Null Cart Guard)" },
+    { id: "runbook", label: "Matched Notion Runbook #4 (Checkout Crash Triage)" },
     { id: "fix", label: "Claude drafting fix & running test suite..." },
   ],
   rootCause: FAKE_ROOT_CAUSE,

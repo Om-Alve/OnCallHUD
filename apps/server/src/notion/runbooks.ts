@@ -1,6 +1,6 @@
 import type { RunbookMatch, Runbooks } from "../ports";
-import { type NotionClient, type PageResponse, plainText } from "./client";
-import { type Databases, RUNBOOK } from "./workspace";
+import { type BlockResponse, type NotionClient, type PageResponse, plainText } from "./client";
+import { ABOUT_HEADING, type Databases, RUNBOOK } from "./workspace";
 
 export interface Runbook extends RunbookMatch {
   service: string;
@@ -83,10 +83,11 @@ export class NotionRunbooks implements Runbooks {
 
   async search(query: string): Promise<RunbookMatch[]> {
     const runbooks = await this.load();
-    return rankRunbooks(runbooks, query).map(({ title, notionPageId, steps }) => ({
+    return rankRunbooks(runbooks, query).map(({ title, notionPageId, steps, about }) => ({
       title,
       notionPageId,
       steps,
+      ...(about ? { about } : {}),
     }));
   }
 
@@ -107,16 +108,32 @@ export class NotionRunbooks implements Runbooks {
     const { runbooks } = await this.options.databases();
     const pages = await client.queryDataSource(runbooks.dataSourceId);
     return Promise.all(
-      pages.map(async (page) => ({
-        ...runbookProperties(page),
-        notionPageId: page.id,
-        steps: (await client.listChildren(page.id))
-          .flatMap((block) => (block.numbered_list_item ? [block.numbered_list_item] : []))
-          .map((item) => plainText(item.rich_text))
-          .filter((step) => step.length > 0),
-      })),
+      pages.map(async (page) => {
+        const blocks = await client.listChildren(page.id);
+        const about = aboutOf(blocks);
+        return {
+          ...runbookProperties(page),
+          notionPageId: page.id,
+          steps: blocks
+            .flatMap((block) => (block.numbered_list_item ? [block.numbered_list_item] : []))
+            .map((item) => plainText(item.rich_text))
+            .filter((step) => step.length > 0),
+          ...(about ? { about } : {}),
+        };
+      }),
     );
   }
+}
+
+const ABOUT_MAX_CHARS = 1000;
+
+/** The paragraph under a page's "About the service" heading. */
+function aboutOf(blocks: BlockResponse[]): string | undefined {
+  const heading = blocks.findIndex(
+    (block) => block.heading_3 && plainText(block.heading_3.rich_text).trim() === ABOUT_HEADING,
+  );
+  const paragraph = heading === -1 ? undefined : blocks[heading + 1]?.paragraph;
+  return paragraph && plainText(paragraph.rich_text).trim().slice(0, ABOUT_MAX_CHARS);
 }
 
 function runbookProperties(page: PageResponse): Omit<Runbook, "notionPageId" | "steps"> {

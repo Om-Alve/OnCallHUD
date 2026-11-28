@@ -1051,7 +1051,7 @@ describe("a restart", () => {
     const second = await restart(first);
     await flush();
     expect(second.ports.runbooks.queries).toHaveLength(1);
-    expect(second.incident("INC-204").runbook?.title).toBe("Null Cart Guard");
+    expect(second.incident("INC-204").runbook?.title).toBe("Checkout Crash Triage");
     expect(second.phaseOf("INC-204")).toBe("ready");
   });
 

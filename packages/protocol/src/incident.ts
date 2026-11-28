@@ -36,6 +36,8 @@ const MatchedRunbookSchema = z.object({
   title: z.string(),
   notionPageId: z.string(),
   steps: z.array(z.string()),
+  /** What the service is and how it works, for the agent. The lens does not show it. */
+  about: z.string().optional(),
   checkedSteps: z.array(z.number().int().nonnegative()),
 });
 export type MatchedRunbook = z.infer<typeof MatchedRunbookSchema>;

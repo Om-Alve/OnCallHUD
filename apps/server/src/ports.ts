@@ -94,6 +94,8 @@ export interface RunbookMatch {
   title: string;
   notionPageId: string;
   steps: string[];
+  /** What the service is and how it works, when the runbook says. */
+  about?: string;
 }
 
 export interface Runbooks {

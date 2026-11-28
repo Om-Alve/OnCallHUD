@@ -2,6 +2,7 @@ import { type Block, bold, heading3, numbered, paragraph, rich } from "./blocks"
 import { type NotionClient, plainText } from "./client";
 import { RUNBOOK_SEEDS, type RunbookSeed } from "./seed-runbooks";
 import {
+  ABOUT_HEADING,
   type DatabaseRef,
   findDatabases,
   INCIDENT_LOG_TITLE,
@@ -129,6 +130,7 @@ async function addMissingProperties(
 
 function runbookBody(seed: RunbookSeed): Block[] {
   return [
+    ...(seed.about ? [heading3(ABOUT_HEADING), paragraph(seed.about)] : []),
     heading3("When to use"),
     paragraph(seed.whenToUse),
     heading3("Steps"),

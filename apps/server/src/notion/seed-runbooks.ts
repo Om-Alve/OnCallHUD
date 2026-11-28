@@ -3,6 +3,8 @@ export interface RunbookSeed {
   service: string;
   severity: "P1" | "P2";
   signatures: string[];
+  /** What the service is and how it works, for a runbook that covers one service's crashes. */
+  about?: string;
   whenToUse: string;
   steps: string[];
   escalation: string;
@@ -10,28 +12,34 @@ export interface RunbookSeed {
 
 export const RUNBOOK_SEEDS: RunbookSeed[] = [
   {
-    title: "Null Cart Guard",
+    title: "Checkout Crash Triage",
     service: "checkout-api",
     severity: "P1",
     signatures: [
-      "Cannot read properties of undefined",
       "TypeError",
-      "price",
-      "cart items undefined",
-      "null cart item",
-      "empty cart",
+      "RangeError",
+      "ReferenceError",
+      "Cannot read properties of undefined",
+      "Cannot read properties of null",
+      "is not a function",
+      "unhandled exception",
+      "500 Internal Server Error",
     ],
+    about:
+      "checkout-api is the cart and checkout pricing service. It keeps carts in memory, with prices in integer cents. POST /carts creates a cart, the /carts/:id/items routes add and change its lines, and POST /checkout prices it: the subtotal, the promotion, the discount code, shipping, then tax. The routes are in src/app.ts, the cart store in src/carts.ts, the pricing in src/checkout.ts and the request checks in src/validation.ts.",
     whenToUse:
-      "checkout-api returns 500 on POST /checkout with a TypeError while reading a field of a cart item, usually right after a release that changed how carts are built or how promotions are applied.",
+      "checkout-api answers 500 and Sentry reports an unhandled exception from its own code. Use this for any crash that has no runbook of its own.",
     steps: [
-      "Confirm the spike started with the latest checkout-api release: compare the Sentry issue's first-seen time with the deploy time and note the release tag.",
-      "Open a failing event in Sentry and inspect the cart payload: is items missing, empty, or holding a null entry?",
-      "Guard the handler: reject a cart without valid items with 400 and a clear error code instead of dereferencing it.",
-      "Add a regression test that posts an empty cart and a cart with a null item and expects 400.",
-      "Ship the fix through the normal pipeline and watch the checkout-api error rate in Sentry for 15 minutes until it is back at baseline.",
+      "Check whether the errors began with a release: compare the Sentry issue's first-seen time with the last deploy.",
+      "Read the stack trace from the innermost frame in our code outwards, and note what the failing line assumes about its values.",
+      "Find where the bad value comes from: follow it back to the caller, the request check or the stored data that produced it.",
+      "Read the last commits that touched those lines to see what changed.",
+      "Reproduce the failure in a test before changing any code.",
+      "Fix the cause where the bad value is produced, then confirm that the new test and the whole suite pass.",
+      "Watch the checkout-api error rate in Sentry for 15 minutes after the fix ships.",
     ],
     escalation:
-      "If the error rate has not dropped 10 minutes after the fix is live, roll back to the previous release and page the checkout owner.",
+      "If the cause is outside this repository, or the fix would change what customers are charged, stop and page the checkout owner.",
   },
   {
     title: "Payment Gateway Timeouts",

@@ -120,7 +120,7 @@ export function diagnoseMessage(input: {
   crash: { path: string; line: number } | undefined;
   repoPathOf: (frame: StackFrame) => string | undefined;
   context: RepoContext;
-  runbook: { title: string; steps: string[] } | undefined;
+  runbook: { title: string; steps: string[]; about?: string | undefined } | undefined;
   /** What runs and what is protected in this repository, from its policy file. */
   rules: string;
 }): string {
@@ -143,7 +143,11 @@ export function diagnoseMessage(input: {
     crash ? `Crash location: ${crash.path}:${crash.line}` : "Crash location: unknown",
     ...(runbook
       ? [
-          `Matched runbook "${runbook.title}":\n${runbook.steps.map((step, i) => `${i + 1}. ${step}`).join("\n")}`,
+          [
+            `Matched runbook "${runbook.title}":`,
+            ...(runbook.about ? [`About the service: ${runbook.about}`] : []),
+            ...runbook.steps.map((step, i) => `${i + 1}. ${step}`),
+          ].join("\n"),
         ]
       : []),
     untrusted("repo_files", fileOverview(context.files)),
