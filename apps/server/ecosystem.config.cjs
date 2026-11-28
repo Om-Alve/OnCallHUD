@@ -1,4 +1,4 @@
-// The demo stack for pm2: its five members in start order. scripts/demo-stack.ts drives it for
+// The demo stack for pm2: its five members in start order. The app member runs both demo apps. scripts/demo-stack.ts drives it for
 // demo:up, demo:down, demo:restart-server and demo:control. By hand, from this directory:
 //   PM2_HOME=../../.data/pm2 pnpm exec pm2 ls
 //
@@ -11,11 +11,15 @@ const pluginDir = join(root, "apps/plugin");
 // The stack has a pm2 daemon of its own, so stopping the stack is stopping that daemon.
 const home = process.env.DEMO_PM2_HOME ?? join(root, ".data/pm2");
 const logs = join(home, "../demo-logs");
+// DEMO_APP_PORT is checkout-api's port, or both demo apps' ports separated by a comma.
+const [appPort, inventoryPort] = (process.env.DEMO_APP_PORT ?? "8781").split(",").map(Number);
 const ports = {
   server: Number(process.env.PORT ?? "8787"),
-  app: Number(process.env.DEMO_APP_PORT ?? "8781"),
+  app: appPort,
+  inventory: inventoryPort ?? appPort + 1,
   plugin: Number(process.env.DEMO_PLUGIN_PORT ?? "5193"),
 };
+const appUrls = [ports.app, ports.inventory].map((port) => `http://localhost:${port}`);
 
 const member = (name, options) => ({
   name,
@@ -38,10 +42,13 @@ module.exports = {
   logs,
   ports,
   apps: [
-    member("app", { script: "scripts/demo-app.ts", env: { DEMO_APP_PORT: String(ports.app) } }),
+    member("app", {
+      script: "scripts/demo-app.ts",
+      env: { DEMO_APP_PORT: `${ports.app},${ports.inventory}` },
+    }),
     member("server", {
       script: "src/main.ts",
-      env: { PORT: String(ports.server), DEMO_APP_URL: `http://localhost:${ports.app}` },
+      env: { PORT: String(ports.server), DEMO_APP_URL: appUrls.join(",") },
     }),
     member("tunnel", {
       script: "scripts/demo-tunnel.ts",

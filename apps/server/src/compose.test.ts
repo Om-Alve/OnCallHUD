@@ -84,23 +84,28 @@ describe("more than one repository", () => {
   const base = {
     SENTRY_WEBHOOK_SECRET: "x",
     OWNER_SECRET: "0123456789abcdef0123456789abcdef",
-    GITHUB_REPO: "acme/checkout-api",
     GITHUB_TOKEN: "ghp_test",
   };
-  const MORE_REPOS = "orders-api=acme/orders, billing = acme/billing";
+  const GITHUB_REPO = "acme/checkout-api, acme/orders-api, billing = acme/billing-service";
+  const ALL = ["acme/checkout-api", "acme/orders-api", "acme/billing-service"];
 
-  it("sends each project of MORE_REPOS to its repository and any other service to GITHUB_REPO", () => {
-    const { repositories } = loadConfig({ ...base, MORE_REPOS });
-    expect(repositories.all).toEqual(["acme/checkout-api", "acme/orders", "acme/billing"]);
+  it("sends each project GITHUB_REPO names to its repository, and any other to the first", () => {
+    const { repositories } = loadConfig({ ...base, GITHUB_REPO });
+    expect(repositories.all).toEqual(ALL);
     expect(
       ["checkout-api", "orders-api", "billing", "unknown"].map((s) => repositories.of(s)),
-    ).toEqual(["acme/checkout-api", "acme/orders", "acme/billing", "acme/checkout-api"]);
+    ).toEqual([
+      "acme/checkout-api",
+      "acme/orders-api",
+      "acme/billing-service",
+      "acme/checkout-api",
+    ]);
   });
 
-  it("polls SENTRY_PROJECT and every project of MORE_REPOS", () => {
+  it("polls SENTRY_PROJECT and every project GITHUB_REPO names", () => {
     const config = loadConfig({
       ...base,
-      MORE_REPOS,
+      GITHUB_REPO,
       SENTRY_AUTH_TOKEN: "t",
       SENTRY_ORG: "acme",
       SENTRY_PROJECT: "checkout-api",
@@ -108,41 +113,34 @@ describe("more than one repository", () => {
     expect(config.sentryProjects).toEqual(["checkout-api", "orders-api", "billing"]);
   });
 
-  it("is one repository without MORE_REPOS, whatever the service", () => {
-    const { repositories } = loadConfig(base);
+  it("is one repository when GITHUB_REPO names one, whatever the service", () => {
+    const { repositories } = loadConfig({ ...base, GITHUB_REPO: "acme/checkout-api" });
     expect(repositories.all).toEqual(["acme/checkout-api"]);
     expect(repositories.of("orders-api")).toBe("acme/checkout-api");
   });
 
   it.each([
     [
-      "orders-api",
-      'MORE_REPOS must be a comma-separated list of project=owner/name, got "orders-api".',
+      "checkout-api",
+      'GITHUB_REPO must look like owner/name, or project=owner/name after the first, got "checkout-api".',
     ],
-    ["orders-api=orders", 'got "orders-api=orders".'],
-    ["a=acme/a,a=acme/b", "MORE_REPOS names the project a twice."],
-  ])("refuses MORE_REPOS=%s", (value, message) => {
-    expect(() => loadConfig({ ...base, MORE_REPOS: value })).toThrow(message);
-  });
-
-  it("refuses MORE_REPOS without GitHub", () => {
-    const { GITHUB_REPO: _repo, GITHUB_TOKEN: _token, ...fake } = base;
-    expect(() => loadConfig({ ...fake, MORE_REPOS })).toThrow(
-      "GITHUB_REPO and its credentials are required when MORE_REPOS is set.",
-    );
+    ["acme/a,orders=orders", 'got "orders=orders".'],
+    ["acme/a,x=acme/b,x=acme/c", "GITHUB_REPO names the project x twice."],
+  ])("refuses GITHUB_REPO=%s", (value, message) => {
+    expect(() => loadConfig({ ...base, GITHUB_REPO: value })).toThrow(message);
   });
 
   it("gives each repository its own GitHub client, and refuses one it does not have", () => {
     const dir = mkdtempSync(join(tmpdir(), "oncall-compose-"));
     try {
-      const config = loadConfig({ ...base, MORE_REPOS, STATE_FILE: join(dir, "state.json") });
+      const config = loadConfig({ ...base, GITHUB_REPO, STATE_FILE: join(dir, "state.json") });
       const ports = buildPorts(config, () => {});
       expect(
         config.repositories.all.map((repository) => {
           const client = ports.sourceControlOf(repository);
           return client instanceof GitHubSourceControl ? client.repo : undefined;
         }),
-      ).toEqual(["acme/checkout-api", "acme/orders", "acme/billing"]);
+      ).toEqual(ALL);
       expect(() => ports.sourceControlOf("acme/other")).toThrow(
         "The server has no GitHub client for acme/other",
       );

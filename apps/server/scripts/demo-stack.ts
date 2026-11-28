@@ -1,5 +1,5 @@
 // The demo stack, shared by demo:up, demo:down, demo:restart-server and the control panel: the
-// crash target, the server pointed at it, the tunnel, and for the panel the plugin's Vite server
+// two crash targets, the server pointed at them, the tunnel, and for the panel the plugin's Vite server
 // and the simulator.
 //
 // pm2 runs them from ecosystem.config.cjs, in a daemon of its own under .data/pm2. So a member
@@ -20,17 +20,18 @@ export type Owner = "demo:up" | "demo:control";
 type MemberState = "running" | "starting" | "stopped";
 
 const CONFIG = fileURLToPath(new URL("../ecosystem.config.cjs", import.meta.url));
-const APP_DIR = fileURLToPath(new URL("../../../demo/checkout-api/", import.meta.url));
+const DEMO_APPS = ["checkout-api", "inventory-api"] as const;
 const config = createRequire(import.meta.url)(CONFIG) as {
   home: string;
   logs: string;
-  ports: { server: number; app: number; plugin: number };
+  ports: { server: number; app: number; inventory: number; plugin: number };
   apps: { name: MemberName }[];
 };
 
 export const ports = config.ports;
 export const serverUrl = `http://localhost:${ports.server}`;
 export const appUrl = `http://localhost:${ports.app}`;
+export const inventoryUrl = `http://localhost:${ports.inventory}`;
 export const logFile = (name: MemberName | "reset") => join(config.logs, `${name}.log`);
 
 // ---- pm2 ----
@@ -272,12 +273,16 @@ async function follow(on: Follower): Promise<void> {
   bus.on("pm2:kill", () => follower?.stopped());
 }
 
-/** Installs demo/checkout-api's dependencies when they are missing. */
-async function installDemoApp(say: (line: string) => void): Promise<void> {
-  if (existsSync(join(APP_DIR, "node_modules"))) return;
-  say("Installing demo/checkout-api dependencies (npm ci).");
+/** Installs a demo app's dependencies when they are missing. */
+async function installDemoApp(
+  name: (typeof DEMO_APPS)[number],
+  say: (line: string) => void,
+): Promise<void> {
+  const dir = fileURLToPath(new URL(`../../../demo/${name}/`, import.meta.url));
+  if (existsSync(join(dir, "node_modules"))) return;
+  say(`Installing demo/${name} dependencies (npm ci).`);
   const install = spawn("npm", ["ci", "--no-audit", "--no-fund"], {
-    cwd: APP_DIR,
+    cwd: dir,
     env: { PATH: process.env.PATH, HOME: process.env.HOME },
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -302,7 +307,7 @@ export interface StartOptions {
 }
 
 /**
- * Starts the demo app, the server and then the tunnel, each once the one before is ready. Refuses
+ * Starts the demo apps, the server and then the tunnel, each once the one before is ready. Refuses
  * when a stack is already running. On failure it stops what it started.
  */
 export async function startStack(options: StartOptions): Promise<void> {
@@ -317,7 +322,7 @@ export async function startStack(options: StartOptions): Promise<void> {
       `A demo stack started by ${owner} is running. Stop it with \`pnpm demo:down\` first.`,
     );
   }
-  await installDemoApp(options.say ?? (() => {}));
+  for (const name of DEMO_APPS) await installDemoApp(name, options.say ?? (() => {}));
   // A daemon whose members have all exited goes, and so do the logs, which pm2 appends to.
   await stopStack();
   rmSync(config.logs, { recursive: true, force: true });

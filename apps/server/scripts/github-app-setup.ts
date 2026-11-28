@@ -5,13 +5,16 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
+import { parseGitHubRepos } from "../src/config";
 import { DEFAULT_SETUP_PORT, runAppSetup } from "../src/github-app-setup";
 import { ENV_FILE, readEnvValue, writeEnvValues } from "./env-file";
 
 const { values } = parseArgs({
   options: { repo: { type: "string" }, port: { type: "string" } },
 });
-const repo = values.repo ?? readEnvValue(ENV_FILE, "GITHUB_REPO");
+// GITHUB_REPO may list several repositories; the app is set up for the first.
+const listed = readEnvValue(ENV_FILE, "GITHUB_REPO");
+const repo = values.repo ?? (listed ? parseGitHubRepos(listed).repo : undefined);
 if (!repo || !/^[\w.-]+\/[\w.-]+$/.test(repo)) {
   console.error(
     "github:app-setup needs the repository as owner/name: set GITHUB_REPO in oncall-hud/.env or pass --repo.",
@@ -29,7 +32,8 @@ try {
       privateKeyFile: readEnvValue(ENV_FILE, "GITHUB_APP_PRIVATE_KEY_FILE"),
     },
     keyDir: join(homedir(), ".config", "oncall-hud"),
-    saveEnv: (entries) => writeEnvValues(ENV_FILE, { GITHUB_REPO: repo, ...entries }),
+    saveEnv: (entries) =>
+      writeEnvValues(ENV_FILE, { ...(listed ? {} : { GITHUB_REPO: repo }), ...entries }),
     print: (line) => console.log(line),
   });
   if (readEnvValue(ENV_FILE, "GITHUB_TOKEN")) {

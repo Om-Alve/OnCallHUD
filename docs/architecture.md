@@ -34,7 +34,7 @@ The server calls each of these for real when its credentials are set. Otherwise 
 | `packages/protocol` | Incident types, the per-incident `transition` state machine, the board's functions, the WebSocket message schemas, the state file's schema and the sparkline renderer. No I/O. |
 | `apps/server` | Hono HTTP server, the `/ws/hud` WebSocket hub, the incident service, ports with fake and real adapters, and the workshop (`src/fixer/`): the Claude agent and the mechanical revert, rollback and re-test. |
 | `apps/plugin` | The Even Hub plugin: a pure reducer from events to state, and screens as pure functions from state to SDK containers. |
-| `demo/checkout-api` | The crash target, an Express app with a test suite and the Sentry SDK. It is pushed to its own GitHub repository. |
+| `demo/checkout-api`, `demo/inventory-api` | The crash targets, two Express apps, each with a test suite and the Sentry SDK. Each is pushed to its own GitHub repository and reports to its own Sentry project. |
 
 ## The incident state machine
 
@@ -87,7 +87,8 @@ These are typical times from live runs against the real services, with the plugi
 | Crash to Sentry's alert at the webhook | 17 to 25 s |
 | Incident opened to Draft PR: the agent's run, the push and the PR | 13 to 14 s |
 | Crash to the fix on the lens | 20 to 22 s |
-| Voice tweak to the revised fix on the lens, without the time you take to confirm the words | 13 to 16 s |
-| Hold released to the merge on GitHub, with the 3 s undo window | 8 to 9 s |
+| Voice tweak to the revised fix on the lens, without the time you take to confirm the words | 13 to 27 s; the longer runs are those where the agent reads other files first |
+| Hold released to the merge on GitHub, with the 3 s undo window | 7 to 9 s |
+| Two crashes in two services to both fixes on the lens, with an agent on each repository | 31 to 39 s |
 
 Sentry's alert is the slow step, which is why the server also polls Sentry's issue list once a second. Sentry allows 20 requests a second on that endpoint. On a 429, or any other failure, the poller backs off and doubles its wait, up to 30 s.

@@ -10,19 +10,22 @@
 //   sent once it has passed since the first merge.
 import type { Incident } from "@oncall-hud/protocol";
 import {
-  ACCEPT_HOLD_MS,
+  acceptOnLens,
   activeBoard,
   type BaseRig,
+  describeSlots,
   fail,
   has,
   hint,
-  hold,
+  openFromInbox as openFromLensInbox,
   type PageLine,
   rows,
   runLiveScenario,
   runStamp,
+  settledReady,
   sleep,
   title,
+  triggerLiveCrash,
 } from "./rig";
 
 const args = process.argv.slice(2);
@@ -34,45 +37,8 @@ const SERVER = option("--server") ?? "http://localhost:8787";
 const GRACE_S = Number(option("--grace") ?? "60");
 const RUN = runStamp();
 
-const rowOf = (page: PageLine, id: string) => rows(page).findIndex((r) => r.includes(`${id} ·`));
-
 async function incident(rig: BaseRig, id: string): Promise<Incident | undefined> {
   return (await activeBoard(rig)).incidents.find((i) => i.incidentId === id);
-}
-
-async function trigger(rig: BaseRig, crash: "checkout" | "cart-quantity"): Promise<number> {
-  const response = await fetch(`${SERVER}/api/demo/trigger-crash`, {
-    method: "POST",
-    headers: { ...rig.apiHeaders, "content-type": "application/json" },
-    body: JSON.stringify({ crash }),
-  });
-  const answer = (await response.json()) as { mode?: string; crashes?: number };
-  if (response.status !== 202 || answer.mode !== "live") {
-    fail(`trigger-crash ${crash} answered ${response.status} ${JSON.stringify(answer)}`);
-  }
-  return answer.crashes ?? 0;
-}
-
-/** Ready with a tested fix and no slot still being prepared or re-tested. */
-function settledReady(found: Incident | undefined): boolean {
-  const stage = found?.stage;
-  if (stage?.phase !== "ready" || stage.fix?.status !== "tested") return false;
-  return stage.revert === undefined || ["tested", "failed"].includes(stage.revert.status);
-}
-
-function describeSlots(found: Incident | undefined): string {
-  const stage = found?.stage;
-  if (stage?.phase !== "ready") return stage?.phase ?? "gone";
-  const fix = stage.fix;
-  const revert = stage.revert;
-  return [
-    fix
-      ? `fix ${fix.status}${"proposal" in fix && fix.proposal ? ` #${fix.proposal.pullRequest.number}` : ""}`
-      : "no fix",
-    revert
-      ? `revert of ${revert.commit.sha.slice(0, 7)} ${revert.status}${revert.status === "failed" ? ` (${revert.reason})` : ""}`
-      : "no revert",
-  ].join(", ");
 }
 
 await runLiveScenario("sim:live-board", SERVER, async (rig) => {
@@ -84,61 +50,11 @@ await runLiveScenario("sim:live-board", SERVER, async (rig) => {
     step(`saved ${await rig.screenshot(`live-board-${RUN}-${name}`)}`);
   };
 
-  /** Goes to the inbox unless the lens is on it, moves the cursor to `id`'s row and opens it. */
-  async function openFromInbox(id: string, match: (p: PageLine) => boolean): Promise<PageLine> {
-    const last = (await rig.pages()).at(-1);
-    let inbox: PageLine;
-    if (last?.screen === "inbox") inbox = last;
-    else {
-      const inboxMark = await rig.mark();
-      await rig.input("double_click");
-      inbox = await rig.waitForPage("the inbox", inboxMark, (p) => p.screen === "inbox", {
-        timeoutMs: 20_000,
-        intervalMs: 500,
-      });
-    }
-    const cursor = rows(inbox).findIndex((r) => r.startsWith("▶"));
-    const target = rowOf(inbox, id);
-    if (target < 0) fail(`${id} is not on the inbox: ${JSON.stringify(rows(inbox))}`);
-    for (let i = cursor; i < target; i++) await rig.input("down");
-    for (let i = cursor; i > target; i--) await rig.input("up");
-    await sleep(300);
-    const openMark = await rig.mark();
-    await rig.input("click");
-    // A queued or diagnosing card names its incident in the body, the others in the title.
-    return rig.waitForPage(
-      `${id}'s card`,
-      openMark,
-      (p) => p.texts.some((t) => t.includes(id)) && match(p),
-      { timeoutMs: 20_000, intervalMs: 500 },
-    );
-  }
-
-  /** On a cockpit or regressed card with the cursor on the first item: confirm, hold, undo, merge. */
-  async function accept(id: string, kind: string, settles: (p: PageLine) => boolean) {
-    const confirmMark = await rig.mark();
-    await rig.input("click");
-    const confirm = await rig.waitForPage(
-      `${id}'s accept confirm`,
-      confirmMark,
-      (p) => p.screen === "accept_confirm",
-      { timeoutMs: 20_000, intervalMs: 500 },
-    );
-    if (!title(confirm).startsWith(`CONFIRM ${kind}`)) {
-      fail(`the confirm is not for the ${kind.toLowerCase()}: ${JSON.stringify(title(confirm))}`);
-    }
-    const holdMark = await rig.mark();
-    const { releasedAt } = await hold(rig, ACCEPT_HOLD_MS);
-    await rig.waitForPage("the undo bar", holdMark, (p) => p.screen === "undo", {
-      timeoutMs: 20_000,
-      intervalMs: 500,
-    });
-    const settled = await rig.waitForPage(`${id} after the merge`, holdMark, settles, {
-      timeoutMs: 90_000,
-      intervalMs: 500,
-    });
-    return { releasedAt, settledAt: Date.now(), settled };
-  }
+  const trigger = (crash: "checkout" | "cart-quantity") => triggerLiveCrash(rig, crash);
+  const openFromInbox = (id: string, match: (p: PageLine) => boolean) =>
+    openFromLensInbox(rig, id, match);
+  const accept = (id: string, kind: string, settles: (p: PageLine) => boolean) =>
+    acceptOnLens(rig, id, kind, settles);
 
   // 0. An empty board with one agent.
   const before = await activeBoard(rig);
@@ -152,8 +68,8 @@ await runLiveScenario("sim:live-board", SERVER, async (rig) => {
   // 1. Two different crashes: two incidents, the second waiting for the agent.
   t0 = Date.now();
   // Back to back, so the second alert arrives while the first one's agent runs.
-  step(`1 the checkout crash: ${await trigger(rig, "checkout")} requests answered 500`);
-  step(`1 the quantity crash: ${await trigger(rig, "cart-quantity")} requests answered 500`);
+  step(`1 the checkout crash: ${await trigger("checkout")} requests answered 500`);
+  step(`1 the quantity crash: ${await trigger("cart-quantity")} requests answered 500`);
   let queuedId: string | undefined;
   const both = await rig.waitFor(
     "two incidents, one diagnosing and one waiting for the agent",
@@ -318,7 +234,7 @@ await runLiveScenario("sim:live-board", SERVER, async (rig) => {
   const crashA = /quantity/.test(both.find((i) => i.incidentId === a)?.issues[0]?.title ?? "")
     ? "cart-quantity"
     : "checkout";
-  step(`6 the ${crashA} crash again: ${await trigger(rig, crashA)} requests answered 500`);
+  step(`6 the ${crashA} crash again: ${await trigger(crashA)} requests answered 500`);
   const regressedAt = await rig.waitFor(
     `${a} regressed`,
     async () => ((await incident(rig, a))?.stage.phase === "regressed" ? Date.now() : undefined),

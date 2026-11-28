@@ -105,15 +105,20 @@ const EnvSchema = z.object({
   ANTHROPIC_EFFORT: z.enum(["low", "medium", "high"]).default("medium"),
   FIXER_MAX_TURNS: z.coerce.number().int().positive().default(80),
   FIXER_BUDGET_MS: z.coerce.number().int().positive().default(900_000),
-  GITHUB_REPO: z.preprocess(
-    unsetIfBlank,
-    z.string().regex(REPO_PATTERN, "GITHUB_REPO must look like owner/name.").optional(),
-  ),
-  MORE_REPOS: z.preprocess(unsetIfBlank, z.string().optional()),
+  GITHUB_REPO: z.preprocess(unsetIfBlank, z.string().optional()),
   ACCEPT_MODE: z.enum(["merge", "ready"]).default("merge"),
   DEMO_APP_URL: z.preprocess(
     (value) => (value === "" ? undefined : value),
-    z.url("DEMO_APP_URL must be a URL such as http://localhost:8781.").optional(),
+    z
+      .string()
+      .transform((list) => list.split(",").map((url) => url.trim()))
+      .pipe(
+        z
+          .array(z.url("DEMO_APP_URL must be a URL such as http://localhost:8781."))
+          .min(1)
+          .max(2, "DEMO_APP_URL takes at most two URLs: checkout-api's, then inventory-api's."),
+      )
+      .optional(),
   ),
   DEMO_CRASH_COUNT: z.coerce.number().int().positive().default(12),
   DEMO_CRASH_SPREAD_MS: z.coerce.number().int().nonnegative().default(2000),
@@ -166,9 +171,7 @@ export interface Config {
   services: string[];
   /** JSON file holding the open incidents and the next incident number across restarts. */
   stateFile: string;
-  /**
-   * The repositories the fixes go to: GITHUB_REPO and those of MORE_REPOS, or the fake one alone.
-   */
+  /** The repositories the fixes go to: those of GITHUB_REPO, or the fake one alone. */
   repositories: Repositories;
   /** At most this many agents diagnose at once. */
   maxAgents: number;
@@ -187,38 +190,60 @@ export interface Config {
   github?: GitHubConfig;
   slack?: SlackConfig;
   sentry?: SentryConfig;
-  /** The Sentry projects whose issues open incidents: SENTRY_PROJECT and those of MORE_REPOS. */
+  /** The Sentry projects whose issues open incidents: SENTRY_PROJECT and those GITHUB_REPO names. */
   sentryProjects: string[];
   /** Polling Sentry's issue list; present when the Sentry group is set and SENTRY_POLL is not off. */
   sentryPoll?: { intervalMs: number };
-  demoApp?: { url: string; crashes: number; spreadMs: number };
+  /** The demo apps the trigger crashes: checkout-api at `url`, inventory-api at `inventoryUrl`. */
+  demoApp?: { url: string; inventoryUrl?: string; crashes: number; spreadMs: number };
   voice: VoiceConfig;
 }
 
 export interface GitHubConfig {
+  /** The default repository: the first of GITHUB_REPO. */
   repo: string;
+  /** The repository of each Sentry project that GITHUB_REPO gives one of its own. */
+  repoByProject: ReadonlyMap<string, string>;
   auth: GitHubAuth;
   acceptMode: AcceptMode;
 }
 
 /**
- * MORE_REPOS: further services on the same server, each as project=owner/name, where project is
- * the slug of the service's Sentry project. Returns the repository of each project.
+ * GITHUB_REPO: one repository as owner/name, or several separated by commas. The first is the
+ * default one. Each later one takes the incidents of the Sentry project named like the repository,
+ * or of the project written before it, as in project=owner/name.
  */
-function parseMoreRepos(value: string | undefined): Map<string, string> {
-  const byProject = new Map<string, string>();
-  for (const pair of (value ?? "").split(",").map((part) => part.trim())) {
-    if (pair === "") continue;
-    const [project, repo, ...rest] = pair.split("=").map((part) => part.trim());
-    if (!project || !repo || rest.length > 0 || !REPO_PATTERN.test(repo)) {
-      throw invalid(
-        `MORE_REPOS must be a comma-separated list of project=owner/name, got ${JSON.stringify(pair)}.`,
-      );
+export function parseGitHubRepos(value: string): {
+  repo: string;
+  repoByProject: Map<string, string>;
+} {
+  const entries = value
+    .split(",")
+    .map((entry) => entry.trim())
+    .filter((entry) => entry !== "")
+    .map((entry) => {
+      const [first = "", second, ...rest] = entry.split("=").map((part) => part.trim());
+      const repo = second ?? first;
+      if (rest.length > 0 || first === "" || !REPO_PATTERN.test(repo)) {
+        throw invalid(
+          `GITHUB_REPO must look like owner/name, or project=owner/name after the first, got ${JSON.stringify(entry)}.`,
+        );
+      }
+      return { repo, project: second === undefined ? undefined : first };
+    });
+  const [main, ...others] = entries;
+  if (!main) throw invalid("GITHUB_REPO must look like owner/name.");
+  const repoByProject = new Map<string, string>();
+  for (const { repo, project = repo.split("/")[1] ?? repo } of [
+    ...(main.project === undefined ? [] : [main]),
+    ...others,
+  ]) {
+    if (repoByProject.has(project)) {
+      throw invalid(`GITHUB_REPO names the project ${project} twice.`);
     }
-    if (byProject.has(project)) throw invalid(`MORE_REPOS names the project ${project} twice.`);
-    byProject.set(project, repo);
+    repoByProject.set(project, repo);
   }
-  return byProject;
+  return { repo: main.repo, repoByProject };
 }
 
 /** The integration's installation; the server mints its own 8-hour tokens with the client secret. */
@@ -245,10 +270,7 @@ export function loadConfig(env: Env): Config {
   const anthropic = credentialGroup(env, ["ANTHROPIC_API_KEY", "ANTHROPIC_MODEL"] as const);
   const github = loadGitHubConfig(env);
   const sentry = loadSentryConfig(env);
-  const moreRepos = parseMoreRepos(data.MORE_REPOS);
-  if (moreRepos.size > 0 && !github) {
-    throw invalid("GITHUB_REPO and its credentials are required when MORE_REPOS is set.");
-  }
+  const repoByProject = github?.repoByProject ?? new Map<string, string>();
   return {
     port: data.PORT,
     sentryWebhookSecret: data.SENTRY_WEBHOOK_SECRET,
@@ -258,8 +280,8 @@ export function loadConfig(env: Env): Config {
     fakeRetestMs: data.FAKE_RETEST_MS ?? data.FAKE_AGENT_STEP_MS,
     services: data.SERVICES,
     stateFile: data.STATE_FILE,
-    repositories: repositories(github?.repo ?? FAKE_REPOSITORY, moreRepos),
-    sentryProjects: [...(sentry ? [sentry.project] : []), ...moreRepos.keys()].filter(
+    repositories: repositories(github?.repo ?? FAKE_REPOSITORY, repoByProject),
+    sentryProjects: [...(sentry ? [sentry.project] : []), ...repoByProject.keys()].filter(
       (project, index, all) => all.indexOf(project) === index,
     ),
     maxAgents: data.MAX_AGENTS,
@@ -283,7 +305,8 @@ export function loadConfig(env: Env): Config {
       data.SENTRY_POLL === "on" && { sentryPoll: { intervalMs: data.SENTRY_POLL_INTERVAL_MS } }),
     ...(data.DEMO_APP_URL && {
       demoApp: {
-        url: data.DEMO_APP_URL,
+        url: data.DEMO_APP_URL[0] ?? "",
+        ...(data.DEMO_APP_URL[1] ? { inventoryUrl: data.DEMO_APP_URL[1] } : {}),
         crashes: data.DEMO_CRASH_COUNT,
         spreadMs: data.DEMO_CRASH_SPREAD_MS,
       },
@@ -317,7 +340,7 @@ export function loadGitHubConfig(env: Env): GitHubConfig | undefined {
       }
     }
     return {
-      repo: group.GITHUB_REPO,
+      ...parseGitHubRepos(group.GITHUB_REPO),
       auth: {
         appId: group.GITHUB_APP_ID,
         privateKey: readPrivateKey(group.GITHUB_APP_PRIVATE_KEY_FILE),
@@ -327,7 +350,13 @@ export function loadGitHubConfig(env: Env): GitHubConfig | undefined {
     };
   }
   const group = credentialGroup(env, ["GITHUB_REPO", "GITHUB_TOKEN"] as const);
-  return group && { repo: group.GITHUB_REPO, auth: { token: group.GITHUB_TOKEN }, acceptMode };
+  return (
+    group && {
+      ...parseGitHubRepos(group.GITHUB_REPO),
+      auth: { token: group.GITHUB_TOKEN },
+      acceptMode,
+    }
+  );
 }
 
 /** Reads the App's PEM key. Errors name the file, never its contents. */

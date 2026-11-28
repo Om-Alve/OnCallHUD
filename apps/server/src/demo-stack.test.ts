@@ -9,12 +9,15 @@ import { crashBurst, LiveCrashSchema } from "./demo-crash";
 
 const serverDir = fileURLToPath(new URL("../", import.meta.url));
 const tsx = `${serverDir}node_modules/.bin/tsx`;
-const demoModules = fileURLToPath(
-  new URL("../../../demo/checkout-api/node_modules", import.meta.url),
+// Installing the demo apps needs the network, which pnpm check must not.
+const installed = ["checkout-api", "inventory-api"].every((app) =>
+  existsSync(fileURLToPath(new URL(`../../../demo/${app}/node_modules`, import.meta.url))),
 );
-// Installing the demo app needs the network, which pnpm check must not.
-const installed = existsSync(demoModules);
-if (!installed) console.warn("SKIPPED demo stack: run `npm ci` in demo/checkout-api to enable");
+if (!installed) {
+  console.warn(
+    "SKIPPED demo stack: run `npm ci` in demo/checkout-api and demo/inventory-api to enable",
+  );
+}
 
 function freePort(): Promise<number> {
   return new Promise((resolve) => {
@@ -47,11 +50,13 @@ async function until<T>(what: string, probe: () => Promise<T | undefined>, ms = 
 
 let dir: string;
 let env: NodeJS.ProcessEnv;
+let appPorts: { checkout: number; inventory: number };
 const children: ChildProcess[] = [];
 
 beforeEach(async () => {
   // pm2's sockets live in DEMO_PM2_HOME, and macOS caps a socket path at about 104 characters.
   dir = mkdtempSync(join(tmpdir(), "ds-"));
+  appPorts = { checkout: await freePort(), inventory: await freePort() };
   // Fake adapters only: no credential reaches the server, and nothing touches the network.
   env = {
     PATH: process.env.PATH,
@@ -59,7 +64,7 @@ beforeEach(async () => {
     SENTRY_WEBHOOK_SECRET: "demo-stack-test",
     OWNER_SECRET: "0123456789abcdef0123456789abcdef",
     PORT: String(await freePort()),
-    DEMO_APP_PORT: String(await freePort()),
+    DEMO_APP_PORT: `${appPorts.checkout},${appPorts.inventory}`,
     DEMO_PLUGIN_PORT: String(await freePort()),
     DEMO_CONTROL_PORT: String(await freePort()),
     STATE_FILE: join(dir, "state.json"),
@@ -108,7 +113,11 @@ async function demoUp() {
   return up;
 }
 
-const portsOpen = async () => [await listening(env.PORT), await listening(env.DEMO_APP_PORT)];
+const portsOpen = async () => [
+  await listening(env.PORT),
+  await listening(String(appPorts.checkout)),
+  await listening(String(appPorts.inventory)),
+];
 
 describe.skipIf(!installed)("the demo stack", () => {
   it("demo:up --no-tunnel reports healthy, prefixes output and stops on SIGINT", async () => {
@@ -127,13 +136,14 @@ describe.skipIf(!installed)("the demo stack", () => {
     process.kill(-(up.child.pid as number), "SIGINT");
     expect(await up.exited).toBe(0);
     expect(up.output()).toContain("[up] stopped.");
-    expect(await portsOpen()).toEqual([false, false]);
+    expect(await portsOpen()).toEqual([false, false, false]);
   }, 90_000);
 
-  it("crashes the real demo app both ways the live trigger names, in two functions", async () => {
+  it("crashes the real demo apps every way the live trigger names, each in its own function", async () => {
     await demoUp();
     for (const crash of LiveCrashSchema.options) {
-      const url = `http://localhost:${env.DEMO_APP_PORT}`;
+      const port = crash === "inventory" ? appPorts.inventory : appPorts.checkout;
+      const url = `http://localhost:${port}`;
       expect(await crashBurst({ url, crash, crashes: 2, spreadMs: 0 })).toBe(2);
     }
     const log = readFileSync(join(dir, "demo-logs", "app.log"), "utf8");
@@ -142,6 +152,9 @@ describe.skipIf(!installed)("the demo stack", () => {
     );
     expect(log).toMatch(
       /TypeError: Cannot set properties of undefined \(setting 'quantity'\)\n\s+at CartStore\.setQuantity \(\S+src\/carts\.ts:/,
+    );
+    expect(log).toMatch(
+      /RangeError: Invalid array length\n\s+at Inventory\.reserveStock \(\S+src\/inventory\.ts:/,
     );
   }, 90_000);
 
@@ -164,7 +177,7 @@ describe.skipIf(!installed)("the demo stack", () => {
     expect(await up.exited).toBe(1);
     expect(up.output()).toContain("[up] server exited; stopping the rest.");
     expect(up.output()).toContain("[up] stopped.");
-    expect(await portsOpen()).toEqual([false, false]);
+    expect(await portsOpen()).toEqual([false, false, false]);
   }, 90_000);
 
   const panel = async () => {
@@ -231,7 +244,7 @@ describe.skipIf(!installed)("the demo stack", () => {
     expect((await post("stop")).status).toBe(202);
     expect((await settled("stop")).lastAction?.ok).toBe(true);
     expect((await status()).owner).toBe(null);
-    expect(await portsOpen()).toEqual([false, false]);
+    expect(await portsOpen()).toEqual([false, false, false]);
   }, 90_000);
 
   it("the panel shows a stack demo:up started as running and stops it", async () => {
@@ -251,7 +264,7 @@ describe.skipIf(!installed)("the demo stack", () => {
     await settled("stop");
     expect(await up.exited).toBe(0);
     expect(up.output()).toContain("[up] stopped by demo:down or the control panel.");
-    expect(await portsOpen()).toEqual([false, false]);
+    expect(await portsOpen()).toEqual([false, false, false]);
   }, 90_000);
 
   it("demo:down stops a stack the panel started", async () => {
@@ -261,6 +274,6 @@ describe.skipIf(!installed)("the demo stack", () => {
     const down = run("scripts/demo-down.ts");
     expect(await down.exited).toBe(0);
     expect(down.output()).toContain("Stopped.");
-    expect(await portsOpen()).toEqual([false, false]);
+    expect(await portsOpen()).toEqual([false, false, false]);
   }, 90_000);
 });

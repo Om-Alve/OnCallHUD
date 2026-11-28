@@ -27,7 +27,7 @@ const IncidentNotesSchema = z.strictObject({
  */
 const BranchRecordSchema = z.strictObject({
   incidentId: IncidentIdSchema,
-  /** owner/name of the repository the branch is on; a file from before MORE_REPOS has none. */
+  /** owner/name of the repository the branch is on; an older file has none. */
   repository: z.string().min(1).optional(),
   kind: ProposalKindSchema,
   branch: z.string().min(1),

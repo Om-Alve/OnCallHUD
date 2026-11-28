@@ -105,8 +105,8 @@ function createApp(
     return c.json(service.receiveAlert(parsed.alert), 202);
   });
 
-  // Live mode only crashes the demo app, {"crash": "checkout" | "cart-quantity"}; the incident
-  // opens when Sentry reports it. Fake mode takes {"crash": "checkout" | "checkout-preview" |
+  // Live mode only crashes a demo app, {"crash": "checkout" | "cart-quantity" | "inventory"}; the
+  // incident opens when Sentry reports it. Fake mode takes {"crash": "checkout" | "checkout-preview" |
   // "inventory"}. Both default to checkout.
   app.post("/api/demo/trigger-crash", async (c) => {
     const text = await c.req.text();
@@ -131,12 +131,14 @@ function createApp(
     const live = z.object({ crash: LiveCrashSchema.default("checkout") }).safeParse(body);
     if (!live.success) return c.json({ error: z.prettifyError(live.error) }, 400);
     const crash = live.data.crash;
-    const crashes = await crashBurst({ ...config.demoApp, crash });
+    const { inventoryUrl, ...demoApp } = config.demoApp;
+    const url = crash === "inventory" ? inventoryUrl : demoApp.url;
+    if (url === undefined) {
+      return c.json({ error: "DEMO_APP_URL names no inventory-api to crash" }, 400);
+    }
+    const crashes = await crashBurst({ ...demoApp, url, crash });
     if (crashes === 0) {
-      return c.json(
-        { mode: "live", crash, crashes, error: `no crash from ${config.demoApp.url}` },
-        502,
-      );
+      return c.json({ mode: "live", crash, crashes, error: `no crash from ${url}` }, 502);
     }
     return c.json({ mode: "live", crash, crashes }, 202);
   });

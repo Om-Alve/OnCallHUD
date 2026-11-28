@@ -18,7 +18,8 @@ Run every command from the repository's root, the directory that holds `package.
 
    ```
    pnpm install
-   (cd demo/checkout-api && npm ci)   # the demo app's dependencies; needs the network
+   (cd demo/checkout-api && npm ci)   # the demo apps' dependencies; needs the network
+   (cd demo/inventory-api && npm ci)
    ```
 
 2. Copy the example environment:
@@ -43,9 +44,9 @@ If the demo app's dependencies aren't installed, `pnpm check` skips the demo sta
 
 ## Your own project and Sentry
 
-A server starts with one repository and one Sentry project, and [`MORE_REPOS`](#more-than-one-repository) adds others. Each service switches on when its variables are in `.env`, and the ones you leave out stay fake. [Environment variables](#environment-variables) describes every variable named here.
+One server can work on [several repositories](#more-than-one-repository), each with its own Sentry project. Each service switches on when its variables are in `.env`, and the ones you leave out stay fake. [Environment variables](#environment-variables) describes every variable named here.
 
-I've only run the server live against the demo repository, `checkout-api`. Treat the first run on your own project as a trial.
+I've only run the server live against the two demo repositories, `checkout-api` and `inventory-api`. Treat the first run on your own project as a trial.
 
 > [!WARNING]
 > The agent's test run is not sandboxed, and by default an accept merges into `main`. Only point the server at a repository whose `main` you trust. See [Safety model](safety-model.md#the-test-run-is-not-sandboxed).
@@ -130,7 +131,7 @@ The file belongs to one checkout. Another checkout starts at INC-204.
 
 | Variable | What it does |
 | --- | --- |
-| `GITHUB_REPO` | The demo repository, as owner/name. |
+| `GITHUB_REPO` | The repository the fixes go to, as owner/name, or [several of them](#more-than-one-repository) separated by commas. The demo uses `checkout-api`'s repository, then `inventory-api=` and that app's repository. |
 | `GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY_FILE`, `GITHUB_APP_INSTALLATION_ID` | The GitHub App group, written by `github:app-setup` (see [GitHub App](#github-app)). |
 | `GITHUB_TOKEN` | A personal token with contents and pull request write access, to use instead of the App. |
 | `GITHUB_APP_WEBHOOK_SECRET` | Written by `github:app-setup`. The server doesn't receive GitHub webhooks yet and doesn't read it. |
@@ -140,23 +141,22 @@ Set `GITHUB_REPO` along with either the App group or `GITHUB_TOKEN`. If both are
 
 ### More than one repository
 
-| Variable | What it does |
-| --- | --- |
-| `MORE_REPOS` | Further services on the same server, as a comma-separated list of `project=owner/name`. `project` is the slug of the service's Sentry project, and `owner/name` is the repository its fixes go to. |
+`GITHUB_REPO` takes one repository or several, separated by commas:
 
 ```
-GITHUB_REPO=acme/checkout-api
+GITHUB_REPO=acme/checkout-api,acme/orders-api,billing=acme/billing-service
 SENTRY_PROJECT=checkout-api
-MORE_REPOS=orders-api=acme/orders,billing=acme/billing
 ```
 
-An alert names its Sentry project. An incident on a project of `MORE_REPOS` is fixed in that project's repository, and an incident on any other project is fixed in `GITHUB_REPO`. The server polls `SENTRY_PROJECT` and every project of `MORE_REPOS`, each once a second.
+The first repository is the default one. Each later one takes the incidents of the Sentry project named like the repository, here `orders-api`. Where the project's slug differs from the repository's name, write the slug before it, as in `billing=acme/billing-service`.
+
+An alert names its Sentry project. An incident on a project that has a repository of its own is fixed there, and an incident on any other project is fixed in the first repository. The server polls `SENTRY_PROJECT` and every project `GITHUB_REPO` names, each once a second.
 
 Each repository has its own `main`, its own merge queue and its own policy file. A merge on one repository re-tests the open proposals of that repository alone. `MAX_AGENTS` is one limit across them all.
 
-`GITHUB_TOKEN`, or the GitHub App's installation, has to reach every repository, and the Sentry integration has to see every project. `MORE_REPOS` needs `GITHUB_REPO` and its credentials, so it doesn't work in fake mode.
+`GITHUB_TOKEN`, or the GitHub App's installation, has to reach every repository, and the Sentry integration has to see every project. `github:app-setup` connects the app to the first repository.
 
-I've run this in the tests, with two fake repositories, and not against two repositories on GitHub.
+The live demo runs this way, with `checkout-api` and `inventory-api`. [sim:live-repos](running.md#simlive-repos) fixes a crash in each on the lens.
 
 ### Claude
 
@@ -193,7 +193,7 @@ The agent needs the GitHub group as well.
 | `SENTRY_AUTH_TOKEN` | Optional. A fixed token to use instead of minted ones, with `SENTRY_ORG` and `SENTRY_PROJECT`. It needs `event:read`, `event:write` and `org:read`. |
 | `SENTRY_POLL` | `off` leaves only the webhook. |
 | `SENTRY_POLL_INTERVAL_MS` | The time between polls. Default 1000, at least 500. |
-| `SENTRY_DSN` | The DSN the demo app reports to. |
+| `SENTRY_DSN` | The DSNs the demo apps report to: `checkout-api`'s, then `inventory-api`'s after a comma. |
 
 `sentry:setup` writes `SENTRY_CLIENT_ID`, `SENTRY_INSTALLATION_ID` and `SENTRY_WEBHOOK_SECRET`. With the group set, the server polls the issue list every `SENTRY_POLL_INTERVAL_MS`.
 
@@ -209,11 +209,11 @@ The agent needs the GitHub group as well.
 
 | Variable | What it does |
 | --- | --- |
-| `DEMO_APP_URL` | Makes `trigger-crash` crash the real demo app instead of opening a fake incident. |
+| `DEMO_APP_URL` | Makes `trigger-crash` crash a real demo app instead of opening a fake incident: `checkout-api`'s URL, then `inventory-api`'s after a comma. `demo:up` sets it. |
 | `DEMO_CRASH_COUNT` | How many crashing requests `trigger-crash` sends. Default 12. |
 | `DEMO_CRASH_SPREAD_MS` | How many milliseconds it spreads them over. Default 2000. |
 
-With `DEMO_APP_URL` set, the body `{"crash": "checkout" | "cart-quantity"}` picks the crash, and checkout is the default. The requests are checkouts of an empty cart, or quantity updates for a SKU the cart doesn't hold. The two are different Sentry issues in different functions, so they open two incidents (`demo/README.md`).
+With `DEMO_APP_URL` set, the body `{"crash": "checkout" | "cart-quantity" | "inventory"}` picks the crash, and checkout is the default. `inventory` reserves a negative quantity in `inventory-api`. The other requests are checkouts of an empty cart, or quantity updates for a SKU the cart doesn't hold. The two are different Sentry issues in different functions, so they open two incidents (`demo/README.md`).
 
 Without `DEMO_APP_URL`, the body `{"crash": "checkout" | "inventory" | "checkout-preview"}` picks the fake alert instead. `checkout` and `inventory` open two different incidents. `inventory` is a crash in another service, `inventory-api`. `checkout-preview` is another issue in the same function and release as `checkout`, so it joins that incident.
 
@@ -239,12 +239,12 @@ The setup and demo scripts read these, not the server. They aren't in `.env.exam
 pnpm --filter @oncall-hud/server notion:setup      # creates the Runbooks and Incident Log databases
 pnpm --filter @oncall-hud/server sentry:setup      # creates the integration and alert, writes ids to .env
 pnpm --filter @oncall-hud/server github:app-setup  # creates the GitHub App, waits for you to install it
-pnpm demo:reset                                    # pushes the buggy 2.14.3 history to GITHUB_REPO
+pnpm demo:reset                                    # pushes each demo app's buggy history to its repository
 ```
 
 `sentry:setup` takes `SENTRY_ORG` and `SENTRY_PROJECT` from the environment. If they're unset, it falls back to the organization `none-w04` and the project `checkout-api` (`apps/server/scripts/sentry-admin.ts`, `apps/server/scripts/sentry-setup.ts`). The tunnel script that points the Sentry webhook uses the same `SENTRY_ORG` default (`apps/server/scripts/demo-tunnel.ts`), so set both before you run it.
 
-`demo:reset` only resolves Sentry issues in the project `checkout-api`, unless `SENTRY_RESET_ANY_PROJECT=1` is set.
+`demo:reset` only resolves Sentry issues in the projects `checkout-api` and `inventory-api`, unless `SENTRY_RESET_ANY_PROJECT=1` is set. It resets `inventory-api`'s repository when `GITHUB_REPO` names one for that project.
 
 ### Manual checks of the live services
 

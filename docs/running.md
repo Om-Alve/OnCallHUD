@@ -35,7 +35,7 @@ To run the plugin against that server in the simulator:
 
 ## Simulator scenarios
 
-The simulator scenarios start their own processes and don't need credentials. The exceptions are `sim:live` and `sim:live-board`, which run against a live stack.
+The simulator scenarios start their own processes and don't need credentials. The exceptions are `sim:live`, `sim:live-board` and `sim:live-repos`, which run against a live stack.
 
 ### How a scenario pairs
 
@@ -72,6 +72,7 @@ Run each one as `pnpm <script>`.
 | `sim:setup` | The published build, which holds no server address (see below). Screenshots `setup-*.png` |
 | `sim:live` | The live run on the lens against a stack that's already running. See [sim:live](#simlive) |
 | `sim:live-board` | Two live incidents on the lens, a re-test, errors after a merge and the rollback, against a running stack with `MAX_AGENTS=1`. See [sim:live-board](#simlive-board) |
+| `sim:live-repos` | Two live incidents on two repositories, each fixed and merged on its own, against a running stack. See [sim:live-repos](#simlive-repos) |
 
 #### sim:screens
 
@@ -116,10 +117,10 @@ The simulator's automation can't type into the phone page. So the scenario gives
 ## Live demo
 
 ```
-pnpm demo:reset     # resets the repo, closes PRs, resolves Sentry issues
-pnpm demo:up        # demo app on 8781, server on 8787 with the real adapters, cloudflared tunnel
+pnpm demo:reset     # resets both demo repos, closes PRs, resolves Sentry issues
+pnpm demo:up        # demo apps on 8781 and 8782, server on 8787 with the real adapters, cloudflared tunnel
 pnpm demo:down      # from another terminal: stops the stack
-pnpm demo:crash [--crash checkout|cart-quantity] [--server <url>]   # crashes the demo app through the server
+pnpm demo:crash [--crash checkout|cart-quantity|inventory] [--server <url>]   # crashes a demo app through the server
 pnpm demo:restart-server [--down <s>] [--kill]                      # restarts only the server, as a deploy or crash would
 ```
 
@@ -127,8 +128,8 @@ pnpm demo:restart-server [--down <s>] [--kill]                      # restarts o
 
 `pnpm demo:up` brings the stack up in order, waiting for each part before it starts the next:
 
-1. It runs `npm ci` in `demo/checkout-api` if the dependencies are missing.
-2. It starts the demo app, then the server.
+1. It runs `npm ci` in `demo/checkout-api` and `demo/inventory-api` if their dependencies are missing.
+2. It starts the two demo apps, then the server.
 3. It opens the tunnel, points the Sentry webhook at it, and waits until the server answers through it.
 
 You'll see each process's output with a prefix. Once everything is up, it prints which adapters are in use and the command to trigger a crash. Ctrl-C stops the whole stack, and so does any one process exiting on its own. Pass `--no-tunnel` to leave the tunnel out.
@@ -155,7 +156,7 @@ The panel only listens on 127.0.0.1, and only answers requests whose `Host` is `
 
 ### The stack under pm2
 
-[pm2](https://pm2.keymetrics.io/) runs the stack. `apps/server/ecosystem.config.cjs` defines its five members, which start in this order: the demo app, the server, the tunnel, the plugin's Vite server and the simulator. `demo:up`, `demo:down`, `demo:restart-server` and the panel all drive pm2 through one module, `apps/server/scripts/demo-stack.ts`.
+[pm2](https://pm2.keymetrics.io/) runs the stack. `apps/server/ecosystem.config.cjs` defines its five members, which start in this order: the demo apps (one member runs both), the server, the tunnel, the plugin's Vite server and the simulator. `demo:up`, `demo:down`, `demo:restart-server` and the panel all drive pm2 through one module, `apps/server/scripts/demo-stack.ts`.
 
 The stack runs a pm2 daemon of its own, with its home in `.data/pm2`. Set `DEMO_PM2_HOME` to use another home. A pm2 you run for other work isn't touched.
 
@@ -163,7 +164,7 @@ Each member's output goes to `.data/demo-logs/<name>.log`, and a new stack start
 
 #### When a member is ready
 
-pm2 starts a member and waits for it to say `ready` before it starts the next one. The demo app, the server and the plugin's Vite server say it once they listen, and the tunnel once the server answers through it. The simulator never says it, and counts as running once its process has started.
+pm2 starts a member and waits for it to say `ready` before it starts the next one. The demo apps, the server and the plugin's Vite server say it once they listen, and the tunnel once the server answers through it. The simulator never says it, and counts as running once its process has started.
 
 The start fails if a member exits before it's ready, or isn't ready within the `listen_timeout` set in the config. That's 60 s for most members, 90 s for the tunnel and 15 s for the plugin. When the stack fails to start, it's stopped, and the error names the member's log. Until a member is ready, the panel shows it as starting.
 
@@ -237,13 +238,32 @@ Run `pnpm demo:reset` between runs, because each run opens a real incident, whic
 
 Typical timings are in [Architecture](architecture.md#timings).
 
+## sim:live-repos
+
+The live demo has two services, each with its own Sentry project and its own repository: `checkout-api` and `inventory-api`. `GITHUB_REPO` names both repositories, with `inventory-api=` before the second ([setup](setup.md#more-than-one-repository)), and `SENTRY_DSN` holds both DSNs. With the stack up, run:
+
+```
+pnpm sim:live-repos [--server <url>]
+```
+
+It pairs through the same rig as `sim:live`, and its screenshots are `artifacts/sim/live-repos-<run>-<step>.png`. Then it runs one incident on each repository:
+
+1. The checkout crash and the inventory crash, back to back. Each opens an incident on its service's repository.
+2. Both are diagnosed, each by an agent in its own repository, and each PR is on its incident's repository.
+3. The inventory fix is accepted on the lens and merged on `inventory-api`'s repository.
+4. The checkout fix is still the tested one, on the same `main` as before. A merge on another repository doesn't re-test it.
+5. The checkout fix is accepted and merged on `checkout-api`'s repository.
+6. Both watches pass.
+
+Run `pnpm demo:reset` between runs. It resets both repositories and both Sentry projects.
+
 ## Ports in use
 
 | Port | What | Variable |
 | --- | --- | --- |
 | 8787 | The OnCall HUD server | `PORT` |
 | 5183 | The plugin's Vite server | |
-| 8781 | The demo app | `DEMO_APP_PORT` |
+| 8781, 8782 | The demo apps, `checkout-api` and `inventory-api` | `DEMO_APP_PORT`, as one port or as both with a comma between them |
 | 9911 | Simulator automation API in the scenario scripts | |
 | 8795 | The scripted hub in `sim:standby`, `sim:screens`, `sim:restore` and `sim:build` | `SIM_HUB_PORT` |
 | 8796 | The real server with fake adapters in `sim:e2e`'s single-incident run | |

@@ -32,6 +32,7 @@
     "sim:setup": "pnpm --filter @oncall-hud/plugin run sim:setup",
     "sim:live": "pnpm --filter @oncall-hud/plugin run sim:live",
     "sim:live-board": "pnpm --filter @oncall-hud/plugin run sim:live-board",
+    "sim:live-repos": "pnpm --filter @oncall-hud/plugin run sim:live-repos",
     "plugin:pack": "pnpm --filter @oncall-hud/plugin run pack"
   },
   "devDependencies": {

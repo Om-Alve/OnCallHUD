@@ -205,7 +205,7 @@ function heldProposals(stage: Stage): Held[] {
   }
 }
 
-/** A recorded branch with its repository, which a state file from before MORE_REPOS leaves out. */
+/** A recorded branch with its repository, which an older state file leaves out. */
 type KnownBranch = BranchRecord & { repository: string };
 type BranchTarget = Omit<KnownBranch, "incidentId" | "proposal">;
 

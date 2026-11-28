@@ -17,6 +17,7 @@
     "sim:setup": "node --import ./sim/register.ts sim/setup.ts",
     "sim:live": "node --import ./sim/register.ts sim/live.ts",
     "sim:live-board": "node --import ./sim/register.ts sim/live-board.ts",
+    "sim:live-repos": "node --import ./sim/register.ts sim/live-repos.ts",
     "sim:e2e-board": "node --import ./sim/register.ts sim/e2e-board.ts"
   },
   "dependencies": {

@@ -1,6 +1,6 @@
 // Fires the demo crash on a running server, as `pnpm demo:control`'s Trigger button does: the
 // script pairs itself as the device "demo:crash" with OWNER_SECRET and posts to
-// /api/demo/trigger-crash. Usage: pnpm demo:crash [--server <url>] [--crash checkout|cart-quantity]
+// /api/demo/trigger-crash. Usage: pnpm demo:crash [--server <url>] [--crash checkout|cart-quantity|inventory]
 import { parseArgs } from "node:util";
 import { bearer } from "@oncall-hud/protocol";
 import { pairReplacing } from "../src/owner-client";

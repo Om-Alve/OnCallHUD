@@ -123,7 +123,7 @@ const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) =>
 const LABEL = { standby: "STANDBY", queued: "WAITING FOR AGENT", diagnosing: "DIAGNOSING",
   ready: "READY", undo_window: "UNDO WINDOW", merging: "MERGING", watching: "WATCHING",
   regressed: "ERRORS BACK", resolved: "RESOLVED", escalated: "ESCALATED", failed: "NEEDS A HUMAN" };
-const PROCESS = { app: "checkout-api demo app", server: "OnCall HUD server",
+const PROCESS = { app: "demo apps", server: "OnCall HUD server",
   tunnel: "cloudflared tunnel → Sentry webhook", plugin: "glasses plugin (Vite)",
   simulator: "Even Hub simulator" };
 let logTab = "server";

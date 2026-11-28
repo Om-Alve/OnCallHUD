@@ -5,7 +5,7 @@
 - `apps/server/src/server.test.ts` posts a signed Sentry webhook to a real server and follows the incident to `resolved` over a real WebSocket. It writes what it saw to `artifacts/server/crash-to-resolved.json`.
 - `apps/server/src/incident-service.test.ts` runs the whole board against the fake adapters, with every restart rule.
 - `apps/server/src/fixer/claude-workshop.test.ts` and `repositories.test.ts` run the workshop against local git repositories and real test runners, with a scripted model.
-- `apps/server/src/demo-stack.test.ts` starts the demo stack's real processes. You need to run `(cd demo/checkout-api && npm ci)` first, or it's skipped.
+- `apps/server/src/demo-stack.test.ts` starts the demo stack's real processes. You need to run `npm ci` in `demo/checkout-api` and in `demo/inventory-api` first, or it's skipped.
 - The simulator scenarios (`pnpm sim:screens`, `sim:e2e`, `sim:pair` and the others in [Running](running.md#simulator-scenarios)) drive the plugin on the simulator lens and save a screenshot of each step in `artifacts/sim/`.
 - `pnpm --filter @oncall-hud/server agent:smoke` is a manual run, outside `pnpm check`. It runs the real diagnosis with the real model on a local copy of the demo repository and writes `artifacts/agent/smoke.json`. You need the Claude credentials for it.
 

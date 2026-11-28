@@ -1,8 +1,8 @@
-// Starts the whole demo: the crash target (demo:app), the server pointed at it and the tunnel
+// Starts the whole demo: the two crash targets (demo:app), the server pointed at them and the tunnel
 // (demo:tunnel), with each member's output prefixed here. Waits until all three are ready,
 // prints how to use the stack, and stops it on Ctrl-C or when a member exits on its own.
 // `--no-tunnel` skips the tunnel. `pnpm demo:down` or the control panel stop it from elsewhere.
-import { appUrl, serverUrl, stackStatus, startStack, stopStack } from "./demo-stack";
+import { appUrl, inventoryUrl, serverUrl, stackStatus, startStack, stopStack } from "./demo-stack";
 
 const withTunnel = !process.argv.includes("--no-tunnel");
 let adapters = "";
@@ -64,7 +64,7 @@ if (!stopping) {
       "",
       "──── OnCall HUD demo is up ────",
       `Adapters:  ${adapters || "(not reported)"}`,
-      `Demo app:  ${appUrl}`,
+      `Demo apps: ${appUrl} (checkout-api), ${inventoryUrl} (inventory-api)`,
       `Server:    ${serverUrl}`,
       `Tunnel:    ${withTunnel ? `${tunnelUrl} (Sentry's webhook points here)` : "off (--no-tunnel)"}`,
       `Crash:     pnpm demo:crash --server ${crashTarget}`,

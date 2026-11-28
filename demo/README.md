@@ -19,3 +19,10 @@ GitHub repository.
   - `.oncall-hud.json` tells the agent how to work in this repository: the install and test
     commands, how to count the tests from the output, the paths it may not edit and how large a
     fix may be. It's part of the pushed history, so the agent reads it from `main`.
+- `inventory-api` keeps stock levels and reservations. Version 1.8.0 has one crash, a `RangeError`
+  in `Inventory.reserveStock` (`src/inventory.ts`) when a request reserves a negative quantity,
+  which `src/validation.ts` lets through.
+  - `scripts/build-history.sh <remote> <branch>` force-pushes a fixed three-commit history to its
+    repository: 1.7.4, then the commit that lets a request reserve several units and brings in
+    the crash, then the 1.8.0 version bump on its own.
+  - `.oncall-hud.json` is its policy file, as in `checkout-api`.

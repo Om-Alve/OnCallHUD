@@ -8,6 +8,7 @@ import {
   type BoardMessage,
   bearer,
   HOLD_TO_ACCEPT_MS,
+  type Incident,
   parseServerMessage,
 } from "@oncall-hud/protocol";
 import { ENV_FILE, readEnvValue } from "../../server/scripts/env-file";
@@ -204,6 +205,110 @@ export async function triggerCrash(
     );
   }
   return (await response.json()) as { incidentId: string; outcome: string };
+}
+
+/** Crashes a demo app through a live server; returns how many requests answered with an error. */
+export async function triggerLiveCrash(
+  rig: BaseRig,
+  crash: "checkout" | "cart-quantity" | "inventory",
+): Promise<number> {
+  const response = await fetch(`${rig.serverUrl}/api/demo/trigger-crash`, {
+    method: "POST",
+    headers: { ...rig.apiHeaders, "content-type": "application/json" },
+    body: JSON.stringify({ crash }),
+  });
+  const answer = (await response.json()) as { mode?: string; crashes?: number };
+  if (response.status !== 202 || answer.mode !== "live") {
+    fail(`trigger-crash ${crash} answered ${response.status} ${JSON.stringify(answer)}`);
+  }
+  return answer.crashes ?? 0;
+}
+
+/** Ready with a tested fix and no slot still being prepared or re-tested. */
+export function settledReady(found: Incident | undefined): boolean {
+  const stage = found?.stage;
+  if (stage?.phase !== "ready" || stage.fix?.status !== "tested") return false;
+  return stage.revert === undefined || ["tested", "failed"].includes(stage.revert.status);
+}
+
+export function describeSlots(found: Incident | undefined): string {
+  const stage = found?.stage;
+  if (stage?.phase !== "ready") return stage?.phase ?? "gone";
+  const fix = stage.fix;
+  const revert = stage.revert;
+  return [
+    fix
+      ? `fix ${fix.status}${"proposal" in fix && fix.proposal ? ` #${fix.proposal.pullRequest.number}` : ""}`
+      : "no fix",
+    revert
+      ? `revert of ${revert.commit.sha.slice(0, 7)} ${revert.status}${revert.status === "failed" ? ` (${revert.reason})` : ""}`
+      : "no revert",
+  ].join(", ");
+}
+
+/** Goes to the inbox unless the lens is on it, moves the cursor to `id`'s row and opens it. */
+export async function openFromInbox(
+  rig: BaseRig,
+  id: string,
+  match: (p: PageLine) => boolean,
+): Promise<PageLine> {
+  const last = (await rig.pages()).at(-1);
+  let inbox: PageLine;
+  if (last?.screen === "inbox") inbox = last;
+  else {
+    const inboxMark = await rig.mark();
+    await rig.input("double_click");
+    inbox = await rig.waitForPage("the inbox", inboxMark, (p) => p.screen === "inbox", {
+      timeoutMs: 20_000,
+      intervalMs: 500,
+    });
+  }
+  const cursor = rows(inbox).findIndex((r) => r.startsWith("▶"));
+  const target = rows(inbox).findIndex((r) => r.includes(`${id} ·`));
+  if (target < 0) fail(`${id} is not on the inbox: ${JSON.stringify(rows(inbox))}`);
+  for (let i = cursor; i < target; i++) await rig.input("down");
+  for (let i = cursor; i > target; i--) await rig.input("up");
+  await sleep(300);
+  const openMark = await rig.mark();
+  await rig.input("click");
+  // A queued or diagnosing card names its incident in the body, the others in the title.
+  return rig.waitForPage(
+    `${id}'s card`,
+    openMark,
+    (p) => p.texts.some((t) => t.includes(id)) && match(p),
+    { timeoutMs: 20_000, intervalMs: 500 },
+  );
+}
+
+/** On a cockpit or regressed card with the cursor on the first item: confirm, hold, undo, merge. */
+export async function acceptOnLens(
+  rig: BaseRig,
+  id: string,
+  kind: string,
+  settles: (p: PageLine) => boolean,
+) {
+  const confirmMark = await rig.mark();
+  await rig.input("click");
+  const confirm = await rig.waitForPage(
+    `${id}'s accept confirm`,
+    confirmMark,
+    (p) => p.screen === "accept_confirm",
+    { timeoutMs: 20_000, intervalMs: 500 },
+  );
+  if (!title(confirm).startsWith(`CONFIRM ${kind}`)) {
+    fail(`the confirm is not for the ${kind.toLowerCase()}: ${JSON.stringify(title(confirm))}`);
+  }
+  const holdMark = await rig.mark();
+  const { releasedAt } = await hold(rig, ACCEPT_HOLD_MS);
+  await rig.waitForPage("the undo bar", holdMark, (p) => p.screen === "undo", {
+    timeoutMs: 20_000,
+    intervalMs: 500,
+  });
+  const settled = await rig.waitForPage(`${id} after the merge`, holdMark, settles, {
+    timeoutMs: 90_000,
+    intervalMs: 500,
+  });
+  return { releasedAt, settledAt: Date.now(), settled };
 }
 
 /** The code on a pairing page, as its instructions line spells it ("K7QM-4XHT"). */

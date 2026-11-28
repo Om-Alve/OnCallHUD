@@ -152,7 +152,11 @@ export function buildPorts(config: Config, log: Logger): BuiltPorts {
     new Map(
       config.repositories.all.map((repo) => [
         repo,
-        new GitHubSourceControl({ ...githubConfig, repo }),
+        new GitHubSourceControl({
+          repo,
+          auth: githubConfig.auth,
+          acceptMode: githubConfig.acceptMode,
+        }),
       ]),
     );
   // The fake workshop and the fake source control share one fake repository, kept on disk.

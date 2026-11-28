@@ -1146,7 +1146,7 @@ describe("a restart", () => {
     expect(second.state.load().branches).toEqual([]);
   });
 
-  it("closes on the default repository a branch that a state file from before MORE_REPOS recorded", async () => {
+  it("closes on the default repository a branch that an older state file recorded without one", async () => {
     const first = await openReady();
     first.ports.sourceControl.discardBranch = async () => {
       throw new Error("Could not reach GitHub");

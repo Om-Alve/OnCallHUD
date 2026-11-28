@@ -12,7 +12,7 @@ I built this for the [Even Realities Heads Up Hackathon](https://dorahacks.io/ha
 
 ## How it works
 
-1. A request crashes the demo app, `checkout-api`. Sentry picks up the error and the server opens an incident.
+1. A request crashes a demo app, such as `checkout-api`. Sentry picks up the error and the server opens an incident.
 2. A Claude agent reads the stack trace and the repo, fixes the bug, adds a test, runs the suite and opens a draft PR. If it can tell which commit introduced the bug, the server also prepares a revert of that commit.
 3. Your glasses show the incident on one card, with the error rate, the cause, and the fix with its test results.
 4. You accept with a 2-second hold, reject, or hold the ring and say what you want changed. The lens shows what it heard, and nothing reaches the agent until you confirm it.
@@ -49,17 +49,17 @@ To see the incident on the lens, run `pnpm dev:plugin` and open `http://127.0.0.
 
 ## Use it on your own project
 
-A server starts with one repository and one Sentry project, and `MORE_REPOS` adds others. Each service switches on when its keys are in `.env`, and the rest stay fake.
+One server can work on several repositories, each with its own Sentry project. Each service switches on when its keys are in `.env`, and the rest stay fake.
 
 1. Make sure one command runs your repository's tests. The default is `npm test`; anything else goes in a policy file, `.oncall-hud.json`, at the repository's root.
 2. Set `GITHUB_REPO` and `GITHUB_TOKEN`, so the agent can push a branch and open a draft PR.
 3. Set `ANTHROPIC_API_KEY` and `ANTHROPIC_MODEL`.
 4. Set `SENTRY_ORG` and `SENTRY_PROJECT`, then run `pnpm --filter @oncall-hud/server sentry:setup`. It creates the integration and the alert in your Sentry project.
 5. Add Slack, Notion and Deepgram if you want the team updates, the runbooks and post-mortems, and voice.
-6. For more services, set `MORE_REPOS` to each further Sentry project and its repository, such as `orders-api=acme/orders,billing=acme/billing`.
+6. For more services, list their repositories in `GITHUB_REPO` after the first, such as `acme/checkout-api,acme/orders-api`. Each takes the incidents of the Sentry project with its name.
 7. Start it with `pnpm --filter @oncall-hud/server start`.
 
-[Setup](docs/setup.md#your-own-project-and-sentry) has each step in full. I've only run the server live against the demo repository, and more than one repository only in the tests, so treat a first run on your own project as a trial.
+[Setup](docs/setup.md#your-own-project-and-sentry) has each step in full. I've only run the server live against the two demo repositories, so treat a first run on your own project as a trial.
 
 ## On your glasses
 
