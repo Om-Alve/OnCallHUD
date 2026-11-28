@@ -1,0 +1,184 @@
+diff --git a/README.md b/README.md
+index f610a48..412ef6d 100644
+--- a/README.md
++++ b/README.md
+@@ -1,6 +1,6 @@
+ # inventory-api
+ 
+-Stock levels and reservations. Stock lives in memory, and a reservation holds one unit.
++Stock levels and reservations. Stock lives in memory, and a reservation holds one or more units of a SKU.
+ 
+ ## Run
+ 
+@@ -21,8 +21,8 @@ Set `SENTRY_DSN` to report errors to Sentry. `SENTRY_ENVIRONMENT` defaults to `p
+ | --- | --- | --- |
+ | GET | `/healthz` | |
+ | GET | `/stock/:sku` | |
+-| POST | `/reservations` | `{ sku }` |
++| POST | `/reservations` | `{ sku, quantity? }`; quantity defaults to 1 |
+ | DELETE | `/reservations/:id` | |
+ 
+-A reservation takes its unit off the shelf until it is released. `POST /reservations` answers 404
+-for a SKU the service does not stock and 409 when the shelf is empty.
++A reservation takes its units off the shelf until it is released. `POST /reservations` answers 404
++for a SKU the service does not stock and 409 when the shelf holds fewer units than asked for.
+diff --git a/src/app.ts b/src/app.ts
+index e3dbfa4..bfa40f2 100644
+--- a/src/app.ts
++++ b/src/app.ts
+@@ -36,13 +36,13 @@ export function createApp(inventory = new Inventory()): Express {
+       res.status(400).json({ error: request.error });
+       return;
+     }
+-    const { sku } = request.value;
++    const { sku, quantity } = request.value;
+     if (!inventory.level(sku)) {
+       res.status(404).json({ error: "unknown sku" });
+       return;
+     }
+     try {
+-      res.status(201).json(inventory.reserveStock(sku));
++      res.status(201).json(inventory.reserveStock(sku, quantity));
+     } catch (error) {
+       if (!(error instanceof OutOfStock)) throw error;
+       res.status(409).json({ error: error.message });
+diff --git a/src/inventory.ts b/src/inventory.ts
+index b8d8c75..60353e3 100644
+--- a/src/inventory.ts
++++ b/src/inventory.ts
+@@ -40,12 +40,15 @@ export class Inventory {
+     return { sku, available, reserved };
+   }
+ 
+-  /** Holds one unit of `sku` until the reservation is released. */
+-  reserveStock(sku: string): Reservation {
++  /** Holds `quantity` units of `sku`, one hold a unit, until the reservation is released. */
++  reserveStock(sku: string, quantity: number): Reservation {
+     const available = this.#available.get(sku) ?? 0;
+-    if (available < 1) throw new OutOfStock(sku, available, 1);
+-    const reservation: Reservation = { id: randomUUID(), sku, holds: [`${sku}#${available}`] };
+-    this.#available.set(sku, available - 1);
++    if (quantity > available) throw new OutOfStock(sku, available, quantity);
++    const holds = new Array<string>(quantity)
++      .fill(sku)
++      .map((unit, index) => `${unit}#${available - index}`);
++    const reservation: Reservation = { id: randomUUID(), sku, holds };
++    this.#available.set(sku, available - quantity);
+     this.#reservations.set(reservation.id, reservation);
+     return reservation;
+   }
+diff --git a/src/validation.ts b/src/validation.ts
+index 71ed1a1..c9710cf 100644
+--- a/src/validation.ts
++++ b/src/validation.ts
+@@ -6,13 +6,15 @@ function isRecord(value: unknown): value is Record<string, unknown> {
+ 
+ export interface ReservationRequest {
+   sku: string;
++  quantity: number;
+ }
+ 
+ export function parseReservationRequest(body: unknown): Parsed<ReservationRequest> {
+   if (!isRecord(body)) return { ok: false, error: "body must be a JSON object" };
+-  const { sku } = body;
++  const { sku, quantity = 1 } = body;
+   if (typeof sku !== "string" || sku.trim().length === 0) {
+     return { ok: false, error: "sku must be a non-empty string" };
+   }
+-  return { ok: true, value: { sku } };
++  if (!Number.isInteger(quantity)) return { ok: false, error: "quantity must be an integer" };
++  return { ok: true, value: { sku, quantity: quantity as number } };
+ }
+diff --git a/test/http.test.ts b/test/http.test.ts
+index 376231d..6a41795 100644
+--- a/test/http.test.ts
++++ b/test/http.test.ts
+@@ -35,35 +35,45 @@ describe("http", () => {
+     });
+   });
+ 
+-  it("reserves a unit and releases it", async () => {
+-    const reserved = await request("POST", "/reservations", { sku: "TEA-12" });
++  it("reserves units and releases them", async () => {
++    const reserved = await request("POST", "/reservations", { sku: "TEA-12", quantity: 2 });
+     assert.equal(reserved.status, 201);
+-    assert.deepEqual(reserved.body.holds, ["TEA-12#40"]);
++    assert.deepEqual(reserved.body.holds, ["TEA-12#40", "TEA-12#39"]);
+     assert.deepEqual((await request("GET", "/stock/TEA-12")).body, {
+       sku: "TEA-12",
+-      available: 39,
+-      reserved: 1,
++      available: 38,
++      reserved: 2,
+     });
+     const released = await request("DELETE", `/reservations/${reserved.body.id}`);
+     assert.equal(released.status, 200);
+     assert.equal((await request("GET", "/stock/TEA-12")).body.available, 40);
+   });
+ 
++  it("reserves one unit when the request names no quantity", async () => {
++    const reserved = await request("POST", "/reservations", { sku: "MUG-01" });
++    assert.equal(reserved.status, 201);
++    assert.equal(reserved.body.holds.length, 1);
++  });
++
+   it("answers 404 for a SKU or a reservation it does not know", async () => {
+     assert.equal((await request("GET", "/stock/NOPE-00")).status, 404);
+     assert.equal((await request("POST", "/reservations", { sku: "NOPE-00" })).status, 404);
+     assert.equal((await request("DELETE", "/reservations/none")).status, 404);
+   });
+ 
+-  it("answers 409 when the shelf is empty", async () => {
+-    assert.deepEqual(await request("POST", "/reservations", { sku: "TIN-07" }), {
++  it("answers 409 when the shelf holds fewer units than asked for", async () => {
++    assert.deepEqual(await request("POST", "/reservations", { sku: "TIN-07", quantity: 5 }), {
+       status: 409,
+-      body: { error: "TIN-07: 1 requested, 0 available" },
++      body: { error: "TIN-07: 5 requested, 0 available" },
+     });
+   });
+ 
+   it("answers 400 for a body it cannot use", async () => {
+     assert.equal((await request("POST", "/reservations", { sku: "" })).status, 400);
++    assert.equal(
++      (await request("POST", "/reservations", { sku: "MUG-01", quantity: 1.5 })).status,
++      400,
++    );
+     assert.equal((await request("POST", "/reservations", "{not json")).status, 400);
+   });
+ });
+diff --git a/test/inventory.test.ts b/test/inventory.test.ts
+index b4539d4..1f5f846 100644
+--- a/test/inventory.test.ts
++++ b/test/inventory.test.ts
+@@ -9,22 +9,23 @@ describe("inventory", () => {
+     assert.equal(inventory.level("NOPE-00"), undefined);
+   });
+ 
+-  it("takes a reserved unit off the shelf", () => {
++  it("takes the reserved units off the shelf, one hold a unit", () => {
+     const inventory = new Inventory();
+-    const reservation = inventory.reserveStock("MUG-01");
+-    assert.deepEqual(reservation.holds, ["MUG-01#120"]);
+-    assert.deepEqual(inventory.level("MUG-01"), { sku: "MUG-01", available: 119, reserved: 1 });
++    const reservation = inventory.reserveStock("MUG-01", 3);
++    assert.deepEqual(reservation.holds, ["MUG-01#120", "MUG-01#119", "MUG-01#118"]);
++    assert.deepEqual(inventory.level("MUG-01"), { sku: "MUG-01", available: 117, reserved: 3 });
+   });
+ 
+   it("refuses a reservation the shelf cannot fill", () => {
+     const inventory = new Inventory();
+-    assert.throws(() => inventory.reserveStock("TIN-07"), OutOfStock);
+-    assert.deepEqual(inventory.level("TIN-07"), { sku: "TIN-07", available: 0, reserved: 0 });
++    assert.throws(() => inventory.reserveStock("TIN-07", 1), OutOfStock);
++    assert.throws(() => inventory.reserveStock("TEA-12", 41), OutOfStock);
++    assert.deepEqual(inventory.level("TEA-12"), { sku: "TEA-12", available: 40, reserved: 0 });
+   });
+ 
+   it("puts a released reservation back on the shelf", () => {
+     const inventory = new Inventory();
+-    const reservation = inventory.reserveStock("TEA-12");
++    const reservation = inventory.reserveStock("TEA-12", 2);
+     assert.deepEqual(inventory.release(reservation.id), reservation);
+     assert.deepEqual(inventory.level("TEA-12"), { sku: "TEA-12", available: 40, reserved: 0 });
+     assert.equal(inventory.release(reservation.id), undefined);

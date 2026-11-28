@@ -1,0 +1,24 @@
+{
+  "name": "inventory-api",
+  "version": "1.8.0",
+  "description": "Stock levels and reservations",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "scripts": {
+    "start": "node --import ./src/instrument.ts src/server.ts",
+    "test": "node --test --test-reporter=tap \"test/**/*.test.ts\"",
+    "typecheck": "tsc -p ."
+  },
+  "dependencies": {
+    "@sentry/node": "^11.17.0",
+    "express": "^5.3.0"
+  },
+  "devDependencies": {
+    "@types/express": "^5.0.6",
+    "@types/node": "^22.20.7",
+    "typescript": "^7.0.2"
+  }
+}
