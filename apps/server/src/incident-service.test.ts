@@ -12,18 +12,28 @@ import {
 import { describe, expect, it } from "vitest";
 import { DEFAULT_HANDLES } from "./chat-text";
 import { demoAlert } from "./demo-alerts";
-import { createFakePorts, type FakePorts, FakeRepository, FakeSourceControl } from "./fakes";
+import {
+  createFakePorts,
+  type FakePorts,
+  FakeRepository,
+  FakeSourceControl,
+  FakeWorkshop,
+} from "./fakes";
 import {
   type CommandResult,
   IncidentService,
   MERGE_POLL_MS,
   RETRY_FIRST_MS,
 } from "./incident-service";
+import type { Ports } from "./ports";
+import { repositories } from "./repositories";
 import { FileStateStore, fakeRepositoryFile, MemoryStateStore, type StateStore } from "./state";
+import { routedWorkshop } from "./workshop";
 
 const T0 = 1_764_000_000_000;
 const WATCH = { ms: 300_000, graceMs: 60_000 };
 const REPOSITORY = "acme/checkout-api";
+const INVENTORY_REPOSITORY = "acme/inventory-api";
 
 const CHECKOUT = demoAlert("checkout");
 const PREVIEW = demoAlert("checkout-preview");
@@ -83,6 +93,8 @@ interface Setup {
   repository?: FakeRepository;
   /** GitHub as the server before a restart left it. */
   sourceControl?: FakeSourceControl;
+  /** A second repository, which the fixes of inventory-api go to. */
+  inventory?: FakeRepository;
   start?: number;
 }
 
@@ -96,11 +108,34 @@ async function setup(options: Setup = {}) {
   const clock = fakeClock(options.start ?? T0);
   const logged: string[] = [];
   const state = options.state ?? new MemoryStateStore();
+  const inventory = options.inventory && {
+    repository: options.inventory,
+    sourceControl: new FakeSourceControl(options.inventory),
+    workshop: new FakeWorkshop({
+      repository: options.inventory,
+      stepMs: 0,
+      blame: options.blame ?? false,
+    }),
+  };
+  const routed: Ports | undefined = inventory && {
+    ...ports,
+    workshop: routedWorkshop(
+      new Map([
+        [REPOSITORY, ports.workshop],
+        [INVENTORY_REPOSITORY, inventory.workshop],
+      ]),
+    ),
+    sourceControlOf: (repository) =>
+      repository === INVENTORY_REPOSITORY ? inventory.sourceControl : ports.sourceControl,
+  };
   const service = new IncidentService({
-    ports,
+    ports: routed ?? ports,
     services: ["checkout-api"],
     handles: DEFAULT_HANDLES,
-    repository: REPOSITORY,
+    repositories: repositories(
+      REPOSITORY,
+      new Map(inventory ? [["inventory-api", INVENTORY_REPOSITORY]] : []),
+    ),
     maxAgents: options.maxAgents ?? 2,
     watch: WATCH,
     now: clock.now,
@@ -145,7 +180,20 @@ async function setup(options: Setup = {}) {
     });
   const chat = () =>
     ports.chat.flatMap((channel) => channel.posts.map((post) => `${post.audience}: ${post.text}`));
-  return { service, ports, clock, logged, boards, state, incident, phaseOf, headOf, accept, chat };
+  return {
+    service,
+    ports,
+    inventory,
+    clock,
+    logged,
+    boards,
+    state,
+    incident,
+    phaseOf,
+    headOf,
+    accept,
+    chat,
+  };
 }
 
 type Harness = Awaited<ReturnType<typeof setup>>;
@@ -163,6 +211,85 @@ async function merge(harness: Harness, incidentId: string, kind: ProposalKind = 
   expect(harness.accept(incidentId, kind)).toEqual({ ok: true });
   await harness.clock.advance(3000);
 }
+
+describe("two repositories", () => {
+  async function bothReady() {
+    const repository = new FakeRepository(INVENTORY_REPOSITORY);
+    const inventoryMain = repository.pushToMain();
+    const harness = await setup({ inventory: repository });
+    harness.service.receiveAlert(CHECKOUT);
+    harness.service.receiveAlert(INVENTORY);
+    await flush();
+    if (!harness.inventory) throw new Error("expected the inventory repository");
+    return { ...harness, inventory: harness.inventory, inventoryMain };
+  }
+
+  it("opens each service's incident on its own repository, with that repository's main and PR", async () => {
+    const { ports, inventory, inventoryMain, incident } = await bothReady();
+    expect(incident("INC-204")).toMatchObject({
+      repository: REPOSITORY,
+      main: { sha: ports.repository.main },
+      stage: { phase: "ready", fix: { proposal: { testedOn: ports.repository.main } } },
+    });
+    expect(incident("INC-205")).toMatchObject({
+      repository: INVENTORY_REPOSITORY,
+      main: { sha: inventoryMain },
+      stage: { phase: "ready", fix: { proposal: { testedOn: inventoryMain } } },
+    });
+    expect(ports.workshop.calls.map((call) => call.incidentId)).toEqual(["INC-204"]);
+    expect(inventory.workshop.calls.map((call) => call.incidentId)).toEqual(["INC-205"]);
+    expect(ports.repository.openPullRequests().map((pull) => pull.number)).toEqual([412]);
+    expect(inventory.repository.openPullRequests().map((pull) => pull.number)).toEqual([412]);
+  });
+
+  it("merges on one repository without sending the other's fix back to re-test", async () => {
+    const harness = await bothReady();
+    const { ports, inventory, inventoryMain, incident, phaseOf } = harness;
+    await merge(harness, "INC-204");
+    expect(phaseOf("INC-204")).toBe("watching");
+    expect(ports.sourceControl.mergeCalls.map((pr) => pr.number)).toEqual([412]);
+    expect(inventory.sourceControl.mergeCalls).toEqual([]);
+    expect(incident("INC-205")).toMatchObject({
+      main: { sha: inventoryMain },
+      stage: { phase: "ready", fix: { status: "tested" } },
+    });
+    expect(inventory.workshop.count("retest")).toBe(0);
+
+    await merge(harness, "INC-205");
+    expect(phaseOf("INC-205")).toBe("watching");
+    expect(inventory.sourceControl.mergeCalls.map((pr) => pr.number)).toEqual([412]);
+    expect(inventory.repository.main).not.toBe(inventoryMain);
+    expect(ports.sourceControl.mergeCalls.map((pr) => pr.number)).toEqual([412]);
+  });
+
+  it("re-tests only the incidents of the repository whose main someone pushed to", async () => {
+    const harness = await bothReady();
+    const { ports, inventory, incident } = harness;
+    const pushed = inventory.repository.pushToMain();
+    await merge(harness, "INC-205");
+    expect(inventory.sourceControl.mergeCalls).toEqual([]);
+    expect(incident("INC-205")).toMatchObject({ main: { sha: pushed } });
+    expect(inventory.workshop.count("retest")).toBe(1);
+    expect(incident("INC-204")).toMatchObject({
+      main: { sha: ports.repository.main },
+      stage: { phase: "ready", fix: { status: "tested" } },
+    });
+    expect(ports.workshop.count("retest")).toBe(0);
+  });
+
+  it("closes a rejected incident's PR on its own repository, and releases its checkouts", async () => {
+    const { service, ports, inventory } = await bothReady();
+    service.command({ type: "REJECT", incidentId: "INC-205" });
+    await flush();
+    expect(inventory.sourceControl.closeCalls.map((call) => call.pullRequest.number)).toEqual([
+      412,
+    ]);
+    expect(inventory.repository.openPullRequests()).toEqual([]);
+    expect(ports.sourceControl.closeCalls).toEqual([]);
+    expect(ports.repository.openPullRequests().map((pull) => pull.number)).toEqual([412]);
+    expect(inventory.workshop.released).toEqual(["INC-205"]);
+  });
+});
 
 describe("alert intake", () => {
   it("opens one incident per issue that does not share a group, each with its own agent", async () => {
@@ -1016,6 +1143,28 @@ describe("a restart", () => {
     await flush();
     expect(repository.openPullRequests()).toEqual([]);
     expect(repository.branches()).toEqual([]);
+    expect(second.state.load().branches).toEqual([]);
+  });
+
+  it("closes on the default repository a branch that a state file from before MORE_REPOS recorded", async () => {
+    const first = await openReady();
+    first.ports.sourceControl.discardBranch = async () => {
+      throw new Error("Could not reach GitHub");
+    };
+    first.service.command({ type: "REJECT", incidentId: "INC-204" });
+    await flush();
+    const saved = first.state.load();
+    expect(saved.branches.map((record) => record.repository)).toEqual([REPOSITORY]);
+    first.state.save({
+      ...saved,
+      branches: saved.branches.map(({ repository: _repository, ...record }) => record),
+    });
+
+    const second = await restart(first, {
+      sourceControl: new FakeSourceControl(first.ports.repository),
+    });
+    await flush();
+    expect(second.ports.repository.openPullRequests()).toEqual([]);
     expect(second.state.load().branches).toEqual([]);
   });
 

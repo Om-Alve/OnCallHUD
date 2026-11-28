@@ -763,7 +763,7 @@ export function createFakePorts(options: {
   repository?: FakeRepository;
 }): FakePorts {
   const repository = options.repository ?? new FakeRepository();
-  return {
+  const ports: FakePorts = {
     repository,
     workshop: new FakeWorkshop({
       repository,
@@ -771,10 +771,13 @@ export function createFakePorts(options: {
       ...(options.blame === undefined ? {} : { blame: options.blame }),
     }),
     sourceControl: new FakeSourceControl(repository),
+    // Read at each call, so a test may put another source control in its place.
+    sourceControlOf: () => ports.sourceControl,
     chat: [new FakeChatChannel({ name: "fake-chat" })],
     incidentLog: new FakeIncidentLog(),
     runbooks: new FakeRunbooks(),
     metrics: new FakeMetrics(),
     transcriber: new FakeTranscriber(options.transcript),
   };
+  return ports;
 }

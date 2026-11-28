@@ -59,7 +59,7 @@ regressed -> escalated                 (the engineer kept the merge)
 
 ## The incident service and the plugin
 
-The incident service holds every open incident. After each transition it compares the work `pendingWork` lists with what's running, starts anything new and cancels anything that's gone. It does the same from the state file at boot, so a restart goes through the same code path as a transition. After every change it writes the state file and sends every plugin one `BOARD` message with all open incidents in inbox order and the ten latest closed ones.
+The incident service holds every open incident, whichever repository it is on. An incident takes its repository from its Sentry project (`apps/server/src/repositories.ts`), and its work, its merge and its reads of `main` go to that repository's GitHub client and workshop. After each transition it compares the work `pendingWork` lists with what's running, starts anything new and cancels anything that's gone. It does the same from the state file at boot, so a restart goes through the same code path as a transition. After every change it writes the state file and sends every plugin one `BOARD` message with all open incidents in inbox order and the ten latest closed ones.
 
 The plugin only keeps track of what the wearer is doing: the card in focus, the inbox cursor and which incidents it has seen. Everything else it draws from the last `BOARD`.
 

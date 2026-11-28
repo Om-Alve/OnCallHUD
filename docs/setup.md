@@ -43,7 +43,7 @@ If the demo app's dependencies aren't installed, `pnpm check` skips the demo sta
 
 ## Your own project and Sentry
 
-One server works on one repository and one Sentry project. Each service switches on when its variables are in `.env`, and the ones you leave out stay fake. [Environment variables](#environment-variables) describes every variable named here.
+A server starts with one repository and one Sentry project, and [`MORE_REPOS`](#more-than-one-repository) adds others. Each service switches on when its variables are in `.env`, and the ones you leave out stay fake. [Environment variables](#environment-variables) describes every variable named here.
 
 I've only run the server live against the demo repository, `checkout-api`. Treat the first run on your own project as a trial.
 
@@ -137,6 +137,26 @@ The file belongs to one checkout. Another checkout starts at INC-204.
 | `ACCEPT_MODE` | `merge` or `ready`. Default `merge`. With `ready`, an accept only marks the PR ready for review and says so in the incident's Slack thread. The incident stays merging until someone merges the PR on GitHub, and the watch starts then. If the PR is closed on GitHub instead, the incident goes back to ready. |
 
 Set `GITHUB_REPO` along with either the App group or `GITHUB_TOKEN`. If both are set, the App wins.
+
+### More than one repository
+
+| Variable | What it does |
+| --- | --- |
+| `MORE_REPOS` | Further services on the same server, as a comma-separated list of `project=owner/name`. `project` is the slug of the service's Sentry project, and `owner/name` is the repository its fixes go to. |
+
+```
+GITHUB_REPO=acme/checkout-api
+SENTRY_PROJECT=checkout-api
+MORE_REPOS=orders-api=acme/orders,billing=acme/billing
+```
+
+An alert names its Sentry project. An incident on a project of `MORE_REPOS` is fixed in that project's repository, and an incident on any other project is fixed in `GITHUB_REPO`. The server polls `SENTRY_PROJECT` and every project of `MORE_REPOS`, each once a second.
+
+Each repository has its own `main`, its own merge queue and its own policy file. A merge on one repository re-tests the open proposals of that repository alone. `MAX_AGENTS` is one limit across them all.
+
+`GITHUB_TOKEN`, or the GitHub App's installation, has to reach every repository, and the Sentry integration has to see every project. `MORE_REPOS` needs `GITHUB_REPO` and its credentials, so it doesn't work in fake mode.
+
+I've run this in the tests, with two fake repositories, and not against two repositories on GitHub.
 
 ### Claude
 

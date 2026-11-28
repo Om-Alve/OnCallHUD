@@ -18,7 +18,7 @@ export interface MergeResult {
   mergeSha?: string;
 }
 
-/** The one repository the fixes go to: its main branch and its pull requests. */
+/** One repository the fixes go to: its main branch and its pull requests. */
 export interface SourceControl {
   /** The commit main points at now. */
   mainHead(): Promise<string>;
@@ -115,8 +115,10 @@ export interface Transcriber {
 }
 
 export interface Ports {
+  /** Sends each call to the workshop of the incident's repository. */
   workshop: Workshop;
-  sourceControl: SourceControl;
+  /** The source control of one of the server's repositories, by owner/name. */
+  sourceControlOf: (repository: string) => SourceControl;
   chat: ChatChannel[];
   incidentLog: IncidentLog;
   runbooks: Runbooks;

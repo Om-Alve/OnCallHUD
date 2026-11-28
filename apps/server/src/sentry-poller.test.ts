@@ -77,7 +77,12 @@ function fakeSentry() {
 function startPoller(api: SentryApi, intervalMs = 1000) {
   const opened: AlertFacts[] = [];
   const logged: string[] = [];
-  const poller = new SentryIssuePoller({ api, intervalMs, log: (message) => logged.push(message) });
+  const poller = new SentryIssuePoller({
+    api,
+    project: "checkout-api",
+    intervalMs,
+    log: (message) => logged.push(message),
+  });
   const stop = poller.start((alert) => opened.push(alert));
   return { opened, logged, stop };
 }
@@ -220,6 +225,7 @@ describe("SentryIssuePoller", () => {
     const logged: string[] = [];
     const poller = new SentryIssuePoller({
       api,
+      project: "checkout-api",
       intervalMs: 1000,
       log: (message) => logged.push(message),
     });
@@ -265,7 +271,12 @@ describe("the poller and the webhook together", () => {
     const service = running.service;
     const webhookIssueId = loadFixtureAlert().issueId;
     const { state, api } = fakeSentry();
-    const poller = new SentryIssuePoller({ api, intervalMs: 5, log: () => {} });
+    const poller = new SentryIssuePoller({
+      api,
+      project: "checkout-api",
+      intervalMs: 5,
+      log: () => {},
+    });
     const stop = poller.start((alert) => service.receiveAlert(alert));
     await vi.waitFor(() => expect(state.listCalls).toBeGreaterThan(0));
     state.unresolved = [issue(webhookIssueId, "regressed")];

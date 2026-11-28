@@ -10,7 +10,7 @@ The published build reaches a server over Tailscale through a wildcard entry in 
 
 ## GitHub
 
-Two paths have only run against the fake GitHub in the tests, never against GitHub itself. One is `ACCEPT_MODE=ready`, where the server marks the PR ready and waits for someone to merge it. The other is authenticating as a GitHub App instead of with a personal token.
+Three paths have only run against the fake GitHub in the tests, never against GitHub itself. One is `ACCEPT_MODE=ready`, where the server marks the PR ready and waits for someone to merge it. Another is authenticating as a GitHub App instead of with a personal token. The third is more than one repository on a server (`MORE_REPOS`): the tests run two fake repositories side by side, and the live runs used one.
 
 ## The test run
 

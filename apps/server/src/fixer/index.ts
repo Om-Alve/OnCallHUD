@@ -11,7 +11,7 @@ import { ClaudeWorkshop } from "./claude-workshop";
 export function createWorkshop(
   config: {
     anthropic: NonNullable<Config["anthropic"]>;
-    github: NonNullable<Config["github"]>;
+    github: Pick<NonNullable<Config["github"]>, "repo">;
   },
   deps: {
     github: Pick<GitHubSourceControl, "gitAuthEnv" | "openDraftPullRequest">;

@@ -222,14 +222,14 @@ export async function startServer(
   config: Config,
   options: Omit<
     IncidentServiceOptions,
-    "services" | "handles" | "repository" | "maxAgents" | "watch"
+    "services" | "handles" | "repositories" | "maxAgents" | "watch"
   > & { devices: DeviceRegistry },
 ): Promise<RunningServer> {
   const service = new IncidentService({
     ...options,
     services: config.services,
     handles: config.handles,
-    repository: config.repository,
+    repositories: config.repositories,
     maxAgents: config.maxAgents,
     watch: config.watch,
   });

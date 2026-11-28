@@ -13,6 +13,7 @@ import type { DeepgramConfig } from "./deepgram";
 import { DEFAULT_FAKE_TRANSCRIPT, FAKE_REPOSITORY } from "./fakes";
 import type { AcceptMode, GitHubAuth } from "./github";
 import type { NotionConfig } from "./notion";
+import { type Repositories, repositories } from "./repositories";
 import { DEFAULT_POLL_INTERVAL_MS } from "./sentry-poller";
 import type { SlackConfig } from "./slack";
 import { DEFAULT_STATE_FILE } from "./state";
@@ -70,6 +71,8 @@ function credentialGroup<K extends string>(
   return values as Record<K, string>;
 }
 
+const REPO_PATTERN = /^[\w.-]+\/[\w.-]+$/;
+
 const EnvSchema = z.object({
   PORT: z.coerce.number().int().nonnegative().default(8787),
   SENTRY_WEBHOOK_SECRET: z
@@ -104,11 +107,9 @@ const EnvSchema = z.object({
   FIXER_BUDGET_MS: z.coerce.number().int().positive().default(900_000),
   GITHUB_REPO: z.preprocess(
     unsetIfBlank,
-    z
-      .string()
-      .regex(/^[\w.-]+\/[\w.-]+$/, "GITHUB_REPO must look like owner/name.")
-      .optional(),
+    z.string().regex(REPO_PATTERN, "GITHUB_REPO must look like owner/name.").optional(),
   ),
+  MORE_REPOS: z.preprocess(unsetIfBlank, z.string().optional()),
   ACCEPT_MODE: z.enum(["merge", "ready"]).default("merge"),
   DEMO_APP_URL: z.preprocess(
     (value) => (value === "" ? undefined : value),
@@ -165,8 +166,10 @@ export interface Config {
   services: string[];
   /** JSON file holding the open incidents and the next incident number across restarts. */
   stateFile: string;
-  /** owner/name of the repository the fixes go to: GITHUB_REPO, or the fake one. */
-  repository: string;
+  /**
+   * The repositories the fixes go to: GITHUB_REPO and those of MORE_REPOS, or the fake one alone.
+   */
+  repositories: Repositories;
   /** At most this many agents diagnose at once. */
   maxAgents: number;
   /** How long the error rate is watched after a merge, and how much of its start is not counted. */
@@ -184,6 +187,8 @@ export interface Config {
   github?: GitHubConfig;
   slack?: SlackConfig;
   sentry?: SentryConfig;
+  /** The Sentry projects whose issues open incidents: SENTRY_PROJECT and those of MORE_REPOS. */
+  sentryProjects: string[];
   /** Polling Sentry's issue list; present when the Sentry group is set and SENTRY_POLL is not off. */
   sentryPoll?: { intervalMs: number };
   demoApp?: { url: string; crashes: number; spreadMs: number };
@@ -194,6 +199,26 @@ export interface GitHubConfig {
   repo: string;
   auth: GitHubAuth;
   acceptMode: AcceptMode;
+}
+
+/**
+ * MORE_REPOS: further services on the same server, each as project=owner/name, where project is
+ * the slug of the service's Sentry project. Returns the repository of each project.
+ */
+function parseMoreRepos(value: string | undefined): Map<string, string> {
+  const byProject = new Map<string, string>();
+  for (const pair of (value ?? "").split(",").map((part) => part.trim())) {
+    if (pair === "") continue;
+    const [project, repo, ...rest] = pair.split("=").map((part) => part.trim());
+    if (!project || !repo || rest.length > 0 || !REPO_PATTERN.test(repo)) {
+      throw invalid(
+        `MORE_REPOS must be a comma-separated list of project=owner/name, got ${JSON.stringify(pair)}.`,
+      );
+    }
+    if (byProject.has(project)) throw invalid(`MORE_REPOS names the project ${project} twice.`);
+    byProject.set(project, repo);
+  }
+  return byProject;
 }
 
 /** The integration's installation; the server mints its own 8-hour tokens with the client secret. */
@@ -220,6 +245,10 @@ export function loadConfig(env: Env): Config {
   const anthropic = credentialGroup(env, ["ANTHROPIC_API_KEY", "ANTHROPIC_MODEL"] as const);
   const github = loadGitHubConfig(env);
   const sentry = loadSentryConfig(env);
+  const moreRepos = parseMoreRepos(data.MORE_REPOS);
+  if (moreRepos.size > 0 && !github) {
+    throw invalid("GITHUB_REPO and its credentials are required when MORE_REPOS is set.");
+  }
   return {
     port: data.PORT,
     sentryWebhookSecret: data.SENTRY_WEBHOOK_SECRET,
@@ -229,7 +258,10 @@ export function loadConfig(env: Env): Config {
     fakeRetestMs: data.FAKE_RETEST_MS ?? data.FAKE_AGENT_STEP_MS,
     services: data.SERVICES,
     stateFile: data.STATE_FILE,
-    repository: github?.repo ?? FAKE_REPOSITORY,
+    repositories: repositories(github?.repo ?? FAKE_REPOSITORY, moreRepos),
+    sentryProjects: [...(sentry ? [sentry.project] : []), ...moreRepos.keys()].filter(
+      (project, index, all) => all.indexOf(project) === index,
+    ),
     maxAgents: data.MAX_AGENTS,
     watch: { ms: data.WATCH_MS, graceMs: data.WATCH_GRACE_MS },
     handles: loadHandles(env),

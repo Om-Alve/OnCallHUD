@@ -16,6 +16,18 @@ export class FakeAlertSource implements AlertSource {
   }
 }
 
+/** Several sources as one: they start and stop together. */
+export function alertSources(sources: AlertSource[]): AlertSource {
+  return {
+    start: (open) => {
+      const stops = sources.map((source) => source.start(open));
+      return () => {
+        for (const stop of stops) stop();
+      };
+    },
+  };
+}
+
 export const DEFAULT_POLL_INTERVAL_MS = 1000;
 const MAX_BACKOFF_MS = 30_000;
 // Sorted by last seen, so a new or regressed issue is on the first page.
@@ -116,6 +128,8 @@ export function alertFromIssue(issue: Issue, latestEvent: unknown): AlertFacts {
 
 export interface SentryIssuePollerOptions {
   api: SentryApi;
+  /** The slug of the project whose issues it lists. */
+  project: string;
   intervalMs: number;
   log: Logger;
   now?: () => number;
@@ -159,9 +173,9 @@ export class SentryIssuePoller implements AlertSource {
   }
 
   private listPath(): string {
-    const { org, project } = this.options.api.options;
+    const { org } = this.options.api.options;
     const query = new URLSearchParams({
-      query: `is:unresolved project:${project}`,
+      query: `is:unresolved project:${this.options.project}`,
       statsPeriod: "14d",
       groupStatsPeriod: "",
       sort: "date",

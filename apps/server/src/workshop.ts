@@ -51,3 +51,28 @@ export interface Diagnosed {
   fix?: Proposal;
   suspectCommit?: CommitRef;
 }
+
+/**
+ * One workshop over several repositories: each call goes to the workshop of the incident's
+ * repository, and a release goes to them all.
+ */
+export function routedWorkshop(byRepository: ReadonlyMap<string, Workshop>): Workshop {
+  const of = (incident: Incident): Workshop => {
+    const workshop = byRepository.get(incident.repository);
+    if (!workshop) throw new Error(`No workshop for the repository ${incident.repository}`);
+    return workshop;
+  };
+  const all = [...byRepository.values()];
+  return {
+    diagnose: (input, context) => of(input.incident).diagnose(input, context),
+    revise: (input, context) => of(input.incident).revise(input, context),
+    prepare: (input, context) => of(input.incident).prepare(input, context),
+    retest: (input, context) => of(input.incident).retest(input, context),
+    release: async (incidentId) => {
+      await Promise.all(all.map((workshop) => workshop.release(incidentId)));
+    },
+    releaseAll: async () => {
+      await Promise.all(all.map((workshop) => workshop.releaseAll()));
+    },
+  };
+}

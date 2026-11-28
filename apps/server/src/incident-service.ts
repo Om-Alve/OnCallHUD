@@ -54,8 +54,15 @@ import {
   unchosenNote,
   watchingText,
 } from "./chat-text";
-import { HeadMovedError, type NeedsHumanReason, type Ports, RECOVERED_NOTICE } from "./ports";
+import {
+  HeadMovedError,
+  type NeedsHumanReason,
+  type Ports,
+  RECOVERED_NOTICE,
+  type SourceControl,
+} from "./ports";
 import { NOT_ACTIVE, refusal } from "./refusals";
+import type { Repositories } from "./repositories";
 import type { StateStore } from "./state";
 import type { Diagnosed, WorkContext } from "./workshop";
 
@@ -72,8 +79,8 @@ export interface IncidentServiceOptions {
   ports: Ports;
   services: string[];
   handles: Handles;
-  /** owner/name of the repository every incident's fix goes to. */
-  repository: string;
+  /** The repositories the fixes go to, by the service an incident is on. */
+  repositories: Repositories;
   maxAgents: number;
   watch: { ms: number; graceMs: number };
   now: () => number;
@@ -198,14 +205,21 @@ function heldProposals(stage: Stage): Held[] {
   }
 }
 
-type BranchTarget = Omit<BranchRecord, "incidentId" | "proposal">;
+/** A recorded branch with its repository, which a state file from before MORE_REPOS leaves out. */
+type KnownBranch = BranchRecord & { repository: string };
+type BranchTarget = Omit<KnownBranch, "incidentId" | "proposal">;
 
 const isBranch = (incidentId: string, branch: string) => (record: BranchRecord) =>
   record.incidentId === incidentId && record.branch === branch;
 
-function branchOf({ kind, proposal }: Held): BranchTarget {
-  return { kind, branch: proposal.pullRequest.branch, headSha: proposal.pullRequest.headSha };
-}
+const branchOf =
+  (repository: string) =>
+  ({ kind, proposal }: Held): BranchTarget => ({
+    repository,
+    kind,
+    branch: proposal.pullRequest.branch,
+    headSha: proposal.pullRequest.headSha,
+  });
 
 /**
  * The board: every open incident, the work each one needs running, and the one-shot effects of
@@ -219,7 +233,7 @@ export class IncidentService {
   /** The closed incident each issue last belonged to, for previousIncidentId; oldest first. */
   private readonly closedIssues = new Map<string, string>();
   /** Every branch the workshop pushed, recorded before the push, until it is deleted. */
-  private branches: BranchRecord[];
+  private branches: KnownBranch[];
   /** What closing incidents still owes: chat messages, post-mortems, needs-human marks. */
   private owed: OwedEffect[];
   private readonly subscribers = new Set<(message: BoardMessage) => void>();
@@ -229,8 +243,8 @@ export class IncidentService {
   private readonly mainLocks = new Map<string, Promise<void>>();
   private recent: RecentIncident[];
   private nextNumber: number;
-  /** Main of the repository as the server last read it or merged it. */
-  private main: string | undefined;
+  /** Main of each repository as the server last read it or merged it. */
+  private readonly mains = new Map<string, string>();
   private depth = 0;
   private stopped = false;
 
@@ -238,7 +252,6 @@ export class IncidentService {
     const state = options.state.load();
     this.nextNumber = state.nextIncidentNumber;
     this.recent = state.recent;
-    this.branches = state.branches;
     this.owed = state.owed;
     for (const closed of [...state.closedIssues].reverse()) {
       this.closedIssues.set(closed.issueId, closed.incidentId);
@@ -262,6 +275,17 @@ export class IncidentService {
         runbookSearched: Promise.resolve(),
       });
     }
+    this.branches = state.branches.map((record) => ({
+      ...record,
+      repository:
+        record.repository ??
+        this.open.get(record.incidentId)?.incident.repository ??
+        options.repositories.all[0],
+    }));
+  }
+
+  private sourceControl(incident: Pick<Incident, "repository">): SourceControl {
+    return this.options.ports.sourceControlOf(incident.repository);
   }
 
   /**
@@ -288,10 +312,17 @@ export class IncidentService {
     for (const effect of this.owed) void this.settle(effect);
     await this.discardLeftovers();
     const landed = await this.mergedWhileDown();
-    const head = await this.readMain();
+    const heads = await Promise.all(
+      this.options.repositories.all.map(async (repository) => ({
+        repository,
+        head: await this.readMain(repository),
+      })),
+    );
     this.batch(() => {
       for (const [entry, mergeSha] of landed) this.landed(entry, mergeSha);
-      if (head !== undefined) this.mainMoved(head);
+      for (const { repository, head } of heads) {
+        if (head !== undefined) this.mainMoved(repository, head);
+      }
       for (const entry of this.open.values()) this.reconcile(entry);
       this.startAgents();
     });
@@ -331,7 +362,7 @@ export class IncidentService {
     for (const kind of ["fix", "revert", "rollback"] as const) {
       const proposal = slotProposal(entry.incident, kind);
       if (!proposal) continue;
-      const event = await this.recordedPush(entry.incident.incidentId, kind, proposal);
+      const event = await this.recordedPush(entry.incident, kind, proposal);
       if (event) found.push(event);
     }
     return found;
@@ -343,11 +374,12 @@ export class IncidentService {
    * push, which is never taken up: accepting the proposal is then refused at the merge.
    */
   private async recordedPush(
-    incidentId: string,
+    incident: Incident,
     kind: ProposalKind,
     proposal: Proposal,
     options: { head?: string; notice?: string } = {},
   ): Promise<IncidentEvent | undefined> {
+    const { incidentId } = incident;
     const pr = proposal.pullRequest;
     const record = this.branches.find(
       (known) =>
@@ -361,7 +393,7 @@ export class IncidentService {
     let head = options.head;
     if (head === undefined) {
       try {
-        const answer = await this.options.ports.sourceControl.pullRequestHead(pr);
+        const answer = await this.sourceControl(incident).pullRequestHead(pr);
         if (!answer.open) return undefined;
         head = answer.headSha;
       } catch (error) {
@@ -427,7 +459,7 @@ export class IncidentService {
       const stage = entry.incident.stage;
       if (stage.phase !== "merging") continue;
       try {
-        const mergeSha = await this.options.ports.sourceControl.mergedSha(
+        const mergeSha = await this.sourceControl(entry.incident).mergedSha(
           acceptedProposal(stage).pullRequest,
         );
         if (mergeSha !== undefined) landed.push([entry, mergeSha]);
@@ -541,16 +573,18 @@ export class IncidentService {
     const incidentId = `INC-${this.nextNumber}`;
     this.nextNumber += 1;
     const previous = this.closedIssues.get(alert.issueId);
+    const repository = this.options.repositories.of(alert.service);
+    const main = this.mains.get(repository);
     const incident: Incident = {
       incidentId,
       service: alert.service,
       severity: severityOf(alert.level),
-      repository: this.options.repository,
+      repository,
       groupKey: key,
       issues: [issueFrom(alert, now)],
       errorRateSeries: [],
       openedAt: now,
-      ...(this.main === undefined ? {} : { main: { sha: this.main } }),
+      ...(main === undefined ? {} : { main: { sha: main } }),
       ...(previous === undefined ? {} : { previousIncidentId: previous }),
       stage: { phase: "queued", queuedAt: now },
     };
@@ -709,21 +743,21 @@ export class IncidentService {
     }
   }
 
-  /** Main moved to `sha`: every open incident that does not know it yet hears of it. */
-  private mainMoved(sha: string): void {
-    this.main = sha;
+  /** Main of `repository` moved to `sha`: each of its open incidents that does not know hears of it. */
+  private mainMoved(repository: string, sha: string): void {
+    this.mains.set(repository, sha);
     for (const entry of [...this.open.values()]) {
-      if (entry.incident.repository !== this.options.repository) continue;
+      if (entry.incident.repository !== repository) continue;
       if (entry.incident.main?.sha === sha) continue;
       this.dispatch(entry.incident.incidentId, { type: "main_moved", main: { sha } });
     }
   }
 
-  private async readMain(): Promise<string | undefined> {
+  private async readMain(repository: string): Promise<string | undefined> {
     try {
-      return await this.options.ports.sourceControl.mainHead();
+      return await this.options.ports.sourceControlOf(repository).mainHead();
     } catch (error) {
-      this.options.log("Reading main failed", error);
+      this.options.log(`Reading main of ${repository} failed`, error);
       return undefined;
     }
   }
@@ -746,11 +780,11 @@ export class IncidentService {
    * is read again, so the proposal is compared with the main as it is, not as it was.
    */
   private catchUpMain(repository: string, testedOn: string): Promise<void> {
-    if (testedOn === this.main) return Promise.resolve();
+    if (testedOn === this.mains.get(repository)) return Promise.resolve();
     return this.withMain(repository, async () => {
-      const head = await this.readMain();
-      if (head !== undefined && head !== this.main && !this.stopped) {
-        this.batch(() => this.mainMoved(head));
+      const head = await this.readMain(repository);
+      if (head !== undefined && head !== this.mains.get(repository) && !this.stopped) {
+        this.batch(() => this.mainMoved(repository, head));
       }
     });
   }
@@ -889,8 +923,9 @@ export class IncidentService {
           throw new Error(`${id} no longer wants this work; nothing was pushed`);
         }
         const finalize = pushes.finalize ?? ((value: Proposal) => value);
-        const record: BranchRecord = {
+        const record: KnownBranch = {
           incidentId: id,
+          repository: entry.incident.repository,
           kind: pushes.kind,
           branch,
           headSha,
@@ -1015,10 +1050,10 @@ export class IncidentService {
       };
       const tick = async () => {
         if (!current()) return;
-        const { sourceControl } = this.options.ports;
         let mergeSha: string | undefined;
         let open = true;
         try {
+          const sourceControl = this.sourceControl(entry.incident);
           mergeSha = await sourceControl.mergedSha(pullRequest);
           if (mergeSha === undefined)
             open = (await sourceControl.pullRequestHead(pullRequest)).open;
@@ -1064,11 +1099,11 @@ export class IncidentService {
     const stage = entry.incident.stage;
     if (stage.phase !== "merging") return;
     const id = entry.incident.incidentId;
-    const { sourceControl } = this.options.ports;
     const proposal = acceptedProposal(stage);
     const pullRequest = proposal.pullRequest;
     let mergeSha: string | undefined;
     try {
+      const sourceControl = this.sourceControl(entry.incident);
       // After a restart the merge may already have happened before the crash.
       mergeSha = await sourceControl.mergedSha(pullRequest);
       if (mergeSha === undefined) {
@@ -1079,7 +1114,7 @@ export class IncidentService {
           this.options.log(`Main moved to ${head} before ${id} merged; re-testing`);
           this.batch(() => {
             this.dispatch(id, { type: "main_moved", main: { sha: head } });
-            this.mainMoved(head);
+            this.mainMoved(entry.incident.repository, head);
           });
           return;
         }
@@ -1109,7 +1144,7 @@ export class IncidentService {
       );
       // The head may be a revision or re-test the server pushed and never saved: the engineer
       // reviews that version instead, and nothing merges that the lens did not show.
-      const recovered = await this.recordedPush(id, stage.accepted.kind, proposal, {
+      const recovered = await this.recordedPush(entry.incident, stage.accepted.kind, proposal, {
         ...(error.actual === undefined ? {} : { head: error.actual }),
         notice: RECOVERED_NOTICE,
       });
@@ -1138,7 +1173,7 @@ export class IncidentService {
       watchUntil: now + this.options.watch.ms,
     });
     if (!result.ok) return;
-    this.main = mergeSha;
+    this.mains.set(entry.incident.repository, mergeSha);
     const incidents = [...this.open.values()].map((open) => open.incident);
     const merge = { incidentId: id, repository: entry.incident.repository, mergeSha };
     for (const moved of mainMovedEvents(incidents, merge)) {
@@ -1228,7 +1263,7 @@ export class IncidentService {
         );
         void this.discard(
           incident.incidentId,
-          unchosen.map(branchOf),
+          unchosen.map(branchOf(entry.incident.repository)),
           unchosenNote(incident.incidentId, merged.proposal),
         );
         this.postToChat(entry, watchingText(watching, this.options.watch.ms, handles));
@@ -1292,7 +1327,7 @@ export class IncidentService {
   private close(entry: Entry, before: Incident): void {
     const incident = entry.incident;
     const id = incident.incidentId;
-    const held = heldProposals(before.stage).map(branchOf);
+    const held = heldProposals(before.stage).map(branchOf(incident.repository));
     void this.discard(
       id,
       held,
@@ -1342,33 +1377,38 @@ export class IncidentService {
       if (!this.stopped) this.persist();
     }
     return Promise.all(
-      targets.map(({ branch }) => this.discardBranch(incidentId, branch, note, RETRY_FIRST_MS)),
+      targets.map((target) => this.discardBranch(incidentId, target, note, RETRY_FIRST_MS)),
     ).then(() => {});
   }
 
   /** Closes the PRs from one recorded branch and deletes it; on failure, tries again later. */
   private discardBranch(
     incidentId: string,
-    branch: string,
+    target: Pick<BranchTarget, "repository" | "branch">,
     note: string,
     retryMs: number,
   ): Promise<void> {
+    const { repository, branch } = target;
     const recorded = isBranch(incidentId, branch);
-    return this.options.ports.sourceControl.discardBranch(branch, note).then(
-      () => {
-        this.branches = this.branches.filter((record) => !recorded(record));
-        if (!this.stopped) this.persist();
-      },
-      (error) => {
-        this.options.log(
-          `Closing ${branch} failed for ${incidentId}; retrying in ${retryMs / 1000} s`,
-          error,
-        );
-        this.retryLater(retryMs, (next) => {
-          if (this.branches.some(recorded)) void this.discardBranch(incidentId, branch, note, next);
-        });
-      },
-    );
+    // Looked up inside the promise: a repository the server no longer has is a failed close.
+    return Promise.resolve()
+      .then(() => this.options.ports.sourceControlOf(repository).discardBranch(branch, note))
+      .then(
+        () => {
+          this.branches = this.branches.filter((record) => !recorded(record));
+          if (!this.stopped) this.persist();
+        },
+        (error) => {
+          this.options.log(
+            `Closing ${branch} failed for ${incidentId}; retrying in ${retryMs / 1000} s`,
+            error,
+          );
+          this.retryLater(retryMs, (next) => {
+            if (this.branches.some(recorded))
+              void this.discardBranch(incidentId, target, note, next);
+          });
+        },
+      );
   }
 
   /** Runs `attempt` after `delayMs`, unless the server stops first, with the next delay to use. */
