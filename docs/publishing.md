@@ -2,7 +2,7 @@
 
 This is how to get the plugin from this repository into the Even Hub store. The package is built here. The account, the listing and the review happen on Even's side, and some of it only in their portal.
 
-Version 0.2.0 is uploaded and assigned to beta. It hasn't been installed on glasses or been through a review. The later steps come from [Even's developer docs](https://hub.evenrealities.com/docs/ship/app-submission), and the parts I couldn't confirm are in [What is not confirmed](#what-is-not-confirmed).
+Version 0.2.0 is uploaded and assigned to beta. Version 0.2.1, the current build, isn't uploaded yet. Neither has been installed on glasses or been through a review. The later steps come from [Even's developer docs](https://hub.evenrealities.com/docs/ship/app-submission), and the parts I couldn't confirm are in [What is not confirmed](#what-is-not-confirmed).
 
 ## What the published build is
 
@@ -55,7 +55,7 @@ A Private build doesn't survive a locked phone and isn't on the glasses menu, so
 
 ```
 node_modules/.bin/evenhub testers add you@example.com   # then accept the invitation email
-node_modules/.bin/evenhub promote 0.2.0 --to beta
+node_modules/.bin/evenhub promote 0.2.1 --to beta
 ```
 
 Install it from **Me › Beta tester** and check these on real glasses:

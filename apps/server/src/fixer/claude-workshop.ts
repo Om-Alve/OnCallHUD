@@ -624,7 +624,8 @@ export class ClaudeWorkshop implements Workshop {
 
   /** The committed change from `base`, leaving out files the test run wrote. */
   private committedDiff(ws: Workspace, base: string): Promise<string> {
-    return ws.git(["diff", base, "HEAD"]);
+    // One line of context each side: the lens shows six rows of the diff at a time.
+    return ws.git(["diff", "--unified=1", base, "HEAD"]);
   }
 
   private logTurn(kind: string, turn: number, reply: TurnReport): void {

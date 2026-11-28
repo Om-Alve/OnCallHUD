@@ -1,5 +1,4 @@
 import {
-  fitToBytes,
   HOLD_TO_ACCEPT_MS,
   type IncidentIn,
   type MatchedRunbook,
@@ -8,9 +7,10 @@ import {
   type PullRequestDetail,
 } from "@oncall-hud/protocol";
 import type { Brightness, Page } from "../page";
+import { PR_GUTTER_PX, type PrRow, type PrTier, prRows } from "../pr-rows";
 import type { AppState } from "../state";
 import { fitWidth, glassText, textWidth, wrapBalanced } from "../text";
-import { type DecisionIncident, type Hold, PR_LINES, prLineCount, slotProposal } from "../view";
+import { type DecisionIncident, type Hold, PR_LINES, slotProposal } from "../view";
 import {
   BODY_TOP,
   bar,
@@ -316,43 +316,11 @@ export function renderRunbook(state: AppState, runbook: MatchedRunbook, step: nu
 // Colour cannot mark a diff on a monochrome lens, so each kind of line gets its own container and
 // brightness, and a bright gutter repeats the marker: file headings and added lines at full
 // brightness, context dimmer, removed lines dimmest.
-const GUTTER_PX = 24;
-const CODE_PX = FULL_WIDTH - GUTTER_PX - 12;
-// Six lines in each of the four containers stay within the 999-byte limit at 160 bytes a line.
-const ROW_MAX_BYTES = 160;
-
-type Tier = "bright" | "context" | "removed";
-const TIERS: { tier: Tier; id: number; brightness: Brightness }[] = [
+const TIERS: { tier: PrTier; id: number; brightness: Brightness }[] = [
   { tier: "bright", id: 6, brightness: 4 },
   { tier: "context", id: 7, brightness: 2 },
   { tier: "removed", id: 8, brightness: 0 },
 ];
-
-interface PrRow {
-  tier: Tier;
-  marker: string;
-  text: string;
-}
-
-/** One diff line for the lens: a file heading, a hunk start, or code with half its indentation. */
-function prRow(line: string): PrRow {
-  const fit = (value: string) => fitToBytes(fitWidth(value, CODE_PX), ROW_MAX_BYTES);
-  if (line.startsWith("@@")) return { tier: "context", marker: "", text: fit(line) };
-  // A blank context line arrives as "" once the lens mapping has trimmed its trailing space.
-  if (line === "") return { tier: "context", marker: "", text: "" };
-  const marker = line[0];
-  if (marker === "+" || marker === "-" || marker === " ") {
-    const code = line.slice(1);
-    const indent = " ".repeat(Math.min(8, Math.ceil((code.length - code.trimStart().length) / 2)));
-    const tier: Tier = marker === "+" ? "bright" : marker === "-" ? "removed" : "context";
-    return {
-      tier,
-      marker: marker === " " ? "" : marker,
-      text: fit(`${indent}${code.trimStart()}`),
-    };
-  }
-  return { tier: "bright", marker: "■", text: fit(line) };
-}
 
 export function renderPrDetail(
   state: AppState,
@@ -361,15 +329,8 @@ export function renderPrDetail(
   line: number,
 ): Page {
   const pr = proposal.pullRequest;
-  const rows = detail.lines.map(prRow);
-  if (detail.omittedLines > 0) {
-    rows.push({
-      tier: "context",
-      marker: "",
-      text: `… ${detail.omittedLines} more lines on GitHub`,
-    });
-  }
-  const total = prLineCount(detail);
+  const rows = prRows(detail);
+  const total = rows.length;
   const shown = rows.slice(line, line + PR_LINES);
   const position = total === 0 ? " · no changes" : ` · ${line + 1}–${line + shown.length}/${total}`;
   const head = `PR #${pr.number} · `;
@@ -388,7 +349,7 @@ export function renderPrDetail(
         name: "gutter",
         x: LEFT,
         y: BODY_TOP + 4,
-        width: GUTTER_PX,
+        width: PR_GUTTER_PX,
         lines: PR_LINES,
         content: column((row) => row.marker),
         brightness: 4,
@@ -397,9 +358,9 @@ export function renderPrDetail(
         text({
           id,
           name: `diff-${tier}`,
-          x: LEFT + GUTTER_PX,
+          x: LEFT + PR_GUTTER_PX,
           y: BODY_TOP + 4,
-          width: FULL_WIDTH - GUTTER_PX,
+          width: FULL_WIDTH - PR_GUTTER_PX,
           lines: PR_LINES,
           content: column((row) => (row.tier === tier ? row.text : "")),
           brightness,

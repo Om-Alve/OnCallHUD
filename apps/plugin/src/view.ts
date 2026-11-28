@@ -11,6 +11,7 @@ import {
   type PullRequestDetail,
   type RecentIncident,
 } from "@oncall-hud/protocol";
+import { prRows } from "./pr-rows";
 
 function inPhase<P extends Phase>(incident: Incident, phase: P): incident is IncidentIn<P> {
   return incident.stage.phase === phase;
@@ -135,16 +136,11 @@ export function slotProposal(incident: DecisionIncident, kind: ProposalKind): Pr
   return slot.proposal ?? null;
 }
 
-/** Lines the PR screen shows at once, and so the furthest it scrolls: the last page starts here. */
+/** Rows the PR screen shows at once, and so the furthest it scrolls: the last page starts here. */
 export const PR_LINES = 6;
 
 export function lastPrLine(detail: PullRequestDetail): number {
-  return Math.max(0, prLineCount(detail) - PR_LINES);
-}
-
-/** The diff lines plus one "… N more lines" line when the server left some out. */
-export function prLineCount(detail: PullRequestDetail): number {
-  return detail.lines.length + (detail.omittedLines > 0 ? 1 : 0);
+  return Math.max(0, prRows(detail).length - PR_LINES);
 }
 
 function carryCard(nav: CardNav, incident: DecisionIncident, before: DecisionIncident): CardNav {

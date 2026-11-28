@@ -9,6 +9,7 @@ import type { Brightness, Container, Page, TextContainer } from "../page";
 import type { AppState, ConnectionStatus } from "../state";
 import { charWidth, fitWidth, textWidth } from "../text";
 import { type OthersBadge, othersBadge, type ScreenId } from "../view";
+import { FULL_WIDTH, LEFT, RIGHT, TEXT_PX } from "./geometry";
 
 // "✓" renders blank on the lens font; "√", "…" and "×" render (see docs/even-hub-notes.md).
 export const CONNECTION_MARK: Record<ConnectionStatus, string> = {
@@ -24,11 +25,7 @@ export const CHAT = "Slack";
 /** The hint while the lens shows the snapshot saved before a restart. */
 const restoredHint = (savedAt: number) => `Saved ${formatClock(savedAt)} · waiting for the server`;
 
-export const LEFT = 16;
-export const RIGHT = 560;
-export const FULL_WIDTH = RIGHT - LEFT;
-/** The text budget of a full-width line, a margin under the container so the lens never wraps it. */
-export const TEXT_PX = FULL_WIDTH - 12;
+export { FULL_WIDTH, LEFT, RIGHT, TEXT_PX };
 export const LINE_PX = 27;
 /** The top of the area between the title rule and the hint line. */
 export const BODY_TOP = 50;
