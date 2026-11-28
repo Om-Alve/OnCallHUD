@@ -8,6 +8,7 @@ import {
   type AuthRefusal,
   AuthRefusalSchema,
   DEVICE_REVOKED_CLOSE_CODE,
+  formatPairingCode,
   parseServerMessage,
   VOICE_MAX_PCM_BYTES,
   VOICE_SAMPLE_RATE,
@@ -123,7 +124,7 @@ async function chooseServer(shell: Shell, link: string | null): Promise<Config> 
 function pairingLines(view: PairView, session: Session): string[] {
   const { httpBase, ownerPageUrl } = session.config;
   if (view.kind !== "unreachable") {
-    return [`Pairing with ${httpBase}.`, `Approve the code on your glasses at ${ownerPageUrl}.`];
+    return [`Pairing with ${httpBase}.`, `Approve this code at ${ownerPageUrl}.`];
   }
   const lines = [
     `Cannot reach ${httpBase}.`,
@@ -150,7 +151,11 @@ async function pair(
   let view: PairView = { kind: "asking" };
   const show = () => {
     glass.submit(renderPair(view, refusal, config.ownerPageUrl, Date.now()));
-    phone.showServer(pairingLines(view, session), session.leave);
+    phone.showServer(
+      pairingLines(view, session),
+      session.leave,
+      view.kind === "code" ? formatPairingCode(view.code) : null,
+    );
   };
   const pairing = new Pairing({
     httpBase: config.httpBase,

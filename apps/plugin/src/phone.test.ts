@@ -28,12 +28,20 @@ function page() {
     server: fakeElement(),
     "server-error": fakeElement(),
     "change-server": fakeElement(),
+    pairing: fakeElement(),
+    "pairing-code": fakeElement(),
+    "copy-code": fakeElement(),
   };
+  const copied: string[] = [];
   const doc = {
     getElementById: (id: string) => elements[id as keyof typeof elements] ?? null,
     createElement: () => ({ textContent: "" }),
   };
-  return { phone: phonePage(doc as unknown as Document), elements };
+  const copy = async (text: string) => {
+    if (text === "") throw new Error("nothing to copy");
+    copied.push(text);
+  };
+  return { phone: phonePage(doc as unknown as Document, copy), elements, copied };
 }
 
 describe("the phone page", () => {
@@ -64,6 +72,22 @@ describe("the phone page", () => {
     expect(elements["change-server"].hidden).toBe(false);
     elements["change-server"].fire("click");
     expect(changes).toBe(1);
+  });
+
+  it("shows the pairing code the lens shows and copies it", async () => {
+    const { phone, elements, copied } = page();
+    phone.showServer(["Pairing with https://my-mac.tail1234.ts.net."], null, "GZJG-YYQN");
+    expect(elements.pairing.hidden).toBe(false);
+    expect(elements["pairing-code"].textContent).toBe("GZJG-YYQN");
+    elements["copy-code"].fire("click");
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(copied).toEqual(["GZJG-YYQN"]);
+    expect(elements["copy-code"].textContent).toBe("Copied");
+
+    phone.showServer(["Paired with https://my-mac.tail1234.ts.net as Om's G2."], null);
+    expect(elements.pairing.hidden).toBe(true);
+    expect(elements["pairing-code"].textContent).toBe("");
   });
 
   it("offers no change for a build packed for one server", () => {

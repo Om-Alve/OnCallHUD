@@ -96,6 +96,18 @@
         font-family: ui-monospace, Menlo, monospace;
         font-size: 0.9em;
       }
+      #pairing-code {
+        display: block;
+        padding: 14px 12px;
+        border: 1px solid var(--line);
+        border-radius: 10px;
+        background: #121a15;
+        font: 600 1.6rem/1.2 ui-monospace, Menlo, monospace;
+        letter-spacing: 0.08em;
+        text-align: center;
+        user-select: all;
+        -webkit-user-select: all;
+      }
     </style>
   </head>
   <body>
@@ -103,6 +115,10 @@
       <h1>OnCall HUD</h1>
       <p class="dim">The incidents are drawn on your glasses. This page chooses the server.</p>
       <div id="status" aria-live="polite"></div>
+      <div id="pairing" hidden>
+        <output id="pairing-code" aria-label="Pairing code"></output>
+        <button id="copy-code" class="quiet" type="button">Copy code</button>
+      </div>
       <form id="server-form" hidden novalidate>
         <label for="server">Server address</label>
         <input
