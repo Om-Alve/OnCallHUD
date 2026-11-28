@@ -4,7 +4,7 @@
 
 Versions 0.2.2 and 0.2.3 have run on G2 glasses, installed from the Even Hub beta with an Android phone. Each paired with a server over Tailscale, showed standby, and took a live incident to the end with the temple touch: the alert, the incident card with its error-rate graph, the diff, a change spoken into the glasses' microphone, the 2-second hold and the merge on GitHub, whose commit names the glasses. The plugin stayed on the lens with the phone locked. With 0.2.3 the lens was dark on standby, showed its line on a tap, and lit up by itself for a crash in `inventory-api`, whose fix merged on that service's own repository.
 
-I haven't tried the R1 ring, measured the Bluetooth latency between the phone and the glasses, or kept the plugin open on a locked phone for a whole shift. The rest of the development ran on the Even Hub simulator, version 0.9.5.
+I haven't tried the R1 ring, measured the Bluetooth latency between the phone and the glasses, or kept the plugin open on a locked phone for a whole shift. I haven't measured battery use either: standby lights no pixels, but the plugin, the phone's connection to the server and Bluetooth stay up so that an alert can arrive. The rest of the development ran on the Even Hub simulator, version 0.9.5.
 
 [Even Hub notes](even-hub-notes.md) marks with ☆ each simulator behaviour that may differ on hardware.
 
