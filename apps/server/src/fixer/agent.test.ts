@@ -176,6 +176,90 @@ describe("runAgent submit rules", () => {
   });
 });
 
+describe("runAgent search tools", () => {
+  it("greps and lists the checkout, with the files the agent has written", async () => {
+    const model = new ScriptedModel([
+      [
+        call("write_file", { path: "src/extra.mjs", content: "export const firstPrice = 1;\n" }),
+        call("grep", { pattern: "export .*firstPrice" }),
+        call("grep", { pattern: "FIRSTPRICE(", literal: true, ignoreCase: true, path: "test" }),
+        call("grep", { pattern: "price", glob: "*.test.mjs" }),
+        call("grep", { pattern: "nowhere in the repository" }),
+        call("list_files"),
+        call("list_files", { path: "src", glob: "*.mjs" }),
+        call("list_files", { glob: "*.py" }),
+      ],
+      [FIX, ADD_TEST, RUN, SUBMIT],
+    ]);
+    await agent(model);
+    expect(model.resultsAfter(0).slice(1)).toEqual([
+      {
+        content:
+          "src/extra.mjs:1:export const firstPrice = 1;\nsrc/first.mjs:1:export function firstPrice(items) {",
+        isError: false,
+      },
+      {
+        content: "test/first.test.mjs:6:  assert.equal(firstPrice([{ price: 5 }]), 5);",
+        isError: false,
+      },
+      {
+        content:
+          'test/first.test.mjs:5:test("reads the first price", () => {\ntest/first.test.mjs:6:  assert.equal(firstPrice([{ price: 5 }]), 5);',
+        isError: false,
+      },
+      { content: "no matches", isError: false },
+      {
+        content:
+          "package-lock.json\npackage.json\nsrc/extra.mjs\nsrc/first.mjs\ntest/first.test.mjs",
+        isError: false,
+      },
+      { content: "src/extra.mjs\nsrc/first.mjs", isError: false },
+      { content: "no files match", isError: false },
+    ]);
+  });
+
+  it("refuses a search outside the checkout and reports a malformed pattern", async () => {
+    const model = new ScriptedModel([
+      [call("grep", { pattern: "root", path: "../.." })],
+      [call("list_files", { glob: "../../**" })],
+      [call("grep", { pattern: "firstPrice(" })],
+      [FIX, ADD_TEST, RUN, SUBMIT],
+    ]);
+    await agent(model);
+    expect(model.resultsAfter(0)).toEqual([
+      { content: "rejected: ../.. is outside the workspace", isError: true },
+    ]);
+    expect(model.resultsAfter(1)[0]).toMatchObject({ isError: true });
+    expect(model.resultsAfter(1)[0]?.content).toContain("outside repository");
+    expect(model.resultsAfter(2)[0]).toMatchObject({ isError: true });
+    expect(model.resultsAfter(2)[0]?.content).toMatch(/^search failed: /);
+  });
+
+  it("reads a part of a file by line and says where to read on", async () => {
+    const model = new ScriptedModel([
+      [
+        call("read_file", { path: "test/first.test.mjs", offset: 5, limit: 2 }),
+        call("read_file", { path: "src/first.mjs", offset: 3 }),
+        call("read_file", { path: "src/first.mjs", offset: 9 }),
+      ],
+      [FIX, ADD_TEST, RUN, SUBMIT],
+    ]);
+    await agent(model);
+    expect(model.resultsAfter(0)).toEqual([
+      {
+        content:
+          'test("reads the first price", () => {\n  assert.equal(firstPrice([{ price: 5 }]), 5);\n…(lines 5-6 of 7; read on with offset 7)',
+        isError: false,
+      },
+      { content: "}\n…(lines 3-3 of 3)", isError: false },
+      {
+        content: "offset 9 is past the end of the file, which has 3 lines",
+        isError: true,
+      },
+    ]);
+  });
+});
+
 describe("runAgent loop rules", () => {
   it("runs nothing after an accepted submit and asks the model nothing more", async () => {
     const model = new ScriptedModel([

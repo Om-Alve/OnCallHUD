@@ -23,11 +23,14 @@ export function repoPath(file: string, repoFiles: string[]): string | undefined 
   return best;
 }
 
-function coveringTest(sourcePath: string, testFiles: string[], contents: Map<string, string>) {
+async function coveringTest(ws: Workspace, sourcePath: string, testFiles: string[]) {
   const stem = basename(sourcePath).replace(/\.[^.]+$/, "");
   const byName = testFiles.find((path) => basename(path).startsWith(`${stem}.`));
   if (byName) return byName;
-  return testFiles.find((path) => contents.get(path)?.includes(`/${stem}`));
+  // A test that imports the file names its path.
+  const { matches } = await ws.grep({ pattern: `/${stem}`, literal: true });
+  const naming = new Set(matches.map((match) => match.slice(0, match.indexOf(":"))));
+  return testFiles.find((path) => naming.has(path));
 }
 
 /** Who last changed the lines around `line`, as "sha subject | line: code". */
@@ -53,15 +56,13 @@ export async function repoContext(
   const files = await ws.listFiles();
   const crashPath = frame ? repoPath(frame.file, files) : undefined;
   const testFiles = files.filter(isTestFile);
-  const stackPaths = [
-    ...new Set(
-      (alert.stack ?? [])
-        .filter((f) => f.inApp)
-        .map((f) => repoPath(f.file, files))
-        .filter((path): path is string => path !== undefined),
-    ),
-  ];
-  const [gitLog, latestCrashCommitDiff, crashBlame, testContents] = await Promise.all([
+  // Each file of the stack trace in app code, with the line of its innermost frame.
+  const stackLines = new Map<string, number>();
+  for (const stackFrame of alert.stack ?? []) {
+    const path = stackFrame.inApp ? repoPath(stackFrame.file, files) : undefined;
+    if (path !== undefined && !stackLines.has(path)) stackLines.set(path, stackFrame.line);
+  }
+  const [gitLog, latestCrashCommitDiff, crashBlame, test] = await Promise.all([
     ws.git(["log", "--format=%h %ad %an %s", "--date=short", "-n", "10", ref]),
     crashPath
       ? ws
@@ -74,14 +75,15 @@ export async function repoContext(
     crashPath && frame
       ? blameAround(ws, ref, crashPath, frame.line).catch(() => undefined)
       : undefined,
-    Promise.all(testFiles.map(async (path) => [path, await ws.readFile(path)] as const)).then(
-      (entries) => new Map(entries),
-    ),
+    crashPath ? coveringTest(ws, crashPath, testFiles) : undefined,
   ]);
-  const test = crashPath ? coveringTest(crashPath, testFiles, testContents) : undefined;
-  const shownPaths = [...stackPaths.slice(0, 3), ...(test ? [test] : [])];
+  const shownPaths = [...[...stackLines.keys()].slice(0, 3), ...(test ? [test] : [])];
   const shownFiles = await Promise.all(
-    shownPaths.map(async (path) => ({ path, content: await ws.readFile(path) })),
+    shownPaths.map(async (path) => ({
+      path,
+      content: await ws.readFile(path),
+      focusLine: stackLines.get(path),
+    })),
   );
   return {
     files,

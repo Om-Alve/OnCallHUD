@@ -17,11 +17,11 @@ import {
   type ToolExecutionResult,
   ToolTask,
 } from "@earendil-works/pi-durable";
-import { obj, opt, str } from "@earendil-works/pi-schema";
+import { bool, int, obj, opt, str } from "@earendil-works/pi-schema";
 import { FIX_MAX_CHARS, ROOT_CAUSE_MAX_CHARS } from "@oncall-hud/protocol";
 import { z } from "zod";
 import type { TestRun } from "./test-report";
-import { isTestFile, PathRejected, type Workspace } from "./workspace";
+import { isTestFile, PathRejected, SearchRejected, type Workspace } from "./workspace";
 
 /** The model the agent runs on: pi-ai's models, which one of them, and hooks for its requests. */
 export interface AgentModel {
@@ -67,11 +67,39 @@ export class AgentFailed extends Error {}
 
 const SUBMIT = "submit";
 
+const MAX_READ_CHARS = 40_000;
+const MAX_MATCHES = 100;
+const MAX_MATCH_CHARS = 240;
+const MAX_LISTED = 200;
+
 const TOOLS = [
   {
     name: "read_file",
-    description: "Read a UTF-8 file from the repository. Paths are relative to the repo root.",
-    parameters: obj({ path: str() }, { open: true }),
+    description:
+      "Read a UTF-8 file from the repository. Paths are relative to the repo root. A long file comes back in part, with the line to read on from; pass `offset` (the first line, from 1) and `limit` (how many lines) to read a part of it.",
+    parameters: obj(
+      { path: str(), offset: opt(int({ minimum: 1 })), limit: opt(int({ minimum: 1 })) },
+      { open: true },
+    ),
+  },
+  {
+    name: "grep",
+    description: `Search the repository's files for a POSIX extended regular expression (no \\d, \\w or lookaround). Returns each matching line as path:line:text, at most ${MAX_MATCHES}. Narrow the search with \`path\` (a file or directory) or \`glob\` (such as *.ts or src/**/*.test.ts). Set \`literal\` to match plain text.`,
+    parameters: obj(
+      {
+        pattern: str(),
+        path: opt(str()),
+        glob: opt(str()),
+        ignoreCase: opt(bool()),
+        literal: opt(bool()),
+      },
+      { open: true },
+    ),
+  },
+  {
+    name: "list_files",
+    description: `List the repository's files, at most ${MAX_LISTED}. Narrow the list with \`path\` (a directory) or \`glob\` (such as *.ts or src/**/*.test.ts).`,
+    parameters: obj({ path: opt(str()), glob: opt(str()) }, { open: true }),
   },
   {
     name: "replace_in_file",
@@ -117,7 +145,20 @@ const DIAGNOSE_SUBMIT = obj(
   { open: true },
 );
 
-const ReadInput = z.object({ path: z.string().min(1) });
+const ReadInput = z.object({
+  path: z.string().min(1),
+  offset: z.number().int().min(1).optional(),
+  limit: z.number().int().min(1).optional(),
+});
+const ScopeInput = z.object({
+  path: z.string().min(1).optional(),
+  glob: z.string().min(1).optional(),
+});
+const GrepInput = ScopeInput.extend({
+  pattern: z.string().min(1),
+  ignoreCase: z.boolean().optional(),
+  literal: z.boolean().optional(),
+});
 const ReplaceInput = z.object({ path: z.string().min(1), old: z.string().min(1), new: z.string() });
 const WriteInput = z.object({ path: z.string().min(1), content: z.string() });
 const SubmitInput = z.object({
@@ -128,11 +169,33 @@ const SubmitInput = z.object({
   suspectCommit: z.string().trim().max(64).optional(),
 });
 
-const MAX_READ_CHARS = 40_000;
-
 const CONFLICT_MARKER = /^(<{7} |={7}$|>{7} )/m;
 
 class ToolError extends Error {}
+
+/** The part of a file read_file returns: all of a short file, else whole lines and where to read on. */
+function page(content: string, offset: number | undefined, limit: number | undefined): string {
+  if (offset === undefined && limit === undefined && content.length <= MAX_READ_CHARS) {
+    return content;
+  }
+  const lines = content.replace(/\n$/, "").split("\n");
+  const first = offset ?? 1;
+  if (first > lines.length) {
+    throw new ToolError(
+      `offset ${first} is past the end of the file, which has ${lines.length} lines`,
+    );
+  }
+  const shown: string[] = [];
+  let chars = 0;
+  for (const line of lines.slice(first - 1, limit === undefined ? undefined : first - 1 + limit)) {
+    if (shown.length > 0 && chars + line.length > MAX_READ_CHARS) break;
+    shown.push(line.slice(0, MAX_READ_CHARS));
+    chars += line.length + 1;
+  }
+  const last = first + shown.length - 1;
+  const more = last < lines.length ? `; read on with offset ${last + 1}` : "";
+  return `${shown.join("\n")}\n…(lines ${first}-${last} of ${lines.length}${more})`;
+}
 
 function occurrences(text: string, part: string): number {
   let count = 0;
@@ -179,13 +242,34 @@ class Session {
     this.step++;
     switch (name) {
       case "read_file": {
-        const { path } = parseInput(ReadInput, input, name);
+        const { path, offset, limit } = parseInput(ReadInput, input, name);
         const content = await this.guard(() => this.workspace.readFile(path));
+        return { text: page(content, offset, limit) };
+      }
+      case "grep": {
+        const query = parseInput(GrepInput, input, name);
+        const { matches, complete } = await this.guard(() =>
+          this.workspace.grep({ ...query, signal: this.signal }),
+        );
+        if (matches.length === 0 && complete) return { text: "no matches" };
+        const shown = matches
+          .slice(0, MAX_MATCHES)
+          .map((match) => match.slice(0, MAX_MATCH_CHARS))
+          .join("\n");
+        const left = matches.length - MAX_MATCHES;
+        if (left <= 0 && complete) return { text: shown };
+        const more =
+          left > 0 ? `${complete ? "" : "more than "}${left} more matches` : "more matches";
+        return { text: `${shown}\n…(${more}; narrow the search with path or glob)` };
+      }
+      case "list_files": {
+        const scope = parseInput(ScopeInput, input, name);
+        const files = await this.guard(() => this.workspace.findFiles(scope));
+        if (files.length === 0) return { text: "no files match" };
+        const shown = files.slice(0, MAX_LISTED).join("\n");
+        const left = files.length - MAX_LISTED;
         return {
-          text:
-            content.length > MAX_READ_CHARS
-              ? `${content.slice(0, MAX_READ_CHARS)}\n…(truncated)`
-              : content,
+          text: left > 0 ? `${shown}\n…(${left} more files; narrow with path or glob)` : shown,
         };
       }
       case "replace_in_file": {
@@ -239,6 +323,7 @@ class Session {
       return await action();
     } catch (error) {
       if (error instanceof PathRejected) throw new ToolError(`rejected: ${error.message}`);
+      if (error instanceof SearchRejected) throw new ToolError(`search failed: ${error.message}`);
       if (error instanceof Error && "code" in error && error.code === "ENOENT") {
         throw new ToolError("no such file");
       }

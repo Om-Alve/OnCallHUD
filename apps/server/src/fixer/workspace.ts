@@ -25,6 +25,8 @@ interface RunOptions {
   env: Record<string, string>;
   timeoutMs: number;
   signal?: AbortSignal;
+  /** Kills the command once it has printed more than this, and returns what it printed so far. */
+  maxOutputChars?: number;
 }
 
 /** Runs a command without a shell, kills its whole process group on timeout or abort. */
@@ -38,12 +40,6 @@ function run(command: string, args: string[], options: RunOptions): Promise<RunR
     });
     let output = "";
     let timedOut = false;
-    child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
-      output += chunk;
-    });
-    child.stderr.setEncoding("utf8").on("data", (chunk: string) => {
-      output += chunk;
-    });
     const kill = () => {
       if (child.pid === undefined) return;
       try {
@@ -52,6 +48,12 @@ function run(command: string, args: string[], options: RunOptions): Promise<RunR
         // Already exited.
       }
     };
+    const collect = (chunk: string) => {
+      output += chunk;
+      if (options.maxOutputChars !== undefined && output.length > options.maxOutputChars) kill();
+    };
+    child.stdout.setEncoding("utf8").on("data", collect);
+    child.stderr.setEncoding("utf8").on("data", collect);
     const timer = setTimeout(() => {
       timedOut = true;
       kill();
@@ -84,6 +86,18 @@ function sandboxEnv(): Record<string, string> {
 }
 
 export class PathRejected extends Error {}
+
+/** A search git refused or could not finish, such as one with a malformed pattern. */
+export class SearchRejected extends Error {}
+
+/** Where a model-supplied search looks: a file or directory, and a glob its paths must match. */
+export interface SearchScope {
+  path?: string | undefined;
+  glob?: string | undefined;
+}
+
+const SEARCH_TIMEOUT_MS = 15_000;
+const SEARCH_MAX_CHARS = 200_000;
 
 /** Manifests, lockfiles and package-manager config: no dependency or script changes. */
 const PROTECTED_FILES = new Set([
@@ -463,6 +477,86 @@ export class Workspace {
     return output.split("\n").filter((line) => line.length > 0);
   }
 
+  /** The files in `scope`: tracked ones, and untracked ones git does not ignore. */
+  async findFiles(scope: SearchScope): Promise<string[]> {
+    const result = await this.tryGit([
+      "ls-files",
+      "--cached",
+      "--others",
+      "--exclude-standard",
+      "--",
+      ...(await this.pathspec(scope)),
+    ]);
+    if (result.code !== 0) throw new SearchRejected(lastLine(result.output));
+    // A file in a merge conflict is listed once per side, and untracked files come first.
+    return [...new Set(result.output.split("\n").filter((line) => line.length > 0))].sort();
+  }
+
+  /**
+   * The lines that match `pattern` in the files findFiles lists, each as "path:line:text".
+   * `complete` is false when the search printed too much and was cut short.
+   */
+  async grep(
+    input: SearchScope & {
+      pattern: string;
+      ignoreCase?: boolean | undefined;
+      /** Match `pattern` as plain text instead of a POSIX extended regular expression. */
+      literal?: boolean | undefined;
+      signal?: AbortSignal;
+    },
+  ): Promise<{ matches: string[]; complete: boolean }> {
+    if (/[\0\n]/.test(input.pattern)) {
+      throw new SearchRejected("the pattern holds a line break or a NUL byte");
+    }
+    const result = await tryRunGit(
+      [
+        "grep",
+        "--untracked",
+        "-n",
+        "-I",
+        "--no-color",
+        ...(input.ignoreCase ? ["-i"] : []),
+        input.literal ? "-F" : "-E",
+        "-e",
+        input.pattern,
+        "--",
+        ...(await this.pathspec(input)),
+      ],
+      {
+        cwd: this.root,
+        gitEnv: this.options.gitEnv,
+        signal: input.signal,
+        timeoutMs: SEARCH_TIMEOUT_MS,
+        maxOutputChars: SEARCH_MAX_CHARS,
+      },
+    );
+    if (result.timedOut) throw new SearchRejected("the search timed out");
+    const cutShort = result.output.length > SEARCH_MAX_CHARS;
+    // git grep exits 1 when nothing matches.
+    if (!cutShort && result.code !== 0 && result.code !== 1) {
+      throw new SearchRejected(lastLine(result.output));
+    }
+    const matches = result.output.split("\n").filter((line) => line.length > 0);
+    // The last line of a search that was cut short may be half a line.
+    if (cutShort) matches.pop();
+    return { matches, complete: !cutShort };
+  }
+
+  /** The git pathspec of a model-supplied scope; none is the whole checkout. */
+  private async pathspec(scope: SearchScope): Promise<string[]> {
+    const { path, glob } = scope;
+    const under =
+      path === undefined || resolve(this.root, path) === this.root
+        ? ""
+        : (await this.resolve(path, "read")).relativePath;
+    if (glob === undefined) return under === "" ? [] : [`:(literal)${under}`];
+    if (glob.includes("\0")) throw new PathRejected("glob contains a NUL byte");
+    // Without a slash a glob names files at any depth, as in "*.ts".
+    const pattern = glob.includes("/") ? glob : `**/${glob}`;
+    const prefix = under === "" ? "" : `${under.replace(/[\\*?[\]]/g, "\\$&")}/`;
+    return [`:(glob)${prefix}${pattern}`];
+  }
+
   /** Paths that differ from `ref`, including new untracked files. */
   async changedFiles(ref: string): Promise<string[]> {
     const tracked = await this.git(["diff", "--name-only", ref]);
@@ -551,14 +645,17 @@ interface GitRunOptions {
   cwd: string;
   gitEnv: () => Promise<Record<string, string>>;
   signal: AbortSignal | undefined;
+  timeoutMs?: number;
+  maxOutputChars?: number;
 }
 
 async function tryRunGit(args: string[], options: GitRunOptions): Promise<RunResult> {
   return run("git", args, {
     cwd: options.cwd,
     env: await isolatedGitEnv(options.gitEnv),
-    timeoutMs: GIT_TIMEOUT_MS,
+    timeoutMs: options.timeoutMs ?? GIT_TIMEOUT_MS,
     signal: options.signal,
+    ...(options.maxOutputChars !== undefined ? { maxOutputChars: options.maxOutputChars } : {}),
   });
 }
 

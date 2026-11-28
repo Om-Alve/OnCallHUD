@@ -4,7 +4,13 @@ Here is everything the code enforces to keep the agent, the merge and the glasse
 
 ## What the agent can do
 
-The agent has five tools: `read_file`, `replace_in_file`, `write_file`, `run_tests` and `submit`. It has no shell tool and no network tool (`apps/server/src/fixer/agent.ts`). It only ever opens a Draft PR, and nothing merges without the engineer's accept.
+The agent has seven tools: `read_file`, `grep`, `list_files`, `replace_in_file`, `write_file`, `run_tests` and `submit`. It has no shell tool and no network tool (`apps/server/src/fixer/agent.ts`). It only ever opens a Draft PR, and nothing merges without the engineer's accept.
+
+### Search
+
+`grep` and `list_files` run `git grep` and `git ls-files` in the checkout (`apps/server/src/fixer/workspace.ts`). The pattern and the paths go to git as arguments, never through a shell. Both tools see the files git tracks and the untracked files git doesn't ignore, so they see what the agent wrote and skip `.git` and ignored directories such as `node_modules`. The server refuses a path outside the checkout, and git refuses a glob that leaves it.
+
+A search stops after 15 seconds or 200,000 characters of output. The agent gets at most 100 matches or 200 paths from one call.
 
 ### Protected files
 
@@ -106,7 +112,7 @@ Reject closes every PR the incident holds, with a note, and deletes every branch
 
 ## Untrusted input
 
-The alert, the stack trace, file contents and commit messages go into the prompt inside tags labelled untrusted, and the system prompt tells the model not to follow instructions in them (`apps/server/src/fixer/prompt.ts`). That's an instruction to the model, not an enforced boundary.
+The alert, the stack trace, file contents and commit messages go into the prompt inside tags labelled untrusted, and the system prompt tells the model not to follow instructions in them or in what a search returns (`apps/server/src/fixer/prompt.ts`). That's an instruction to the model, not an enforced boundary.
 
 Every string the server sends is mapped to glyphs the lens draws before the lens shows it (`packages/protocol/src/glass.ts`, `apps/plugin/src/lens-text.ts`). That includes the PR diff from the repository the agent wrote to. Diff lines keep their indentation, tabs become two spaces, and a glyph the lens can't draw becomes `?`.
 
@@ -237,7 +243,7 @@ Commands are argument lists, run without a shell.
 
 The policy file can't change:
 
-- the five tools
+- the seven tools
 - the stripped environment
 - the path rules above
 - the other `submit` rules
