@@ -2,13 +2,14 @@
 
 Fix production crashes from your glasses. When your app breaks, a Claude agent writes a fix and tests it, and you approve it on your Even G2 with a two-second hold.
 
-**Live demo:** [watch it on YouTube](https://youtu.be/YsiW6j8bgGM)
+- Try it in your browser, no install: https://oncallhud.omalve.com
+- Watch the live demo (3 minutes): https://youtu.be/YsiW6j8bgGM
+- Watch the anime short film: https://youtu.be/a02BT1VoLOs
+- Judging? [JUDGES.md](JUDGES.md) is the short way in.
 
 [![Watch the live demo](https://img.youtube.com/vi/YsiW6j8bgGM/maxresdefault.jpg)](https://youtu.be/YsiW6j8bgGM)
 
-There's also an [anime short film](https://youtu.be/a02BT1VoLOs) about it.
-
-I built this for the [Even Realities Heads Up Hackathon](https://dorahacks.io/hackathon/even-realities/), in the AI Assistants & Work track. Nothing in this project existed before November 23, 2026. I started work on it on November 25. If you're judging it, [JUDGES.md](JUDGES.md) is the short way in.
+I built this for the [Even Realities Heads Up Hackathon](https://dorahacks.io/hackathon/even-realities/), in the AI Assistants & Work track. Nothing in this project existed before November 23, 2026. I started work on it on November 25.
 
 ## How it works
 
@@ -32,7 +33,9 @@ These are screenshots of the plugin on the Even Hub simulator, at the lens's 576
 
 ## Try it
 
-You need Node 22.19 or later and pnpm 11.24.0. You don't need any accounts or API keys. Without them, every external service is faked locally.
+The quickest way is the simulator at https://oncallhud.omalve.com. It runs the project's own server and plugin code in your browser, with the agent, GitHub, Slack, Notion and Sentry as scripted fakes.
+
+To run it yourself, you need Node 22.19 or later and pnpm 11.24.0. You don't need any accounts or API keys. Without them, every external service is faked locally.
 
 ```
 pnpm install
