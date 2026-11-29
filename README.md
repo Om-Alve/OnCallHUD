@@ -6,7 +6,7 @@ Fix production crashes from your glasses. When your app breaks, a Claude agent w
 
 [![Watch the live demo](https://img.youtube.com/vi/YsiW6j8bgGM/maxresdefault.jpg)](https://youtu.be/YsiW6j8bgGM)
 
-<sub>There's also an [anime short film](https://youtu.be/a02BT1VoLOs) about it.</sub>
+There's also an [anime short film](https://youtu.be/a02BT1VoLOs) about it.
 
 I built this for the [Even Realities Heads Up Hackathon](https://dorahacks.io/hackathon/even-realities/), in the AI Assistants & Work track. Nothing in this project existed before November 23, 2026. I started work on it on November 25. If you're judging it, [JUDGES.md](JUDGES.md) is the short way in.
 
