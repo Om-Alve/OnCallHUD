@@ -79,7 +79,7 @@ The plugin holds no server address. You run your own server, and your glasses re
 
 Version 0.2.3 is on Even Hub as a beta, which only invited testers can install. It hasn't been through the review for the public store yet; [Publishing](docs/publishing.md) has the remaining steps. The same build is in [`release/oncall-hud-0.2.3.ehpk`](release/oncall-hud-0.2.3.ehpk).
 
-The plugin has run on G2 glasses, up to version 0.2.3. It paired over Tailscale and took a live crash in each of the two demo services from a dark lens to the alert, through a change spoken into the glasses' microphone, to the hold that merged the fix. It stayed on the lens with the phone locked. [Limitations](docs/limits.md) says what I haven't measured there.
+The plugin has run on G2 glasses, up to version 0.2.3. It paired over Tailscale and took a live crash in each of the two demo services from a dark lens to the alert, through a change spoken into the glasses' microphone, to the hold that merged the fix. The merge commits name the glasses: [`checkout-api`](https://github.com/Om-Alve/checkout-api-demo/commit/871d99209b46f1f693da1fc6b3d26e83bf0d1f7c) and [`inventory-api`](https://github.com/Om-Alve/inventory-api-demo/commit/35352f5812256e33bbf9f3d109b26b3227a7bc85). It stayed on the lens with the phone locked. [Limitations](docs/limits.md) says what I haven't measured there.
 
 ## On your phone
 
