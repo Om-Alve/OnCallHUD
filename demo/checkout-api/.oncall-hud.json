@@ -9,5 +9,5 @@
     "timeoutSeconds": 60
   },
   "protectedPaths": ["src/instrument.ts", "tsconfig.json", ".github"],
-  "limits": { "maxFiles": 4, "maxLines": 80 }
+  "limits": { "maxFiles": 6, "maxLines": 80 }
 }

@@ -30,7 +30,7 @@ index 9e8b689..74c596a 100644
    "private": true,
    "type": "module",
 diff --git a/test/http.test.ts b/test/http.test.ts
-index 9acfd2b..689e1bb 100644
+index a61b5ae..4c553ea 100644
 --- a/test/http.test.ts
 +++ b/test/http.test.ts
 @@ -36,7 +36,7 @@ describe("http", () => {

@@ -117,9 +117,9 @@ function createApp(
     return c.json(service.receiveAlert(parsed.alert), 202);
   });
 
-  // Live mode only crashes a demo app, {"crash": "checkout" | "cart-quantity" | "inventory"}; the
-  // incident opens when Sentry reports it. Fake mode takes {"crash": "checkout" | "checkout-preview" |
-  // "inventory"}. Both default to checkout.
+  // Live mode only crashes a demo app, {"crash": "checkout" | "cart-quantity" | "currency" |
+  // "inventory"}; the incident opens when Sentry reports it. Fake mode takes {"crash": "checkout" |
+  // "checkout-preview" | "inventory"}. Both default to checkout.
   app.post("/api/demo/trigger-crash", async (c) => {
     const text = await c.req.text();
     let body: unknown = {};

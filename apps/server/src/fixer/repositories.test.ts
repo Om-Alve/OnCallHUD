@@ -129,6 +129,7 @@ describe("diagnosing the demo app", () => {
       "Release 2.14.3",
       "Add first-item promotion",
       "Let clients change a line's quantity",
+      "Price a cart in EUR or GBP",
       "Release 2.14.2",
     ]);
     const promotion = git(["rev-parse", "main~1"], remote).trim();
@@ -142,7 +143,7 @@ describe("diagnosing the demo app", () => {
         call("write_file", {
           path: "test/empty-cart.test.ts",
           content:
-            'import assert from "node:assert/strict";\nimport { it } from "node:test";\nimport { priceCart } from "../src/checkout.ts";\n\nit("prices an empty cart", () => {\n  assert.equal(priceCart({ id: "c", items: [] }).promotion, 0);\n});\n',
+            'import assert from "node:assert/strict";\nimport { it } from "node:test";\nimport { priceCart } from "../src/checkout.ts";\n\nit("prices an empty cart", () => {\n  assert.equal(priceCart({ id: "c", currency: "USD", items: [] }).promotion, 0);\n});\n',
         }),
         call("run_tests"),
         call("submit", {
@@ -179,7 +180,7 @@ describe("diagnosing the demo app", () => {
     );
     expect(revert).toMatchObject({
       summary: `Revert ${promotion.slice(0, 7)} Add first-item promotion`,
-      tests: { kind: "counted", command: "npm test", passed: 15, total: 15 },
+      tests: { kind: "counted", command: "npm test", passed: 16, total: 16 },
     });
     const branch = revert.pullRequest.branch;
     expect(git(["diff", "--name-only", "main", branch], remote).trim().split("\n").sort()).toEqual([

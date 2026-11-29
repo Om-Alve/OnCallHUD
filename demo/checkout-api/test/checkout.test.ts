@@ -12,6 +12,7 @@ import {
 
 const mugAndTea: Cart = {
   id: "cart-1",
+  currency: "USD",
   items: [
     { sku: "MUG-01", name: "Stoneware mug", price: 1800, quantity: 3 },
     { sku: "TEA-12", name: "Sencha tin", price: 2200, quantity: 1 },
@@ -50,10 +51,12 @@ describe("pricing", () => {
   });
 
   it("rounds tax half up to the cent", () => {
-    assert.equal(tax(1000), 83);
-    assert.equal(tax(970), 80);
-    assert.equal(tax(990), 82);
-    assert.equal(tax(0), 0);
+    assert.equal(tax(1000, "USD"), 83);
+    assert.equal(tax(970, "USD"), 80);
+    assert.equal(tax(990, "USD"), 82);
+    assert.equal(tax(0, "USD"), 0);
+    assert.equal(tax(1000, "EUR"), 210);
+    assert.equal(tax(1000, "GBP"), 200);
   });
 
   it("prices a cart with a percent discount", () => {
@@ -82,6 +85,7 @@ describe("pricing", () => {
   it("takes 10% off the first item when it costs $50 or more", () => {
     const cart: Cart = {
       id: "cart-2",
+      currency: "USD",
       items: [
         { sku: "JKT-04", name: "Rain jacket", price: 8999, quantity: 1 },
         { sku: "SOCK-2", name: "Wool socks", price: 1200, quantity: 2 },
@@ -103,6 +107,7 @@ describe("pricing", () => {
   it("applies the first-item promotion only to the first item", () => {
     const cart: Cart = {
       id: "cart-3",
+      currency: "USD",
       items: [
         { sku: "SOCK-2", name: "Wool socks", price: 1200, quantity: 1 },
         { sku: "JKT-04", name: "Rain jacket", price: 8999, quantity: 1 },

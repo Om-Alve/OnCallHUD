@@ -1,0 +1,186 @@
+diff --git a/README.md b/README.md
+index 0bbe035..e3ad8ce 100644
+--- a/README.md
++++ b/README.md
+@@ -20,10 +20,10 @@ Set `SENTRY_DSN` to report errors to Sentry. `SENTRY_ENVIRONMENT` defaults to `p
+ | Method | Path | Body |
+ | --- | --- | --- |
+ | GET | `/healthz` | |
+-| POST | `/carts` | |
++| POST | `/carts` | `{ currency? }`; `USD`, `EUR` or `GBP`, `USD` when the request names none |
+ | GET | `/carts/:id` | |
+ | POST | `/carts/:id/items` | `{ sku, name, price, quantity? }` |
+ | POST | `/checkout` | `{ cartId, discountCode? }` |
+ 
+ Discount codes: `SAVE10` (10% off), `FLAT5` ($5 off), `FREESHIP`. Shipping is $6.99 below $75
+-and free from $75. Tax is 8.25%.
++and free from $75. Tax is 8.25%. A cart in `EUR` pays 21% VAT in its place, and one in `GBP` 20%.
+diff --git a/src/app.ts b/src/app.ts
+index e030ad1..5d45316 100644
+--- a/src/app.ts
++++ b/src/app.ts
+@@ -1,6 +1,6 @@
+ import express, { type ErrorRequestHandler, type Express } from "express";
+ import pkg from "../package.json" with { type: "json" };
+-import { CartStore } from "./carts.ts";
++import { CartStore, cartCurrency } from "./carts.ts";
+ import { findDiscount, priceCart } from "./checkout.ts";
+ import { parseCheckoutRequest, parseLineItem } from "./validation.ts";
+ 
+@@ -22,8 +22,13 @@ export function createApp(store = new CartStore()): Express {
+     res.json({ status: "ok", version: pkg.version });
+   });
+ 
+-  app.post("/carts", (_req, res) => {
+-    res.status(201).json(store.create());
++  app.post("/carts", (req, res) => {
++    const currency = cartCurrency(req.body);
++    if (!currency) {
++      res.status(400).json({ error: "currency must be USD, EUR or GBP" });
++      return;
++    }
++    res.status(201).json(store.create(currency));
+   });
+ 
+   app.get("/carts/:id", (req, res) => {
+diff --git a/src/carts.ts b/src/carts.ts
+index 40fbdb0..ea3de99 100644
+--- a/src/carts.ts
++++ b/src/carts.ts
+@@ -1,11 +1,18 @@
+ import { randomUUID } from "node:crypto";
+-import type { Cart, LineItem } from "./checkout.ts";
++import { type Cart, type Currency, isCurrency, type LineItem } from "./checkout.ts";
++
++/** The currency a new cart asks for, USD when it names none. Undefined when we don't price in it. */
++export function cartCurrency(body: unknown): Currency | undefined {
++  const { currency = "USD" } = (body ?? {}) as { currency?: unknown };
++  if (typeof currency !== "string" || !isCurrency(currency.toUpperCase())) return undefined;
++  return currency as Currency;
++}
+ 
+ export class CartStore {
+   #carts = new Map<string, Cart>();
+ 
+-  create(): Cart {
+-    const cart: Cart = { id: randomUUID(), items: [] };
++  create(currency: Currency = "USD"): Cart {
++    const cart: Cart = { id: randomUUID(), currency, items: [] };
+     this.#carts.set(cart.id, cart);
+     return cart;
+   }
+diff --git a/src/checkout.ts b/src/checkout.ts
+index acfb144..63cc4c4 100644
+--- a/src/checkout.ts
++++ b/src/checkout.ts
+@@ -7,8 +7,11 @@ export interface LineItem {
+   quantity: number;
+ }
+ 
++export type Currency = "USD" | "EUR" | "GBP";
++
+ export interface Cart {
+   id: string;
++  currency: Currency;
+   items: LineItem[];
+ }
+ 
+@@ -19,7 +22,7 @@ export type Discount =
+ 
+ export interface OrderSummary {
+   cartId: string;
+-  currency: "USD";
++  currency: Currency;
+   itemCount: number;
+   subtotal: number;
+   discount: number;
+@@ -58,8 +61,19 @@ export function shipping(amount: number, discount: Discount | undefined): number
+   return amount >= FREE_SHIPPING_THRESHOLD ? 0 : FLAT_SHIPPING;
+ }
+ 
+-export function tax(amount: number): number {
+-  return Math.round((amount * TAX_RATE_BASIS_POINTS) / 10_000);
++/** What a cart pays in tax: US sales tax, or VAT when it is priced in EUR or GBP. */
++export const TAXES: Record<Currency, { name: string; basisPoints: number }> = {
++  USD: { name: "Sales tax", basisPoints: TAX_RATE_BASIS_POINTS },
++  EUR: { name: "VAT", basisPoints: 2100 },
++  GBP: { name: "VAT", basisPoints: 2000 },
++};
++
++export function isCurrency(code: string): code is Currency {
++  return Object.hasOwn(TAXES, code);
++}
++
++export function tax(amount: number, currency: Currency): number {
++  return Math.round((amount * TAXES[currency].basisPoints) / 10_000);
+ }
+ 
+ export function priceCart(cart: Cart, discount?: Discount): OrderSummary {
+@@ -67,11 +81,11 @@ export function priceCart(cart: Cart, discount?: Discount): OrderSummary {
+   const discounted = discountAmount(itemsSubtotal, discount);
+   const taxable = itemsSubtotal - discounted;
+   const shippingCost = shipping(taxable, discount);
+-  const taxAmount = tax(taxable);
++  const taxAmount = tax(taxable, cart.currency);
+ 
+   return {
+     cartId: cart.id,
+-    currency: "USD",
++    currency: cart.currency,
+     itemCount: cart.items.reduce((count, item) => count + item.quantity, 0),
+     subtotal: itemsSubtotal,
+     discount: discounted,
+diff --git a/test/checkout.test.ts b/test/checkout.test.ts
+index 3d53023..1795f96 100644
+--- a/test/checkout.test.ts
++++ b/test/checkout.test.ts
+@@ -12,6 +12,7 @@ import {
+ 
+ const mugAndTea: Cart = {
+   id: "cart-1",
++  currency: "USD",
+   items: [
+     { sku: "MUG-01", name: "Stoneware mug", price: 1800, quantity: 3 },
+     { sku: "TEA-12", name: "Sencha tin", price: 2200, quantity: 1 },
+@@ -50,10 +51,12 @@ describe("pricing", () => {
+   });
+ 
+   it("rounds tax half up to the cent", () => {
+-    assert.equal(tax(1000), 83);
+-    assert.equal(tax(970), 80);
+-    assert.equal(tax(990), 82);
+-    assert.equal(tax(0), 0);
++    assert.equal(tax(1000, "USD"), 83);
++    assert.equal(tax(970, "USD"), 80);
++    assert.equal(tax(990, "USD"), 82);
++    assert.equal(tax(0, "USD"), 0);
++    assert.equal(tax(1000, "EUR"), 210);
++    assert.equal(tax(1000, "GBP"), 200);
+   });
+ 
+   it("prices a cart with a percent discount", () => {
+diff --git a/test/http.test.ts b/test/http.test.ts
+index f14411e..105db8f 100644
+--- a/test/http.test.ts
++++ b/test/http.test.ts
+@@ -116,4 +116,20 @@ describe("http", () => {
+       body: { error: "unknown discount code HALFOFF" },
+     });
+   });
++
++  it("charges VAT on a cart created in EUR", async () => {
++    const created = await request("POST", "/carts", { currency: "EUR" });
++    assert.equal(created.status, 201);
++    assert.equal(created.body.currency, "EUR");
++    const id = created.body.id;
++    await request("POST", `/carts/${id}/items`, { sku: "TEA-12", name: "Sencha tin", price: 2200 });
++
++    const summary = await request("POST", "/checkout", { cartId: id });
++    assert.equal(summary.body.currency, "EUR");
++    assert.equal(summary.body.tax, 462);
++    assert.deepEqual(await request("POST", "/carts", { currency: "JPY" }), {
++      status: 400,
++      body: { error: "currency must be USD, EUR or GBP" },
++    });
++  });
+ });

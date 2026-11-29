@@ -1,8 +1,13 @@
 // Runs the real workshop's diagnosis once with the real model from .env on a local bare copy of the
 // demo repository: nothing is pushed to GitHub and no PR is opened. Writes artifacts/agent/smoke.json.
+// Usage: pnpm --filter @oncall-hud/server agent:smoke [--crash checkout|currency]
+//   checkout  the recorded Sentry alert, the empty-cart crash (the default)
+//   currency  the crash in tax whose cause is in src/carts.ts, outside the stack trace
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { parseArgs } from "node:util";
+import type { AlertFacts } from "@oncall-hud/protocol";
 import { loadConfig } from "../src/config";
 import { claudeModel } from "../src/fixer/claude-model";
 import { ClaudeWorkshop, type PullRequestOpener } from "../src/fixer/claude-workshop";
@@ -54,7 +59,31 @@ const workshop = new ClaudeWorkshop({
   },
 });
 
-const alert = loadFixtureAlert();
+/** The recorded alert with the frames of the currency crash in place of its own top three. */
+function currencyAlert(recorded: AlertFacts): AlertFacts {
+  const [top, , , ...library] = recorded.stack ?? [];
+  const dir = top?.file.replace(/src\/checkout\.ts$/, "") ?? "/srv/checkout-api/";
+  const issueId = "7867364001";
+  return {
+    ...recorded,
+    issueId,
+    title: "TypeError: Cannot read properties of undefined (reading 'basisPoints')",
+    issueUrl: recorded.issueUrl.replace(recorded.issueId, issueId),
+    stack: [
+      { file: `${dir}src/checkout.ts`, line: 79, function: "tax", inApp: true },
+      { file: `${dir}src/checkout.ts`, line: 94, function: "priceCart", inApp: true },
+      { file: `${dir}src/app.ts`, line: 88, function: "<anonymous>", inApp: true },
+      ...library,
+    ],
+  };
+}
+
+const { values } = parseArgs({ options: { crash: { type: "string", default: "checkout" } } });
+if (values.crash !== "checkout" && values.crash !== "currency") {
+  console.error("agent:smoke: --crash is checkout or currency");
+  process.exit(1);
+}
+const alert = values.crash === "currency" ? currencyAlert(loadFixtureAlert()) : loadFixtureAlert();
 try {
   const queued = sampleQueued(alert, started, "INC-SMOKE");
   const { main: _fakeMain, ...rest } = queued;

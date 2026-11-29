@@ -214,7 +214,7 @@ export async function triggerCrash(
 /** Crashes a demo app through a live server; returns how many requests answered with an error. */
 export async function triggerLiveCrash(
   rig: BaseRig,
-  crash: "checkout" | "cart-quantity" | "inventory",
+  crash: "checkout" | "cart-quantity" | "currency" | "inventory",
 ): Promise<number> {
   const response = await fetch(`${rig.serverUrl}/api/demo/trigger-crash`, {
     method: "POST",

@@ -225,7 +225,7 @@ The repository being fixed may carry a policy file, `.oncall-hud.json`, at its r
   "install": { "command": ["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund", "--prefer-offline"], "timeoutSeconds": 120 },
   "test": { "command": ["npm", "test"], "report": "tap", "timeoutSeconds": 60 },
   "protectedPaths": ["src/instrument.ts", "tsconfig.json", ".github"],
-  "limits": { "maxFiles": 4, "maxLines": 80 }
+  "limits": { "maxFiles": 6, "maxLines": 80 }
 }
 ```
 

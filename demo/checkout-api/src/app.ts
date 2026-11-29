@@ -1,6 +1,6 @@
 import express, { type ErrorRequestHandler, type Express } from "express";
 import pkg from "../package.json" with { type: "json" };
-import { CartStore } from "./carts.ts";
+import { CartStore, cartCurrency } from "./carts.ts";
 import { findDiscount, priceCart } from "./checkout.ts";
 import { parseCheckoutRequest, parseLineItem, parseQuantity } from "./validation.ts";
 
@@ -22,8 +22,13 @@ export function createApp(store = new CartStore()): Express {
     res.json({ status: "ok", version: pkg.version });
   });
 
-  app.post("/carts", (_req, res) => {
-    res.status(201).json(store.create());
+  app.post("/carts", (req, res) => {
+    const currency = cartCurrency(req.body);
+    if (!currency) {
+      res.status(400).json({ error: "currency must be USD, EUR or GBP" });
+      return;
+    }
+    res.status(201).json(store.create(currency));
   });
 
   app.get("/carts/:id", (req, res) => {

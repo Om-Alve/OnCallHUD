@@ -120,7 +120,7 @@ The simulator's automation can't type into the phone page. So the scenario gives
 pnpm demo:reset     # resets both demo repos, closes PRs, resolves Sentry issues
 pnpm demo:up        # demo apps on 8781 and 8782, server on 8787 with the real adapters, cloudflared tunnel
 pnpm demo:down      # from another terminal: stops the stack
-pnpm demo:crash [--crash checkout|cart-quantity|inventory] [--server <url>]   # crashes a demo app through the server
+pnpm demo:crash [--crash checkout|cart-quantity|currency|inventory] [--server <url>]   # crashes a demo app through the server
 pnpm demo:restart-server [--down <s>] [--kill]                      # restarts only the server, as a deploy or crash would
 ```
 

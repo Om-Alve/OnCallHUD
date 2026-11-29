@@ -20,11 +20,11 @@ Set `SENTRY_DSN` to report errors to Sentry. `SENTRY_ENVIRONMENT` defaults to `p
 | Method | Path | Body |
 | --- | --- | --- |
 | GET | `/healthz` | |
-| POST | `/carts` | |
+| POST | `/carts` | `{ currency? }`; `USD`, `EUR` or `GBP`, `USD` when the request names none |
 | GET | `/carts/:id` | |
 | POST | `/carts/:id/items` | `{ sku, name, price, quantity? }` |
 | PATCH | `/carts/:id/items/:sku` | `{ quantity }`; 0 removes the line |
 | POST | `/checkout` | `{ cartId, discountCode? }` |
 
 Discount codes: `SAVE10` (10% off), `FLAT5` ($5 off), `FREESHIP`. Shipping is $6.99 below $75
-and free from $75. Tax is 8.25%.
+and free from $75. Tax is 8.25%. A cart in `EUR` pays 21% VAT in its place, and one in `GBP` 20%.

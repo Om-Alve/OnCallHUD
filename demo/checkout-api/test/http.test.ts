@@ -143,4 +143,20 @@ describe("http", () => {
       body: { error: "unknown discount code HALFOFF" },
     });
   });
+
+  it("charges VAT on a cart created in EUR", async () => {
+    const created = await request("POST", "/carts", { currency: "EUR" });
+    assert.equal(created.status, 201);
+    assert.equal(created.body.currency, "EUR");
+    const id = created.body.id;
+    await request("POST", `/carts/${id}/items`, { sku: "TEA-12", name: "Sencha tin", price: 2200 });
+
+    const summary = await request("POST", "/checkout", { cartId: id });
+    assert.equal(summary.body.currency, "EUR");
+    assert.equal(summary.body.tax, 462);
+    assert.deepEqual(await request("POST", "/carts", { currency: "JPY" }), {
+      status: 400,
+      body: { error: "currency must be USD, EUR or GBP" },
+    });
+  });
 });

@@ -7,8 +7,11 @@ export interface LineItem {
   quantity: number;
 }
 
+export type Currency = "USD" | "EUR" | "GBP";
+
 export interface Cart {
   id: string;
+  currency: Currency;
   items: LineItem[];
 }
 
@@ -19,7 +22,7 @@ export type Discount =
 
 export interface OrderSummary {
   cartId: string;
-  currency: "USD";
+  currency: Currency;
   itemCount: number;
   subtotal: number;
   promotion: number;
@@ -61,8 +64,19 @@ export function shipping(amount: number, discount: Discount | undefined): number
   return amount >= FREE_SHIPPING_THRESHOLD ? 0 : FLAT_SHIPPING;
 }
 
-export function tax(amount: number): number {
-  return Math.round((amount * TAX_RATE_BASIS_POINTS) / 10_000);
+/** What a cart pays in tax: US sales tax, or VAT when it is priced in EUR or GBP. */
+export const TAXES: Record<Currency, { name: string; basisPoints: number }> = {
+  USD: { name: "Sales tax", basisPoints: TAX_RATE_BASIS_POINTS },
+  EUR: { name: "VAT", basisPoints: 2100 },
+  GBP: { name: "VAT", basisPoints: 2000 },
+};
+
+export function isCurrency(code: string): code is Currency {
+  return Object.hasOwn(TAXES, code);
+}
+
+export function tax(amount: number, currency: Currency): number {
+  return Math.round((amount * TAXES[currency].basisPoints) / 10_000);
 }
 
 export function firstItemPromotion(cart: Cart): number {
@@ -77,11 +91,11 @@ export function priceCart(cart: Cart, discount?: Discount): OrderSummary {
   const discounted = discountAmount(itemsSubtotal - promotion, discount);
   const taxable = itemsSubtotal - promotion - discounted;
   const shippingCost = shipping(taxable, discount);
-  const taxAmount = tax(taxable);
+  const taxAmount = tax(taxable, cart.currency);
 
   return {
     cartId: cart.id,
-    currency: "USD",
+    currency: cart.currency,
     itemCount: cart.items.reduce((count, item) => count + item.quantity, 0),
     subtotal: itemsSubtotal,
     promotion,

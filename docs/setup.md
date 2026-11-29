@@ -211,7 +211,7 @@ The agent needs the GitHub group as well.
 | `DEMO_CRASH_COUNT` | How many crashing requests `trigger-crash` sends. Default 12. |
 | `DEMO_CRASH_SPREAD_MS` | How many milliseconds it spreads them over. Default 2000. |
 
-With `DEMO_APP_URL` set, the body `{"crash": "checkout" | "cart-quantity" | "inventory"}` picks the crash, and checkout is the default. `inventory` reserves a negative quantity in `inventory-api`. The other requests are checkouts of an empty cart, or quantity updates for a SKU the cart doesn't hold. The two are different Sentry issues in different functions, so they open two incidents (`demo/README.md`).
+With `DEMO_APP_URL` set, the body `{"crash": "checkout" | "cart-quantity" | "currency" | "inventory"}` picks the crash, and checkout is the default. `inventory` reserves a negative quantity in `inventory-api`. The other three crash `checkout-api`: a checkout of an empty cart, a quantity update for a SKU the cart doesn't hold, and a checkout of a cart created with the currency `eur`. They are different Sentry issues in different functions, so each opens its own incident (`demo/README.md`).
 
 Without `DEMO_APP_URL`, the body `{"crash": "checkout" | "inventory" | "checkout-preview"}` picks the fake alert instead. `checkout` and `inventory` open two different incidents. `inventory` is a crash in another service, `inventory-api`. `checkout-preview` is another issue in the same function and release as `checkout`, so it joins that incident.
 

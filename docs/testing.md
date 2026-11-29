@@ -8,6 +8,6 @@
 - `apps/server/src/fixer/claude-workshop.test.ts` and `repositories.test.ts` run the workshop against local git repositories and real test runners, with a scripted model.
 - `apps/server/src/demo-stack.test.ts` starts the demo stack's real processes. You need to run `npm ci` in `demo/checkout-api` and in `demo/inventory-api` first, or it's skipped.
 - The simulator scenarios (`pnpm sim:screens`, `sim:e2e`, `sim:pair` and the others in [Running](running.md#simulator-scenarios)) drive the plugin on the simulator lens and save a screenshot of each step in `artifacts/sim/`.
-- `pnpm --filter @oncall-hud/server agent:smoke` is a manual run, outside `pnpm check`. It runs the real diagnosis with the real model on a local copy of the demo repository and writes `artifacts/agent/smoke.json`. You need the Claude credentials for it.
+- `pnpm --filter @oncall-hud/server agent:smoke` is a manual run, outside `pnpm check`. It runs the real diagnosis with the real model on a local copy of the demo repository and writes `artifacts/agent/smoke.json`. With `--crash currency` it takes the crash whose cause is outside the stack trace. You need the Claude credentials for it.
 
 The rest are unit tests, each guarding one rule the end-to-end runs can't reach, such as a refused state transition, a `submit` rule, a protected path or a token check.

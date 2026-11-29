@@ -1,9 +1,9 @@
 diff --git a/README.md b/README.md
-index 0bbe035..34b054f 100644
+index e3ad8ce..718bb83 100644
 --- a/README.md
 +++ b/README.md
 @@ -23,6 +23,7 @@ Set `SENTRY_DSN` to report errors to Sentry. `SENTRY_ENVIRONMENT` defaults to `p
- | POST | `/carts` | |
+ | POST | `/carts` | `{ currency? }`; `USD`, `EUR` or `GBP`, `USD` when the request names none |
  | GET | `/carts/:id` | |
  | POST | `/carts/:id/items` | `{ sku, name, price, quantity? }` |
 +| PATCH | `/carts/:id/items/:sku` | `{ quantity }`; 0 removes the line |
@@ -11,19 +11,19 @@ index 0bbe035..34b054f 100644
  
  Discount codes: `SAVE10` (10% off), `FLAT5` ($5 off), `FREESHIP`. Shipping is $6.99 below $75
 diff --git a/src/app.ts b/src/app.ts
-index e030ad1..84950f1 100644
+index 5d45316..e593981 100644
 --- a/src/app.ts
 +++ b/src/app.ts
 @@ -2,7 +2,7 @@ import express, { type ErrorRequestHandler, type Express } from "express";
  import pkg from "../package.json" with { type: "json" };
- import { CartStore } from "./carts.ts";
+ import { CartStore, cartCurrency } from "./carts.ts";
  import { findDiscount, priceCart } from "./checkout.ts";
 -import { parseCheckoutRequest, parseLineItem } from "./validation.ts";
 +import { parseCheckoutRequest, parseLineItem, parseQuantity } from "./validation.ts";
  
  const handleError: ErrorRequestHandler = (err, _req, res, _next) => {
    const status = typeof err?.status === "number" ? err.status : 500;
-@@ -49,6 +49,20 @@ export function createApp(store = new CartStore()): Express {
+@@ -54,6 +54,20 @@ export function createApp(store = new CartStore()): Express {
      res.status(201).json(store.addItem(cart, item.value));
    });
  
@@ -45,10 +45,10 @@ index e030ad1..84950f1 100644
      const request = parseCheckoutRequest(req.body);
      if (!request.ok) {
 diff --git a/src/carts.ts b/src/carts.ts
-index 40fbdb0..c2915cc 100644
+index ea3de99..14df23d 100644
 --- a/src/carts.ts
 +++ b/src/carts.ts
-@@ -20,4 +20,16 @@ export class CartStore {
+@@ -27,4 +27,16 @@ export class CartStore {
      else cart.items.push({ ...item });
      return cart;
    }
@@ -86,7 +86,7 @@ index fa17c7b..5aff379 100644
    cartId: string;
    discountCode?: string;
 diff --git a/test/http.test.ts b/test/http.test.ts
-index f14411e..33fcfd3 100644
+index 105db8f..a8b1545 100644
 --- a/test/http.test.ts
 +++ b/test/http.test.ts
 @@ -72,6 +72,32 @@ describe("http", () => {

@@ -1,16 +1,16 @@
 diff --git a/src/checkout.ts b/src/checkout.ts
-index acfb144..4c2ddca 100644
+index 63cc4c4..9445688 100644
 --- a/src/checkout.ts
 +++ b/src/checkout.ts
-@@ -22,6 +22,7 @@ export interface OrderSummary {
-   currency: "USD";
+@@ -25,6 +25,7 @@ export interface OrderSummary {
+   currency: Currency;
    itemCount: number;
    subtotal: number;
 +  promotion: number;
    discount: number;
    shipping: number;
    tax: number;
-@@ -31,6 +32,8 @@ export interface OrderSummary {
+@@ -34,6 +35,8 @@ export interface OrderSummary {
  export const FREE_SHIPPING_THRESHOLD = 7500;
  export const FLAT_SHIPPING = 699;
  export const TAX_RATE_BASIS_POINTS = 825;
@@ -19,8 +19,8 @@ index acfb144..4c2ddca 100644
  
  const DISCOUNTS: Discount[] = [
    { code: "SAVE10", kind: "percent", percent: 10 },
-@@ -62,10 +65,17 @@ export function tax(amount: number): number {
-   return Math.round((amount * TAX_RATE_BASIS_POINTS) / 10_000);
+@@ -76,10 +79,17 @@ export function tax(amount: number, currency: Currency): number {
+   return Math.round((amount * TAXES[currency].basisPoints) / 10_000);
  }
  
 +export function firstItemPromotion(cart: Cart): number {
@@ -37,10 +37,10 @@ index acfb144..4c2ddca 100644
 +  const discounted = discountAmount(itemsSubtotal - promotion, discount);
 +  const taxable = itemsSubtotal - promotion - discounted;
    const shippingCost = shipping(taxable, discount);
-   const taxAmount = tax(taxable);
+   const taxAmount = tax(taxable, cart.currency);
  
-@@ -74,6 +84,7 @@ export function priceCart(cart: Cart, discount?: Discount): OrderSummary {
-     currency: "USD",
+@@ -88,6 +98,7 @@ export function priceCart(cart: Cart, discount?: Discount): OrderSummary {
+     currency: cart.currency,
      itemCount: cart.items.reduce((count, item) => count + item.quantity, 0),
      subtotal: itemsSubtotal,
 +    promotion,
@@ -48,10 +48,10 @@ index acfb144..4c2ddca 100644
      shipping: shippingCost,
      tax: taxAmount,
 diff --git a/test/checkout.test.ts b/test/checkout.test.ts
-index 3d53023..e258044 100644
+index 1795f96..572238a 100644
 --- a/test/checkout.test.ts
 +++ b/test/checkout.test.ts
-@@ -62,6 +62,7 @@ describe("pricing", () => {
+@@ -65,6 +65,7 @@ describe("pricing", () => {
        currency: "USD",
        itemCount: 4,
        subtotal: 7600,
@@ -59,13 +59,14 @@ index 3d53023..e258044 100644
        discount: 760,
        shipping: 699,
        tax: 564,
-@@ -78,4 +79,36 @@ describe("pricing", () => {
+@@ -81,4 +82,38 @@ describe("pricing", () => {
      assert.equal(withCode.total, 8385);
    });
  
 +  it("takes 10% off the first item when it costs $50 or more", () => {
 +    const cart: Cart = {
 +      id: "cart-2",
++      currency: "USD",
 +      items: [
 +        { sku: "JKT-04", name: "Rain jacket", price: 8999, quantity: 1 },
 +        { sku: "SOCK-2", name: "Wool socks", price: 1200, quantity: 2 },
@@ -87,6 +88,7 @@ index 3d53023..e258044 100644
 +  it("applies the first-item promotion only to the first item", () => {
 +    const cart: Cart = {
 +      id: "cart-3",
++      currency: "USD",
 +      items: [
 +        { sku: "SOCK-2", name: "Wool socks", price: 1200, quantity: 1 },
 +        { sku: "JKT-04", name: "Rain jacket", price: 8999, quantity: 1 },
@@ -97,7 +99,7 @@ index 3d53023..e258044 100644
 +  });
  });
 diff --git a/test/http.test.ts b/test/http.test.ts
-index 33fcfd3..9acfd2b 100644
+index a8b1545..a61b5ae 100644
 --- a/test/http.test.ts
 +++ b/test/http.test.ts
 @@ -64,6 +64,7 @@ describe("http", () => {

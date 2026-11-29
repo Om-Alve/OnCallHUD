@@ -154,6 +154,9 @@ describe.skipIf(!installed)("the demo stack", () => {
       /TypeError: Cannot set properties of undefined \(setting 'quantity'\)\n\s+at CartStore\.setQuantity \(\S+src\/carts\.ts:/,
     );
     expect(log).toMatch(
+      /TypeError: Cannot read properties of undefined \(reading 'basisPoints'\)\n\s+at tax \(\S+src\/checkout\.ts:/,
+    );
+    expect(log).toMatch(
       /RangeError: Invalid array length\n\s+at Inventory\.reserveStock \(\S+src\/inventory\.ts:/,
     );
   }, 90_000);
