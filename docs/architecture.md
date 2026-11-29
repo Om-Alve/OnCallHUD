@@ -1,6 +1,6 @@
 # Architecture
 
-This page follows a crash all the way to a merged PR, then covers the services the server calls, the code layout, the incident state machine, the adapters and the timings. For what the code enforces, see [Safety model](safety-model.md).
+This page follows a crash all the way to a merged PR, then covers the services the server calls, the code layout, the incident state machine, the phone page, the adapters and the timings. For what the code enforces, see [Safety model](safety-model.md).
 
 ## From crash to merged PR
 
@@ -32,7 +32,7 @@ The server calls each of these for real when its credentials are set. Otherwise 
 | Path | Holds |
 | --- | --- |
 | `packages/protocol` | Incident types, the per-incident `transition` state machine, the board's functions, the WebSocket message schemas, the state file's schema and the sparkline renderer. No I/O. |
-| `apps/server` | Hono HTTP server, the `/ws/hud` WebSocket hub, the incident service, ports with fake and real adapters, and the workshop (`src/fixer/`): the Claude agent and the mechanical revert, rollback and re-test. |
+| `apps/server` | Hono HTTP server, the `/ws/hud` WebSocket hub, the incident service, ports with fake and real adapters, the workshop (`src/fixer/`): the Claude agent and the mechanical revert, rollback and re-test, and the phone page at `/oncall`. |
 | `apps/plugin` | The Even Hub plugin: a pure reducer from events to state, and screens as pure functions from state to SDK containers. |
 | `demo/checkout-api`, `demo/inventory-api` | The crash targets, two Express apps, each with a test suite and the Sentry SDK. Each is pushed to its own GitHub repository and reports to its own Sentry project. |
 
@@ -62,6 +62,14 @@ regressed -> escalated                 (the engineer kept the merge)
 The incident service holds every open incident, whichever repository it is on. An incident takes its repository from its Sentry project (`apps/server/src/repositories.ts`), and its work, its merge and its reads of `main` go to that repository's GitHub client and workshop. After each transition it compares the work `pendingWork` lists with what's running, starts anything new and cancels anything that's gone. It does the same from the state file at boot, so a restart goes through the same code path as a transition. After every change it writes the state file and sends every plugin one `BOARD` message with all open incidents in inbox order and the ten latest closed ones.
 
 The plugin only keeps track of what the wearer is doing: the card in focus, the inbox cursor and which incidents it has seen. Everything else it draws from the last `BOARD`.
+
+## The phone page
+
+`GET /oncall` is a second surface for the same board, for when the plugin is closed (`apps/server/src/oncall-page.ts`). The browser pairs as a device through the same `/pair/*` routes as the glasses and opens the same `/ws/hud` socket, so its commands go through the same state machine and are stamped with its device name.
+
+The page doesn't read the `BOARD` itself. Each `BOARD` on the socket only tells it that something changed, and it then fetches `GET /api/oncall`. That answer is a view the server computes from the board (`apps/server/src/oncall-view.ts`): for each incident, its lines, its proposals with their diffs, and for each proposal either the PR head an accept must name or the reason it can't be accepted, from the protocol's `acceptable`. So the page's script holds no rule about incidents (`apps/server/src/oncall-client.js`).
+
+With `SERVER_URL` set, the Slack messages for a ready fix and for errors after a merge link to the incident on the page. They say `No glasses are connected` when no paired device has a socket open at that moment.
 
 ## Ports and adapters
 

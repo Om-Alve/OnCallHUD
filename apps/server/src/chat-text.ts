@@ -7,6 +7,7 @@ import {
   type Proposal,
   type ReadyStage,
   type TestRun,
+  type TweakSource,
 } from "@oncall-hud/protocol";
 
 /** Who the chat messages name. A chat-native mention such as <@U123> passes through unchanged. */
@@ -16,6 +17,22 @@ export interface Handles {
 }
 
 export const DEFAULT_HANDLES: Handles = { onCall: "@om", backup: "@maya" };
+
+/** The phone page, for the messages that ask for a decision. */
+export interface PhonePage {
+  /** The page's address for the incident. */
+  url: string;
+  /** Whether a paired device has a socket open. With none, no glasses show the incident. */
+  deviceConnected: boolean;
+}
+
+/** The line that sends the on-call engineer to the phone page; nothing when there is no page. */
+function phoneLine(page: PhonePage | undefined): string {
+  if (page === undefined) return "";
+  return page.deviceConnected
+    ? `\nOr on your phone: ${page.url}`
+    : `\nNo glasses are connected. Decide on your phone: ${page.url}`;
+}
 
 function testsText(tests: TestRun): string {
   return tests.kind === "counted"
@@ -60,7 +77,11 @@ function offered(stage: ReadyStage): Proposal[] {
 
 // The handle is what makes the chat app push this ping to the wearer's phone, and from there
 // onto the glasses when the plugin is closed.
-export function readyText(incident: IncidentIn<"ready">, handles: Handles): string {
+export function readyText(
+  incident: IncidentIn<"ready">,
+  handles: Handles,
+  page?: PhonePage,
+): string {
   const stage = incident.stage;
   const parts: string[] = [];
   if (stage.fix && stage.fix.status !== "revising") {
@@ -77,12 +98,22 @@ export function readyText(incident: IncidentIn<"ready">, handles: Handles): stri
     );
   }
   const links = offered(stage).map((proposal) => proposal.pullRequest.url);
-  return `🚨 ${incident.severity} ${incident.service}: Claude root-caused ${incident.incidentId} + ${parts.join(" and ")} ready -> Open OnCall HUD\nOn call: ${handles.onCall}${links.map((url) => `\n${url}`).join("")}`;
+  return `🚨 ${incident.severity} ${incident.service}: Claude root-caused ${incident.incidentId} + ${parts.join(" and ")} ready -> Open OnCall HUD\nOn call: ${handles.onCall}${phoneLine(page)}${links.map((url) => `\n${url}`).join("")}`;
 }
 
-export function tweakedText(instruction: string, proposal: Proposal, handles: Handles): string {
+/** A spoken change comes from the glasses; a typed one comes from the phone page. */
+export function tweakedText(
+  instruction: string,
+  proposal: Proposal,
+  handles: Handles,
+  via?: TweakSource,
+): string {
   const pr = proposal.pullRequest;
-  return `🎙️ ${handles.onCall} asked Claude via Even G2: "${instruction}" — PR #${pr.number} updated (${testsText(proposal.tests)}).\n${pr.url}`;
+  const asked =
+    via === "text"
+      ? `✏️ ${handles.onCall} asked Claude in writing`
+      : `🎙️ ${handles.onCall} asked Claude via Even G2`;
+  return `${asked}: "${instruction}" — PR #${pr.number} updated (${testsText(proposal.tests)}).\n${pr.url}`;
 }
 
 export function watchingText(
@@ -99,12 +130,16 @@ export function watchingText(
 export function awaitingMergeText(incident: IncidentIn<"merging">, handles: Handles): string {
   const { kind } = incident.stage.accepted;
   const pr = acceptedProposal(incident.stage).pullRequest;
-  return `👀 ${handles.onCall} accepted the ${kind} for ${incident.incidentId} via Even G2 — PR #${pr.number} is ready for review and waits for a merge on GitHub; the watch starts once it is merged.\n${pr.url}`;
+  return `👀 ${handles.onCall} accepted the ${kind} for ${incident.incidentId} ${fromDevice(incident.stage.by)} — PR #${pr.number} is ready for review and waits for a merge on GitHub; the watch starts once it is merged.\n${pr.url}`;
 }
 
-export function regressedText(incident: IncidentIn<"regressed">, handles: Handles): string {
+export function regressedText(
+  incident: IncidentIn<"regressed">,
+  handles: Handles,
+  page?: PhonePage,
+): string {
   const pr = incident.stage.merged.proposal.pullRequest;
-  return `⚠️ ${handles.onCall} errors continued on ${incident.service} after PR #${pr.number} merged for ${incident.incidentId} (${incident.stage.eventsSinceMerge} since the merge) — preparing a rollback; keep or roll back on OnCall HUD.\n${pr.url}`;
+  return `⚠️ ${handles.onCall} errors continued on ${incident.service} after PR #${pr.number} merged for ${incident.incidentId} (${incident.stage.eventsSinceMerge} since the merge) — preparing a rollback; keep or roll back on OnCall HUD.${phoneLine(page)}\n${pr.url}`;
 }
 
 export function resolvedText(

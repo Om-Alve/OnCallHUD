@@ -38,11 +38,11 @@ export const OWNER_PAGE = `<!doctype html>
 </form>
 <div id="owner" hidden>
   <h2>Approve a pairing code</h2>
-  <p>The glasses show a code such as K7QM-4XHT. Approve it only if you are looking at it on your own lens.</p>
+  <p>The glasses, or the phone page at <a href="/oncall">/oncall</a>, show a code such as K7QM-4XHT. Approve it only if you are looking at it on your own lens or phone.</p>
   <form id="approve">
     <label for="code">Code</label>
     <input id="code" autocomplete="off" required maxlength="12" placeholder="K7QM-4XHT">
-    <label for="name">Name for these glasses, as Slack and GitHub will show it</label>
+    <label for="name">Name for the glasses or the phone, as Slack and GitHub will show it</label>
     <input id="name" autocomplete="off" required maxlength="40" placeholder="Rahul's G2">
     <button>Approve</button>
   </form>
@@ -102,7 +102,7 @@ export const OWNER_PAGE = `<!doctype html>
     event.preventDefault();
     try {
       const { approved } = await call("POST", "/owner/api/pairings/approve", { code: $("code").value, name: $("name").value });
-      say("Approved " + approved.code + " as " + approved.name + ". The glasses connect within a few seconds.", "ok");
+      say("Approved " + approved.code + " as " + approved.name + ". It connects within a few seconds.", "ok");
       $("code").value = "";
       setTimeout(() => refresh().catch(() => {}), 3000);
     } catch (error) { say(error.message, "error"); }

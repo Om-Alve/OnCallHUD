@@ -27,6 +27,14 @@ import {
   type IncidentServiceOptions,
   type Logger,
 } from "./incident-service";
+import {
+  ONCALL_PAGE,
+  ONCALL_PAGE_HEADERS,
+  ONCALL_PAGE_PATH,
+  ONCALL_VIEW_PATH,
+  oncallPageUrl,
+} from "./oncall-page";
+import { oncallView } from "./oncall-view";
 import { PairingDesk } from "./pairing";
 import { parseSentryEventAlert, verifySentrySignature } from "./sentry";
 
@@ -81,6 +89,10 @@ function createApp(
 
   // The whole board; the path is the one the plugin hydrates from.
   app.get("/api/incidents/active", (c) => c.json(service.board()));
+
+  // The phone page holds no secret, so anyone may load it; what it draws is behind the token.
+  app.get(ONCALL_PAGE_PATH, (c) => c.body(ONCALL_PAGE, 200, ONCALL_PAGE_HEADERS));
+  app.get(ONCALL_VIEW_PATH, (c) => c.json(oncallView(service.board())));
 
   app.post("/webhooks/sentry", async (c) => {
     const rawBody = await c.req.text();
@@ -224,9 +236,11 @@ export async function startServer(
   config: Config,
   options: Omit<
     IncidentServiceOptions,
-    "services" | "handles" | "repositories" | "maxAgents" | "watch"
+    "services" | "handles" | "repositories" | "maxAgents" | "watch" | "phonePage"
   > & { devices: DeviceRegistry },
 ): Promise<RunningServer> {
+  const sockets: Sockets = new Map();
+  const { serverUrl } = config;
   const service = new IncidentService({
     ...options,
     services: config.services,
@@ -234,9 +248,14 @@ export async function startServer(
     repositories: config.repositories,
     maxAgents: config.maxAgents,
     watch: config.watch,
+    ...(serverUrl !== undefined && {
+      phonePage: (incidentId: string) => ({
+        url: oncallPageUrl(serverUrl, incidentId),
+        deviceConnected: sockets.size > 0,
+      }),
+    }),
   });
   const { devices } = options;
-  const sockets: Sockets = new Map();
   const auth: AppAuth = {
     devices,
     desk: new PairingDesk(devices, options.now),

@@ -90,6 +90,17 @@ const EnvSchema = z.object({
       "OWNER_SECRET must be 32 to 256 letters, digits, - or _. Generate it with `openssl rand -hex 32`.",
     ),
   DEVICES_FILE: z.preprocess(unsetIfBlank, z.string().optional()),
+  SERVER_URL: z.preprocess(
+    unsetIfBlank,
+    z
+      .url({
+        protocol: /^https?$/,
+        error:
+          "SERVER_URL must be the address a phone reaches this server at, such as https://my-server.my-tailnet.ts.net:8787.",
+      })
+      .transform((url) => new URL(url).origin)
+      .optional(),
+  ),
   FAKE_AGENT_STEP_MS: z.coerce.number().int().nonnegative().default(1500),
   FAKE_RETEST_MS: z.preprocess(unsetIfBlank, z.coerce.number().int().nonnegative().optional()),
   ANTHROPIC_BASE_URL: z.preprocess(unsetIfBlank, z.string().optional()),
@@ -156,6 +167,8 @@ export interface Config {
   ownerSecret: string;
   /** JSON file holding the paired devices: names and token hashes. */
   devicesFile: string;
+  /** Where a phone reaches this server. With it, chat messages link to the phone page. */
+  serverUrl?: string;
   fakeAgentStepMs: number;
   /** How long a fake re-test takes; FAKE_AGENT_STEP_MS unless FAKE_RETEST_MS is set. */
   fakeRetestMs: number;
@@ -271,6 +284,7 @@ export function loadConfig(env: Env): Config {
     sentryWebhookSecret: data.SENTRY_WEBHOOK_SECRET,
     ownerSecret: data.OWNER_SECRET,
     devicesFile: data.DEVICES_FILE ?? join(dirname(data.STATE_FILE), "devices.json"),
+    ...(data.SERVER_URL && { serverUrl: data.SERVER_URL }),
     fakeAgentStepMs: data.FAKE_AGENT_STEP_MS,
     fakeRetestMs: data.FAKE_RETEST_MS ?? data.FAKE_AGENT_STEP_MS,
     services: sentryProjects,

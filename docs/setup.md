@@ -100,7 +100,8 @@ The credential groups are all-or-nothing, so set every variable in a group or no
 | `PORT` | The server's HTTP and WebSocket port. Default 8787. |
 | `SENTRY_WEBHOOK_SECRET` | Signs `POST /webhooks/sentry`. Required even in fake mode, where any value works. |
 | `OWNER_SECRET` | Required. Approves and revokes glasses (see [Pairing the glasses](#pairing-the-glasses)). Generate it with `openssl rand -hex 32`. |
-| `DEVICES_FILE` | The paired glasses. Default `devices.json` beside the state file. |
+| `DEVICES_FILE` | The paired glasses and phones. Default `devices.json` beside the state file. |
+| `SERVER_URL` | The address a phone reaches the server at, such as `https://<machine>.<tailnet>.ts.net:8787`. With it, the Slack messages that ask for a decision link to [the phone page](#the-phone-page). Only the origin is kept. |
 | `STATE_FILE` | The state file. Default `.data/state.json`. |
 | `MAX_AGENTS` | How many agents can diagnose at once. Default 2, at least 1. |
 | `WATCH_MS` | How long the server watches the incident's errors after a merge. Default 300000 (5 minutes). |
@@ -342,6 +343,36 @@ The plugin remembers the server and the token it was paired with. **Change serve
 The published build can only reach `https://*.ts.net` addresses, on the default port or 8787, because that is its network whitelist and the Even app blocks every other address. For a server at any other address, [pack a build for it](#a-build-for-one-server).
 
 Only the phone needs to reach the server this way. The server still calls Sentry, GitHub, Slack, Notion and Deepgram itself.
+
+## The phone page
+
+The server serves a page at `/oncall`. It's a second place to decide, for when the plugin is closed, or when a change is easier to read on a screen than on the lens. It needs no install and no build.
+
+1. Open `https://<machine>.<tailnet>.ts.net/oncall` in the phone's browser, with Tailscale on. A laptop's browser works the same way.
+2. The page shows a pairing code. Approve it as [Pairing the glasses](#pairing-the-glasses) describes, with a name such as `"Om's phone"`. The page keeps its token in the browser's storage for that address and reconnects with it.
+3. Set `SERVER_URL` in `.env` to the server's address and restart the server.
+
+### What the page shows
+
+Each open incident has a card with the alert, the cause, the error rate and the Sentry issue. Under it is each proposal with its PR, its test result and its diff. The diff is the one the lens shows, up to 120 lines, and the PR link has the rest. The card changes by itself as the incident does.
+
+- **Hold to merge.** Hold the button for 2 seconds. Releasing early sends nothing. An **Undo** button then shows for the server's 3 seconds.
+- **Ask.** Type a change for the agent. It revises the same PR and reruns the tests, as a spoken change does.
+- **Reject.** The first tap says what the reject will do, and the second sends it.
+
+A proposal that can't be accepted has no button, and the card gives the same reason the lens gives.
+
+### The link in Slack
+
+With `SERVER_URL` set, the message that says a fix is ready, and the one that says errors came back, carry a link to the incident on the page:
+
+```
+🚨 P1 checkout-api: Claude root-caused INC-204 + fix PR #412 (18/18 tests ✓) ready -> Open OnCall HUD
+On call: @om
+No glasses are connected. Decide on your phone: https://<machine>.<tailnet>.ts.net/oncall#INC-204
+```
+
+The third line reads `Or on your phone: …` while a paired device has a socket open. The server can't tell glasses from a phone, so an open phone page counts as connected. The page sends no notification of its own. The push to the phone is Slack's, from the mention in `ONCALL_HANDLE`.
 
 ## Packaging the plugin
 

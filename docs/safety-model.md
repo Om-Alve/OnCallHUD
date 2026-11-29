@@ -128,7 +128,7 @@ Files and the network aren't isolated, though. The test process runs as the serv
 
 ### Only paired glasses get in
 
-Only paired glasses can drive or read an incident.
+Only a paired device can drive or read an incident: a pair of glasses, or a browser on [the phone page](#the-phone-page).
 
 Each pair of glasses holds its own device token, 32 random bytes the server issues once at pairing. The server keeps only a SHA-256 hash of it, in `.data/devices.json` (`DEVICES_FILE`), along with the name the owner gave the device, when it was paired and when it was last seen (`apps/server/src/devices.ts`).
 
@@ -172,15 +172,27 @@ The plugin keeps its token with the server's origin, in the bridge's storage and
 
 A relaunched plugin with a stored token connects without pairing. When the socket closes, the plugin asks `GET /api/device` whether the token is still good, because to the WebSocket API a refused upgrade looks like a lost network.
 
+### The phone page
+
+The page at `/oncall` is a device like a pair of glasses. It pairs through the same routes, the owner approves its code with the same secret, and it presents its token the same way. Every rule above holds for it, and a revoke sends it back to its pairing screen.
+
+- **The page holds no secret.** Anyone who reaches the server can load it. What it draws comes from `GET /api/oncall`, which needs the device token like every `/api` route. The token is kept in the browser's `localStorage` for the server's own origin, so no other site can read it.
+- **Only its own script runs.** The content security policy names the page's one script by its SHA-256 hash and allows requests to the same server only (`apps/server/src/oncall-page.ts`). An injected script or a `javascript:` link doesn't run.
+- **Nothing from an incident becomes markup.** The script sets text with `textContent`. The server leaves a link out of the view unless its URL is `http` or `https` (`apps/server/src/oncall-view.ts`).
+- **The page decides nothing.** The server computes which proposals can be accepted, with the same `acceptable` the lens uses, and the accept names the PR head that view showed. The server still checks every command itself.
+- **A stale page sends nothing.** Its buttons work only while its socket is open and it has drawn a view fetched in that session.
+
+The page measures its own 2-second hold, as the plugin does, and the server can't verify it either. The 3-second undo window is the server's.
+
 ### Who approved
 
 The server stamps every command with the identity of the device whose socket sent it, replacing any identity the client claims. An accept carries that identity through the undo window and the merge to the merged change (`acceptedBy`), and a reject carries it to the escalation.
 
-The device is named in the Slack messages (`approved the fix … from Rahul's G2`), in the Notion post-mortem and incident log, and in the squash commit's message on GitHub (`Approved on OnCall HUD from Rahul's G2 (device dev_…).`).
+The device, glasses or phone, is named in the Slack messages (`approved the fix … from Rahul's G2`), in the Notion post-mortem and incident log, and in the squash commit's message on GitHub (`Approved on OnCall HUD from Rahul's G2 (device dev_…).`).
 
 ### What the token does not protect
 
-The token identifies a pair of glasses by the name the owner gave them, not the person wearing them.
+The token identifies a pair of glasses by the name the owner gave them, not the person wearing them. A phone's token sits in its browser, so anyone who can open that browser on the unlocked phone can decide as that phone.
 
 The plugin measures the 2-second hold, and the server can't verify that a hold happened. All it can verify is that `ACCEPT` arrived over a socket a paired device opened. The 3-second undo window is the server's own timer.
 

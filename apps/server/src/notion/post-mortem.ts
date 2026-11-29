@@ -65,7 +65,7 @@ function clock(timeZone: string) {
 
 const ASKED: Record<NonNullable<AppliedTweak["via"]> | "unknown", string> = {
   voice: "asked by voice from Even G2",
-  text: "asked in text from Even G2",
+  text: "asked in text",
   unknown: "asked from Even G2",
 };
 

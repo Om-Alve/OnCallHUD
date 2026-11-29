@@ -1,9 +1,11 @@
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
+import { Script } from "node:vm";
 import {
   type BoardMessage,
   bearer,
@@ -18,6 +20,7 @@ import { WebSocket } from "ws";
 import { loadConfig } from "./config";
 import { DeviceRegistry, MemoryDeviceStore } from "./devices";
 import { createFakePorts, type FakePorts } from "./fakes";
+import type { OncallView } from "./oncall-view";
 import { pairDevice } from "./owner-client";
 import { FIXTURE_PATH, signSentryBody } from "./sentry";
 import { type RunningServer, startServer } from "./server";
@@ -112,8 +115,8 @@ class HudClient {
     });
   }
 
-  static async connect(url: string): Promise<HudClient> {
-    const socket = new WebSocket(`${url.replace("http", "ws")}/ws/hud`, hudSocketProtocols(token));
+  static async connect(url: string, as = token): Promise<HudClient> {
+    const socket = new WebSocket(`${url.replace("http", "ws")}/ws/hud`, hudSocketProtocols(as));
     sockets.push(socket);
     const client = new HudClient(socket);
     await new Promise((resolve, reject) => {
@@ -323,6 +326,7 @@ describe("device tokens", () => {
     const routes = [
       { method: "GET", path: "/api/incidents/active" },
       { method: "GET", path: "/api/device" },
+      { method: "GET", path: "/api/oncall" },
       { method: "POST", path: "/api/demo/trigger-crash" },
     ];
     for (const [headers, refusal] of [
@@ -469,6 +473,106 @@ describe("device tokens", () => {
     );
     expect(() => loadConfig({ SENTRY_WEBHOOK_SECRET: SECRET, OWNER_SECRET: "short" })).toThrow(
       "OWNER_SECRET must be 32 to 256 letters, digits, - or _. Generate it with `openssl rand -hex 32`.",
+    );
+  });
+});
+
+describe("the phone page", () => {
+  const chatText = (ports: FakePorts) =>
+    ports.chat
+      .flatMap((chat) => chat.posts)
+      .map((post) => post.text)
+      .join("\n");
+  const PR_URL = "https://github.com/acme/checkout-api/pull/412";
+
+  async function viewAs(url: string, as: string): Promise<OncallView> {
+    const response = await fetch(`${url}/api/oncall`, { headers: bearer(as) });
+    return (await response.json()) as OncallView;
+  }
+
+  it("is served without a token, under a policy that runs its own script and no other", async () => {
+    const { url } = await start();
+    const response = await fetch(`${url}/oncall`);
+    const html = await response.text();
+    const script = /<script>([\s\S]*)<\/script>/.exec(html)?.[1] ?? "";
+    const hash = createHash("sha256").update(script).digest("base64");
+    const policy = response.headers.get("content-security-policy") ?? "";
+    expect(response.status).toBe(200);
+    expect(policy).toContain(`script-src 'sha256-${hash}';`);
+    expect(policy).toContain("default-src 'none';");
+    expect(policy).toContain("connect-src 'self';");
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(script).toContain('"holdMs":2000');
+    expect(() => new Script(script)).not.toThrow();
+  });
+
+  it("lets a paired phone accept the head its view shows, and names the phone on the merge", {
+    timeout: 8000,
+  }, async () => {
+    const { url, ports } = await start(0, { WATCH_MS: "60000", WATCH_GRACE_MS: "1000" });
+    await openToReady(url);
+    const phone = await pairDevice(url, OWNER_SECRET, "Om's phone");
+    const [ready] = (await viewAs(url, phone.token)).incidents;
+    const accept = ready?.proposals[0]?.accept;
+    if (!accept?.ok) throw new Error(`the view offers no fix: ${JSON.stringify(ready)}`);
+
+    const client = await HudClient.connect(url, phone.token);
+    client.send({
+      type: "ACCEPT",
+      incidentId: "INC-204",
+      proposal: "fix",
+      headSha: accept.headSha,
+    });
+    const undo = await client.waitForPhase("INC-204", "undo_window");
+    expect(openOn(undo, "INC-204").stage).toMatchObject({ by: phone.device });
+    expect((await viewAs(url, phone.token)).incidents[0]).toMatchObject({
+      status: "Merging PR #412",
+      undo: { deadline: expect.any(Number) },
+      proposals: [],
+    });
+    await client.waitForPhase("INC-204", "watching", 6000);
+    expect(ports.sourceControl.mergeNotes).toEqual([
+      `Approved on OnCall HUD from Om's phone (device ${phone.device.deviceId}).`,
+    ]);
+    await vi.waitFor(() => expect(chatText(ports)).toContain("(PR #412) from Om's phone — merged"));
+  });
+
+  it("says in chat that a change typed on the phone was asked in writing", async () => {
+    const { url, ports } = await start();
+    const client = await openToReady(url);
+    client.send({ type: "TWEAK_TEXT", incidentId: "INC-204", instruction: "Also log a warning" });
+    await vi.waitFor(() =>
+      expect(chatText(ports)).toContain(
+        '✏️ @om asked Claude in writing: "Also log a warning" — PR #412 updated',
+      ),
+    );
+  });
+
+  it("links the ready ping to the page and says so when no glasses are connected", async () => {
+    const { url, ports } = await start(0, { SERVER_URL: "https://hud.example.ts.net:8787/" });
+    await postWebhook(url, fixture, signSentryBody(fixture, SECRET));
+    await vi.waitFor(() =>
+      expect(chatText(ports)).toContain(
+        `ready -> Open OnCall HUD\nOn call: @om\nNo glasses are connected. Decide on your phone: https://hud.example.ts.net:8787/oncall#INC-204\n${PR_URL}`,
+      ),
+    );
+  });
+
+  it("offers the page beside the glasses while a paired device is connected", async () => {
+    const { url, ports } = await start(0, { SERVER_URL: "https://hud.example.ts.net:8787" });
+    await openToReady(url);
+    await vi.waitFor(() =>
+      expect(chatText(ports)).toContain(
+        `ready -> Open OnCall HUD\nOn call: @om\nOr on your phone: https://hud.example.ts.net:8787/oncall#INC-204\n${PR_URL}`,
+      ),
+    );
+  });
+
+  it("leaves the ready ping as it was when the server does not know its own address", async () => {
+    const { url, ports } = await start();
+    await openToReady(url);
+    await vi.waitFor(() =>
+      expect(chatText(ports)).toContain(`ready -> Open OnCall HUD\nOn call: @om\n${PR_URL}`),
     );
   });
 });

@@ -55,6 +55,24 @@ describe("the board's limits", () => {
   });
 });
 
+describe("SERVER_URL", () => {
+  const base = { SENTRY_WEBHOOK_SECRET: "x", OWNER_SECRET: "0123456789abcdef0123456789abcdef" };
+
+  it("keeps the origin of the address a phone reaches the server at", () => {
+    expect(
+      loadConfig({ ...base, SERVER_URL: " https://hud.example.ts.net:8787/oncall " }).serverUrl,
+    ).toBe("https://hud.example.ts.net:8787");
+    expect(loadConfig({ ...base, SERVER_URL: " " }).serverUrl).toBeUndefined();
+    expect(loadConfig(base).serverUrl).toBeUndefined();
+  });
+
+  it.each(["hud.example.ts.net:8787", "ftp://hud.example.ts.net"])("refuses %s", (value) => {
+    expect(() => loadConfig({ ...base, SERVER_URL: value })).toThrow(
+      "SERVER_URL must be the address a phone reaches this server at, such as https://my-server.my-tailnet.ts.net:8787.",
+    );
+  });
+});
+
 describe("credential groups", () => {
   it("treats blank and whitespace values as unset in every group", () => {
     const config = loadConfig({

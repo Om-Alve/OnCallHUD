@@ -43,6 +43,7 @@ import {
   type Handles,
   leftoverNote,
   mergeNote,
+  type PhonePage,
   readyText,
   regressedText,
   rejectionNote,
@@ -88,6 +89,12 @@ export interface IncidentServiceOptions {
   state: StateStore;
   setTimer: (fn: () => void, ms: number) => () => void;
   log: Logger;
+  /**
+   * The phone page for an incident, when the server knows the address a phone reaches it at. The
+   * messages that ask for a decision then link to it, and say so when no paired device is
+   * connected.
+   */
+  phonePage?: (incidentId: string) => PhonePage;
 }
 
 interface Entry {
@@ -847,7 +854,7 @@ export class IncidentService {
                 if (result.ok) {
                   this.postToChat(
                     entry,
-                    tweakedText(work.instruction, proposal, this.options.handles),
+                    tweakedText(work.instruction, proposal, this.options.handles, work.via),
                   );
                 } else {
                   this.options.log(
@@ -1252,7 +1259,10 @@ export class IncidentService {
         entry.rootCause = ready.stage.rootCause;
         if (entry.readyPinged) return;
         entry.readyPinged = true;
-        this.postToChat(entry, readyText(ready, handles));
+        this.postToChat(
+          entry,
+          readyText(ready, handles, this.options.phonePage?.(incident.incidentId)),
+        );
         return;
       }
       case "watching": {
@@ -1271,7 +1281,14 @@ export class IncidentService {
         return;
       }
       case "regressed":
-        this.postToChat(entry, regressedText(incident as IncidentIn<"regressed">, handles));
+        this.postToChat(
+          entry,
+          regressedText(
+            incident as IncidentIn<"regressed">,
+            handles,
+            this.options.phonePage?.(incident.incidentId),
+          ),
+        );
         return;
       case "resolved": {
         const resolved = incident as IncidentIn<"resolved">;

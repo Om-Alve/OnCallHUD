@@ -81,13 +81,25 @@ Version 0.2.3 is on Even Hub as a beta, which only invited testers can install. 
 
 The plugin has run on G2 glasses, up to version 0.2.3. It paired over Tailscale and took a live crash in each of the two demo services from a dark lens to the alert, through a change spoken into the glasses' microphone, to the hold that merged the fix. It stayed on the lens with the phone locked. [Limitations](docs/limits.md) says what I haven't measured there.
 
+## On your phone
+
+Even Hub runs one app at a time, so the plugin can be closed when a crash comes in. The server also serves a page at `/oncall` for that. It shows the same incidents as the lens, with the whole diff the lens shows six lines at a time, and it takes the same decisions.
+
+1. Open `https://my-server.my-tailnet.ts.net/oncall` in the phone's browser, with Tailscale on.
+2. Approve the pairing code it shows, as for the glasses, with a name such as `"Om's phone"`.
+3. Set `SERVER_URL` to the server's address. The Slack message that says a fix is ready then links to the incident on the page, and says so when no paired device is connected.
+
+You hold a button for 2 seconds to merge, and the same 3-second undo follows. You can also reject, or type a change for the agent. The merge commit names the phone.
+
+[Setup](docs/setup.md#the-phone-page) has the details.
+
 ## Safety
 
 The agent proposes a fix and you decide what happens to it.
 
 - The agent can read, search and edit the files of a checkout, run the tests and submit. It has no shell or network access, and all it can do is open draft PRs.
 - It can't submit a fix unless every test passed after its last edit.
-- Nothing merges without a 2-second hold on paired glasses, and only the exact commit that was tested gets merged.
+- Nothing merges without a 2-second hold on paired glasses or a paired phone, and only the exact commit that was tested gets merged.
 
 > [!WARNING]
 > The test run is not sandboxed. Only point the server at a repository whose `main` you trust.
@@ -96,7 +108,7 @@ The agent proposes a fix and you decide what happens to it.
 
 ## Docs
 
-- [Setup](docs/setup.md) covers your own project and Sentry, the environment variables, the live services, the GitHub App, connecting and pairing the glasses and packaging the plugin.
+- [Setup](docs/setup.md) covers your own project and Sentry, the environment variables, the live services, the GitHub App, connecting and pairing the glasses, the phone page and packaging the plugin.
 - [Running](docs/running.md) covers fake mode, the simulator scenarios, the live demo and its control panel.
 - [Architecture](docs/architecture.md) has the full flow, the code layout, the incident state machine and the timings.
 - [Safety model](docs/safety-model.md) lists what the code enforces, and explains the per-repository policy file.
