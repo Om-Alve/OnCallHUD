@@ -1,0 +1,65 @@
+@import "tailwindcss";
+@import "@fontsource-variable/geist";
+@import "@fontsource-variable/geist-mono";
+
+/*
+ * The design tokens. One dark theme, one accent: the green of the G2's lens. See DESIGN.md.
+ * Tailwind utilities follow from the names: bg-ground, text-ink-2, border-line, text-lens,
+ * rounded-control, rounded-panel, font-mono.
+ */
+@theme {
+  --font-sans: "Geist Variable", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "Geist Mono Variable", ui-monospace, "SF Mono", Menlo, monospace;
+
+  --color-ground: #080b09;
+  --color-surface: #0e1310;
+  --color-surface-2: #151c17;
+  --color-line: #1e2822;
+  --color-line-strong: #2f3e34;
+
+  --color-ink: #e9f3ec;
+  --color-ink-2: #a9b8ae;
+  --color-ink-3: #7d8f84;
+
+  --color-lens: #46ec7c;
+  --color-lens-dim: #1e8a45;
+  --color-lens-ink: #04170b;
+  --color-alert: #ffb4a8;
+
+  --radius-control: 8px;
+  --radius-panel: 16px;
+
+  --ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@layer base {
+  html {
+    background: var(--color-ground);
+    color: var(--color-ink);
+    color-scheme: dark;
+    scroll-behavior: smooth;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+  body {
+    margin: 0;
+    font-family: var(--font-sans);
+    font-size: 16px;
+    line-height: 1.55;
+    background: var(--color-ground);
+    overflow-x: clip;
+  }
+  ::selection {
+    background: var(--color-lens);
+    color: var(--color-lens-ink);
+  }
+  :focus-visible {
+    outline: 2px solid var(--color-lens);
+    outline-offset: 3px;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    html {
+      scroll-behavior: auto;
+    }
+  }
+}

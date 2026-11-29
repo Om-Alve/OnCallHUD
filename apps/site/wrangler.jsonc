@@ -1,0 +1,10 @@
+{
+  // The site is static: the simulator runs in the visitor's browser, so there is no Worker code.
+  "name": "oncallhud",
+  "compatibility_date": "2026-11-01",
+  "assets": {
+    "directory": "./dist",
+    "not_found_handling": "single-page-application"
+  },
+  "routes": [{ "pattern": "oncallhud.omalve.com", "custom_domain": true }]
+}

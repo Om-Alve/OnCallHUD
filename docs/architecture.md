@@ -34,6 +34,7 @@ The server calls each of these for real when its credentials are set. Otherwise 
 | `packages/protocol` | Incident types, the per-incident `transition` state machine, the board's functions, the WebSocket message schemas, the state file's schema and the sparkline renderer. No I/O. |
 | `apps/server` | Hono HTTP server, the `/ws/hud` WebSocket hub, the incident service, ports with fake and real adapters, the workshop (`src/fixer/`): the Claude agent and the mechanical revert, rollback and re-test, and the phone page at `/oncall`. |
 | `apps/plugin` | The Even Hub plugin: a pure reducer from events to state, and screens as pure functions from state to SDK containers. |
+| `apps/site` | The landing page at oncallhud.omalve.com and its simulator, which runs the incident service with the fake adapters and the plugin's reducer and screens in the browser. |
 | `demo/checkout-api`, `demo/inventory-api` | The crash targets, two Express apps, each with a test suite and the Sentry SDK. Each is pushed to its own GitHub repository and reports to its own Sentry project. |
 
 ## The incident state machine
